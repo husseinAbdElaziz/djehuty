@@ -1,0 +1,343 @@
+#!/bin/zsh
+# End-to-end tests: a real daemon, a real interactive zsh, a fake cloud server.
+# Usage: zsh test/e2e.zsh <path-to-djehuty>
+# Nothing here touches your real config, history or Keychain.
+
+emulate -L zsh
+setopt pipe_fail
+zmodload zsh/zpty zsh/net/socket zsh/datetime
+
+DJ=${1:A}
+ROOT=${0:A:h:h}
+[[ -x $DJ ]] || { print "usage: zsh test/e2e.zsh <path-to-djehuty>"; exit 2 }
+
+# A short path: unix socket paths have a small size limit.
+T=$(mktemp -d /tmp/dj-e2e.XXXXXX)
+export HOME=$T/home XDG_CONFIG_HOME=$T/cfg XDG_STATE_HOME=$T/st HISTFILE=$T/hist ZDOTDIR=$T/home
+export PATH=${DJ:h}:$PATH
+unset DJEHUTY_SOCKET ANTHROPIC_API_KEY OPENAI_API_KEY DJEHUTY_LAST_CMD DJEHUTY_LAST_EXIT
+mkdir -p $HOME
+
+typeset -i PASSED=0 FAILED=0
+ok()   { (( PASSED++ )); print -r -- "  ok    $1" }
+bad()  { (( FAILED++ )); print -r -- "  FAIL  $1"; [[ -n ${2:-} ]] && print -r -- "        got: ${2[1,300]}" }
+# has <name> <text> <needle>
+has()  { [[ $2 == *$3* ]] && ok $1 || bad $1 $2 }
+hasnt() { [[ $2 != *$3* ]] && ok $1 || bad $1 $2 }
+
+MOCK_PID=""
+zmodload zsh/system
+cleanup() {
+  # zpty forks this shell. Only the real script may clean up.
+  (( sysparams[pid] == $$ )) || return
+  $DJ daemon stop >/dev/null 2>&1
+  [[ -n $MOCK_PID ]] && kill $MOCK_PID 2>/dev/null
+  zpty -d sh 2>/dev/null
+}
+trap cleanup EXIT
+
+print -r -- ': 1700000000:0;git status
+: 1700000001:0;docker compose up -d
+: 1700000002:0;echo $((40+2))-from-history' > $HISTFILE
+
+# ---------------------------------------------------------------- fake cloud
+PORT=$(( 20000 + RANDOM % 20000 ))
+python3 $ROOT/test/mock_server.py $PORT $T/requests.log &
+MOCK_PID=$!
+for i in {1..50}; do
+  (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null && break
+  sleep 0.1
+done
+
+# ---------------------------------------------------------------- basics
+print "basics"
+has "version" "$($DJ version)" "djehuty "
+has "help lists commands" "$($DJ help)" "djehuty doctor"
+out=$($DJ nope 2>&1); (( $? == 1 )) && ok "unknown command fails" || bad "unknown command fails" $out
+has "init zsh prints the plugin" "$($DJ init zsh)" "_dj_on_redraw"
+zsh -n =($DJ init zsh) && ok "plugin has valid zsh syntax" || bad "plugin has valid zsh syntax"
+
+# ---------------------------------------------------------------- config
+print "config"
+has "config show gives defaults" "$($DJ config show)" 'provider = "apple"'
+$DJ config set suggest.debounce_ms 50 >/dev/null
+has "config set then get" "$($DJ config get suggest.debounce_ms)" "50"
+out=$($DJ config set suggest.debounce_ms fast 2>&1); (( $? == 1 )) && ok "bad value is refused" || bad "bad value is refused" $out
+has "refused value is not saved" "$($DJ config get suggest.debounce_ms)" "50"
+out=$($DJ config set provider nosuch 2>&1); (( $? == 1 )) && ok "unknown provider is refused" || bad "unknown provider is refused" $out
+[[ $(stat -f %Lp $XDG_CONFIG_HOME/djehuty/config.toml) == 600 ]] && ok "config file is private (600)" || bad "config file is private (600)"
+
+# ---------------------------------------------------------------- daemon
+print "daemon"
+$DJ daemon start && ok "daemon starts" || bad "daemon starts"
+has "daemon status" "$($DJ daemon status)" "Running"
+pid_before=${${$($DJ daemon status)#*pid }%%\)*}
+$DJ daemon start && ok "second start is a no-op" || bad "second start is a no-op"
+# A second daemon on the same socket must give up at once.
+$DJ daemon run; (( $? == 0 )) && ok "a second daemon exits" || bad "a second daemon exits"
+pid_after=${${$($DJ daemon status)#*pid }%%\)*}
+[[ -n $pid_before && $pid_before == $pid_after ]] && ok "the first daemon keeps running" || bad "the first daemon keeps running" "$pid_before / $pid_after"
+[[ $(stat -f %Lp $XDG_STATE_HOME/djehuty) == 700 ]] && ok "state folder is private (700)" || bad "state folder is private (700)"
+[[ $(stat -f %Lp $XDG_STATE_HOME/djehuty/daemon.sock) == 600 ]] && ok "socket is private (600)" || bad "socket is private (600)"
+
+[[ "$(<$XDG_STATE_HOME/djehuty/plugin.zsh)" == "$($DJ init zsh)" ]] && ok "daemon saves a copy of the plugin" || bad "daemon saves a copy of the plugin"
+has "history suggestion" "$($DJ suggest 'docker co')" "ghost: mpose up -d"
+has "spec suggestion" "$($DJ suggest 'git che')" "ghost: ckout"
+has "menu lists sub-commands" "$($DJ suggest 'git st')" "menu: stash  |  "
+has "menu lists flags" "$($DJ suggest 'git commit --am')" "menu: --amend  |  "
+has "menu lists commands from PATH" "$($DJ suggest 'zs')" "menu: zsh"
+mkdir -p $T/proj/src $T/proj/.git/refs/heads
+print "ref: refs/heads/main" > $T/proj/.git/HEAD
+: > $T/proj/.git/refs/heads/main; : > $T/proj/.git/refs/heads/feature-login
+: > $T/proj/src/main.zig; : > "$T/proj/my notes.md"
+print '{"scripts":{"build":"tsc -p ."}}' > $T/proj/package.json
+has "menu lists files" "$(cd $T/proj && $DJ suggest 'cat m')" 'menu: my\ notes.md  |  file'
+has "menu lists folders for cd" "$(cd $T/proj && $DJ suggest 'cd s')" "menu: src/  |  folder"
+hasnt "cd shows no files" "$(cd $T/proj && $DJ suggest 'cd ')" "package.json"
+has "menu lists git branches" "$(cd $T/proj && $DJ suggest 'git checkout f')" "menu: feature-login  |  branch"
+print '[remote "origin"]' > $T/proj/.git/config
+print "ref: refs/heads/feature-login" > $T/proj/.git/HEAD
+out=$(cd $T/proj && $DJ suggest 'git push ')
+has "git push suggests the remote" "$out" "ghost: origin"
+out=$(cd $T/proj && $DJ suggest 'git push origin ')
+has "git push origin suggests the current branch" "$out" "ghost: feature-login"
+has "the current branch is the first row" "$out" $'source: smart\nmenu: feature-login  |  current branch'
+hasnt "no file list after a finished command" "$(cd $T/proj && $DJ suggest 'git status ')" "menu:"
+print "ref: refs/heads/main" > $T/proj/.git/HEAD
+has "menu lists package.json scripts" "$(cd $T/proj && $DJ suggest 'npm run ')" "menu: build  |  tsc -p ."
+has "flag suggestion" "$($DJ suggest 'git commit --am')" "ghost: end"
+has "no suggestion for nonsense" "$($DJ suggest 'qqqq')" $'ghost: \n'
+
+# ---------------------------------------------------------------- anthropic (fake)
+print "anthropic provider"
+$DJ config set providers.mock.kind anthropic >/dev/null
+$DJ config set providers.mock.base_url http://127.0.0.1:$PORT >/dev/null
+$DJ config set providers.mock.model test-model >/dev/null
+$DJ config set providers.mock.api_key_env MOCK_KEY >/dev/null
+$DJ config set provider mock >/dev/null
+export MOCK_KEY=test-key
+
+has "cmd returns a clean command" "$($DJ cmd list files 2>&1)" "ls -la"
+hasnt "cmd strips the code fence" "$($DJ cmd list files 2>&1)" '```'
+has "ask streams the answer" "$($DJ ask hello there 2>&1 </dev/null)" "mock answer: hello there"
+print -r -- "first line" > $T/append.txt
+$DJ version >> $T/append.txt
+has "output added with >> keeps what was there" "$(<$T/append.txt)" "first line"
+$DJ ask hello there </dev/null 2>$T/head.err | head -c 4 >/dev/null; rc=$pipestatus[1]
+[[ $rc == 0 && ! -s $T/head.err ]] && ok "a closed pipe is not an error" || bad "a closed pipe is not an error" "rc=$rc $(<$T/head.err)"
+has "ask reads piped input" "$(print piped-text | $DJ ask review 2>&1)" "mock answer: review"
+has "the request has piped input" "$(tail -1 $T/requests.log)" "piped-text"
+has "explain uses the last command" "$(print 'fatal: boom' | DJEHUTY_LAST_CMD='git push' DJEHUTY_LAST_EXIT=1 $DJ explain 2>&1)" "mock answer: Command: git push"
+has "request uses the new API version" "$(tail -1 $T/requests.log)" '"anthropic-version": "2026-10-21"'
+hasnt "request has no temperature" "$(tail -1 $T/requests.log)" "temperature"
+out=$(MOCK_KEY=wrong $DJ ask hi 2>&1 </dev/null); rc=$?
+has "wrong key shows the server message" $out "invalid x-api-key"
+(( rc == 1 )) && ok "wrong key exits 1" || bad "wrong key exits 1" $rc
+out=$(MOCK_KEY= $DJ ask hi 2>&1 </dev/null)
+has "missing key says how to fix it" $out "djehuty key set mock"
+has "server error is shown" "$($DJ ask FAIL 2>&1 </dev/null)" "overloaded_error"
+has "chat keeps history" "$(print 'one\ntwo\n/exit' | $DJ chat 2>&1)" "mock answer: two"
+(( $(tail -1 $T/requests.log | python3 -c 'import json,sys; print(len(json.loads(sys.stdin.read())["body"]["messages"]))') == 3 )) \
+  && ok "second chat turn sends 3 messages" || bad "second chat turn sends 3 messages"
+
+# ---------------------------------------------------------------- openai (fake)
+print "openai-compatible provider"
+$DJ config set providers.mock2.base_url http://127.0.0.1:$PORT/v1 >/dev/null
+$DJ config set providers.mock2.model local-model >/dev/null
+$DJ config set provider mock2 >/dev/null
+has "ask works without a key on a local server" "$($DJ ask hello 2>&1 </dev/null)" "mock answer: hello"
+has "cmd works" "$($DJ cmd list files 2>&1)" "ls -la"
+has "server error is shown" "$($DJ ask FAIL 2>&1 </dev/null)" "model crashed"
+$DJ config set providers.mock2.base_url http://127.0.0.1:1/v1 >/dev/null
+has "dead server gives a clear message" "$($DJ ask hello 2>&1 </dev/null)" "Is the local model server running"
+$DJ config set providers.mock2.base_url http://127.0.0.1:$PORT/v1 >/dev/null
+
+# ---------------------------------------------------------------- interactive shell
+print "interactive zsh"
+PTY_OUT=""
+send() { zpty -w -n sh "$1" }
+# wait_for <needle> <seconds>: read the terminal until the text shows up.
+wait_for() {
+  local chunk deadline=$(( EPOCHREALTIME + $2 ))
+  while (( EPOCHREALTIME < deadline )); do
+    while zpty -r -t sh chunk 2>/dev/null; do PTY_OUT+=$chunk; done
+    [[ $PTY_OUT == *$1* ]] && return 0
+    sleep 0.05
+  done
+  return 1
+}
+
+$DJ daemon start
+zpty -b sh "TERM=xterm-256color zsh -f -i"
+send $'PS1="P> "; eval "$(djehuty init zsh)"; print loaded-$((1+1))\n'
+wait_for "loaded-2" 5 && ok "plugin loads" || bad "plugin loads" $PTY_OUT
+
+PTY_OUT=""
+send 'echo $((4'
+wait_for "0+2))-from-history" 3 && ok "ghost text from history appears" || bad "ghost text from history appears" $PTY_OUT
+PTY_OUT=""
+send $'\x05\n'
+wait_for "42-from-history" 3 && ok "Ctrl-E accepts the ghost, Enter runs it" || bad "Ctrl-E accepts the ghost, Enter runs it" $PTY_OUT
+
+PTY_OUT=""
+send 'git st'
+wait_for "Show the working tree status" 3 && ok "the list shows under the prompt" || bad "the list shows under the prompt" $PTY_OUT
+send $'\x15'
+
+# Down picks the second row (stash after status), Tab puts it on the line.
+PTY_OUT=""
+send 'git st'
+wait_for "Stash changes" 3
+send $'\e[B\e[B\t'
+sleep 0.3
+send $'\x01print -r -- picked: \x05\n'
+wait_for "picked: git stash" 3 && ok "arrow keys and Tab pick a row" || bad "arrow keys and Tab pick a row" $PTY_OUT
+
+# A shell alias is understood: "gst" is "git st" here.
+PTY_OUT=""
+send $'alias gg=git\n'
+sleep 0.3
+PTY_OUT=""
+send 'gg st'
+wait_for "Show the working tree status" 3 && ok "an alias gets the list of the real command" || bad "an alias gets the list of the real command" $PTY_OUT
+send $'\x15'
+
+# Ctrl-C must take the list away, and the shell must go on.
+PTY_OUT=""
+send 'git st'
+wait_for "Stash changes" 3
+PTY_OUT=""
+send $'\x03'
+sleep 0.4
+send $'print -r -- after-$((3*3))-ctrl-c\n'
+wait_for "after-9-ctrl-c" 3 && [[ $PTY_OUT != *"Stash changes"* ]] && ok "Ctrl-C closes the list" || bad "Ctrl-C closes the list" $PTY_OUT
+
+# Enter without a picked row runs the line as typed.
+PTY_OUT=""
+send 'print typed-$((5*5))-ok || git st'
+wait_for "Stash changes" 3
+send $'\n'
+wait_for "typed-25-ok" 3 && ok "Enter runs the line when no row is picked" || bad "Enter runs the line when no row is picked" $PTY_OUT
+
+# Tab still completes the normal way when there is no list.
+PTY_OUT=""
+send $'print -r -- tab-$((6*7))-works; : zzzz-none\t\n'
+wait_for "tab-42-works" 3 && ok "Tab falls back when there is no list" || bad "Tab falls back when there is no list" $PTY_OUT
+
+PTY_OUT=""
+send 'zzcmd arg'
+wait_for "--from-mock" 5 && ok "model suggestion appears after a pause" || bad "model suggestion appears after a pause" $PTY_OUT
+send $'\x15'
+
+PTY_OUT=""
+send 'show me the files'
+send $'\x07'
+wait_for "ls -la" 5 && ok "Ctrl-G turns English into a command" || bad "Ctrl-G turns English into a command" $PTY_OUT
+send $'\x15'
+
+PTY_OUT=""
+send $'echo e2e-marker-$((100+23))\n'
+wait_for "e2e-marker-123" 3 && ok "commands still run" || bad "commands still run" $PTY_OUT
+send $'export API_TOKEN=abcdef1234567890\n'
+send $' echo private-line\n'
+send $'print sync-$((2+2))\n'
+wait_for "sync-4" 3
+sleep 0.2
+has "executed command is learned" "$($DJ suggest 'echo e2e-mar')" 'ghost: ker-$((100+23))'
+has "command with a secret is not learned" "$($DJ suggest 'export API_T')" $'ghost: \n'
+has "command with a leading space is not learned" "$($DJ suggest 'echo priv')" $'ghost: \n'
+hasnt "history file has no secret" "$(<$XDG_STATE_HOME/djehuty/history.tsv)" "abcdef1234567890"
+[[ $(stat -f %Lp $XDG_STATE_HOME/djehuty/history.tsv) == 600 ]] && ok "history file is private (600)" || bad "history file is private (600)"
+
+# The daemon dies while the shell is open. The shell must not care.
+$DJ daemon stop >/dev/null
+PTY_OUT=""
+send 'echo typed-while-down'
+sleep 0.3
+send $'\x15'
+send $'print alive-$((3+3))\n'
+wait_for "alive-6" 3 && ok "shell survives a dead daemon" || bad "shell survives a dead daemon" $PTY_OUT
+sleep 1.5
+send 'git '
+sleep 1
+send $'\x15'
+has "shell restarts the daemon by itself" "$($DJ daemon status 2>&1)" "Running"
+PTY_OUT=""
+send 'docker co'
+wait_for "mpose up -d" 3 && ok "suggestions work again" || bad "suggestions work again" $PTY_OUT
+send $'\x15exit\n'
+
+# ---------------------------------------------------------------- setup wizard
+print "setup wizard"
+zpty -d sh
+PTY_OUT=""
+zpty -b sh "TERM=xterm-256color $DJ init"
+wait_for "Choice [1]" 5 && ok "wizard asks for the model" || bad "wizard asks for the model" $PTY_OUT
+send $'4\n'
+wait_for "Server URL" 3; send "http://127.0.0.1:$PORT/v1"$'\n'
+wait_for "Model name" 3; send $'wizard-model\n'
+wait_for "Add djehuty to" 5 && ok "wizard asks before it edits .zshrc" || bad "wizard asks before it edits .zshrc" $PTY_OUT
+send $'y\n'
+wait_for "Done." 5 && ok "wizard finishes" || bad "wizard finishes" $PTY_OUT
+zpty -d sh
+has "wizard saved the provider" "$($DJ config get provider)" "local"
+has "wizard saved the model" "$($DJ config get providers.local.model)" "wizard-model"
+has ".zshrc loads djehuty" "$(<$ZDOTDIR/.zshrc)" "djehuty init zsh"
+(( $(grep -c djehuty $ZDOTDIR/.zshrc) == 2 )) && ok ".zshrc got exactly one entry" || bad ".zshrc got exactly one entry" "$(<$ZDOTDIR/.zshrc)"
+has "ask works with the wizard config" "$($DJ ask hello 2>&1 </dev/null)" "mock answer: hello"
+out=$($DJ doctor 2>&1); rc=$?
+has "doctor is happy after the wizard" $out "All good."
+has "doctor says nothing leaves the Mac for a local server" $out "Nothing, as long as"
+
+# A normal interactive shell that reads the new .zshrc.
+PTY_OUT=""
+zpty -b sh "TERM=xterm-256color zsh -i"
+send $'print ready-$((5+5))\n'
+wait_for "ready-10" 5
+# The wizard stopped the daemon. The plugin wakes it when the shell starts.
+for i in {1..30}; do $DJ daemon status >/dev/null 2>&1 && break; sleep 0.1; done
+has "a new shell wakes the daemon" "$($DJ daemon status 2>&1)" "Running"
+PTY_OUT=""
+send 'git st'
+wait_for "Show the working tree status" 4 && ok "a new shell loads djehuty from .zshrc" || bad "a new shell loads djehuty from .zshrc" $PTY_OUT
+send $'\x15exit\n'
+
+# A socket peer must not be able to run code in the shell.
+cat > $T/inject.zsh <<'EOS'
+source $1 2>/dev/null
+whence _dj_on_data >/dev/null || { print NOT-LOADED; exit }
+cd $2
+zle() { : }
+_DJ_SEQ=5; BUFFER=x; CURSOR=1
+exec {fd}<<<$'s\tpsvar[$(touch pwned)]\tx'
+_dj_on_data $fd
+[[ -e pwned ]] && print PWNED || print safe
+EOS
+out=$(zsh -f -i $T/inject.zsh ${PLUGIN:-$ROOT/shell/djehuty.zsh} $T 2>&1 </dev/null)
+has "text from the socket is never run as code" "$out" "safe"
+
+# ---------------------------------------------------------------- protocol abuse
+print "robustness"
+if zsocket $XDG_STATE_HOME/djehuty/daemon.sock; then
+  fd=$REPLY
+  print -r -u $fd -- $'garbage\twith\ttabs'
+  print -r -u $fd -- ""
+  print -r -u $fd -- $'s\tnot-a-number\t/tmp\tgit st'
+  print -r -u $fd -- $'s\t9\t/tmp\tgit st'
+  IFS= read -r -t 2 -u $fd line
+  has "daemon ignores bad lines and answers the good one" $line $'s\t9\tatus'
+  # One huge line must not crash it. The daemon hangs up on us, so ignore SIGPIPE.
+  trap '' PIPE
+  print -r -u $fd -- "s"$'\t'"1"$'\t'"/tmp"$'\t'"${(l:200000::x:)}" 2>/dev/null
+  exec {fd}>&-
+fi
+sleep 0.3
+has "daemon is alive after abuse" "$($DJ daemon status 2>&1)" "Running"
+
+$DJ daemon stop >/dev/null
+out=$($DJ daemon status 2>&1); (( $? == 1 )) && ok "daemon stops on request" || bad "daemon stops on request" $out
+[[ ! -e $XDG_STATE_HOME/djehuty/daemon.sock ]] && ok "socket is removed on stop" || bad "socket is removed on stop"
+
+print
+print "passed: $PASSED   failed: $FAILED   (files: $T)"
+(( FAILED == 0 ))

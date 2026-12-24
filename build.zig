@@ -1,0 +1,59 @@
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    const version = b.option([]const u8, "version", "Version shown by `djehuty version`") orelse "0.1.0";
+    const with_helper = b.option(bool, "apple-helper", "Build the Swift helper for the Apple on-device model") orelse true;
+
+    const options = b.addOptions();
+    options.addOption([]const u8, "version", version);
+
+    const mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = if (optimize == .debug) null else true,
+    });
+    mod.addOptions("build_options", options);
+    mod.addAnonymousImport("djehuty.zsh", .{ .root_source_file = b.path("shell/djehuty.zsh") });
+    const exe = b.addExecutable(.{ .name = "djehuty", .root_module = mod });
+    b.installArtifact(exe);
+
+    if (with_helper) {
+        // The Apple model has a Swift-only API, so a tiny Swift program talks to it.
+        const arch = switch (target.result.cpu.arch) {
+            .aarch64 => "arm64",
+            .x86_64 => "x86_64",
+            else => @panic("djehuty only builds for macOS on arm64 or x86_64"),
+        };
+        const swift = b.addSystemCommand(&.{ "swiftc", "-O", "-target" });
+        swift.addArg(b.fmt("{s}-apple-macos26.0", .{arch}));
+        swift.addArg("-o");
+        const helper = swift.addOutputFileArg("djehuty-apple");
+        swift.addFileArg(b.path("helper/apple/main.swift"));
+        const install_helper = b.addInstallBinFile(helper, "djehuty-apple");
+        b.getInstallStep().dependOn(&install_helper.step);
+    }
+
+    const run_cmd = b.addRunArtifact(exe);
+    run_cmd.step.dependOn(b.getInstallStep());
+    run_cmd.addPassthruArgs();
+    b.step("run", "Run djehuty").dependOn(&run_cmd.step);
+
+    const tests = b.addTest(.{ .root_module = mod });
+    const run_tests = b.addRunArtifact(tests);
+    b.step("test", "Run unit tests").dependOn(&run_tests.step);
+
+    // End-to-end: a real daemon and a real zsh.
+    const e2e = b.addSystemCommand(&.{ "zsh", "test/e2e.zsh" });
+    e2e.addArtifactArg(exe);
+    e2e.has_side_effects = true;
+    b.step("e2e", "Run end-to-end tests").dependOn(&e2e.step);
+
+    const bench = b.addSystemCommand(&.{ "zsh", "test/bench.zsh" });
+    bench.addArtifactArg(exe);
+    bench.has_side_effects = true;
+    b.step("bench", "Measure suggestion and startup speed").dependOn(&bench.step);
+}

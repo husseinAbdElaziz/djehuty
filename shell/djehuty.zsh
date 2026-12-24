@@ -1,0 +1,600 @@
+# Djehuty zsh integration.
+# Load it with:  eval "$(djehuty init zsh)"
+#
+# It talks to the daemon over a unix socket.
+# No process is started per key press.
+
+[[ -o interactive ]] || return 0
+(( ${+_DJ_LOADED} )) && return 0
+zmodload zsh/net/socket 2>/dev/null || return 0
+zmodload zsh/datetime 2>/dev/null || return 0
+zmodload zsh/zselect 2>/dev/null || return 0
+autoload -Uz add-zsh-hook add-zle-hook-widget 2>/dev/null || return 0
+
+typeset -g _DJ_LOADED=1
+typeset -g _DJ_SOCK="${DJEHUTY_SOCKET:-${XDG_STATE_HOME:-$HOME/.local/state}/djehuty/daemon.sock}"
+typeset -g _DJ_FD=""            # socket to the daemon, empty when not connected
+typeset -gi _DJ_SEQ=0           # id of the newest request
+typeset -g _DJ_GHOST=""         # text shown after the cursor
+typeset -g _DJ_SEEN=""          # last buffer we asked about
+typeset -gi _DJ_RETRY_AT=0      # do not try to connect before this time
+typeset -g _DJ_CMD=""           # command that is running now
+typeset -g _DJ_LAST_CMD=""      # last finished command
+typeset -gi _DJ_LAST_EXIT=0
+typeset -g _DJ_STYLE="${DJEHUTY_GHOST_STYLE:-fg=8}"
+
+# The drop-down list under the cursor.
+typeset -ga _DJ_ITEMS=()        # text to insert
+typeset -ga _DJ_LABELS=()       # text to show
+typeset -ga _DJ_DESCS=()        # description
+typeset -gi _DJ_TOK=0           # length of the word that an item replaces
+typeset -gi _DJ_SEL=0           # picked row, 0 means none
+typeset -gi _DJ_TOP=1           # first row on screen
+typeset -gi _DJ_HIDE=0          # 1 after Esc, until the next command line
+typeset -gi _DJ_NAV=0           # 1 right after a move in the shell history
+typeset -gi _DJ_PROMPT_W=0      # width of the prompt, to put the list under the cursor
+typeset -gi _DJ_PW_FRESH=0      # 1 when the width was measured for this command line
+typeset -gA _DJ_ORIG=()         # what our keys did before we took them
+typeset -gi _DJ_ROWS=${DJEHUTY_MENU_ROWS:-8}
+typeset -g _DJ_MENU_ON="${DJEHUTY_MENU:-1}"
+typeset -ga _DJ_KINDS=()        # one letter per row: what the row is
+typeset -g _DJ_HEAD=""          # the line before the word being typed
+typeset -gi _DJ_MIN_NAME=0      # the box does not get narrower while you type a word
+typeset -gi _DJ_MIN_DESC=0
+# Colors (numbers from the 256 color table).
+typeset -g _DJ_C_BG="${DJEHUTY_MENU_BG:-236}"            # box
+typeset -g _DJ_C_FG="${DJEHUTY_MENU_FG:-252}"            # names
+typeset -g _DJ_C_DIM="${DJEHUTY_MENU_DIM:-245}"          # descriptions
+typeset -g _DJ_C_MATCH="${DJEHUTY_MENU_MATCH:-222}"      # the part you typed
+typeset -g _DJ_C_SEL_BG="${DJEHUTY_MENU_SELECTED_BG:-61}" # picked row
+typeset -g _DJ_C_SEL_FG="${DJEHUTY_MENU_SELECTED_FG:-255}"
+# Icon and its color for each kind of row.
+typeset -gA _DJ_ICON=(c '$' s '›' f '-' F '·' d '▸' b '*' B '●' r '@' x '▶' o '@' h '↺')
+typeset -gA _DJ_ICON_C=(c 81 s 141 f 179 F 250 d 75 b 114 B 114 r 209 x 150 o 209 h 245)
+
+# Escape tabs, newlines and backslashes, so one message is one line.
+_dj_esc() {
+  REPLY=${1//\\/\\\\}
+  REPLY=${REPLY//$'\t'/\\t}
+  REPLY=${REPLY//$'\n'/\\n}
+}
+
+_dj_unesc() {
+  REPLY=${1//\\\\/$'\x01'}
+  REPLY=${REPLY//\\t/$'\t'}
+  REPLY=${REPLY//\\n/$'\n'}
+  REPLY=${REPLY//$'\x01'/\\}
+}
+
+_dj_disconnect() {
+  if [[ -n $_DJ_FD ]]; then
+    zle -F $_DJ_FD 2>/dev/null
+    exec {_DJ_FD}>&- 2>/dev/null
+  fi
+  _DJ_FD=""
+}
+
+_dj_connect() {
+  [[ -n $_DJ_FD ]] && return 0
+  # -O: the socket must be ours. Never talk to one made by another user.
+  if [[ -S $_DJ_SOCK && -O $_DJ_SOCK ]] && zsocket "$_DJ_SOCK" 2>/dev/null; then
+    _DJ_FD=$REPLY
+    zle -F -w $_DJ_FD _dj_on_data
+    return 0
+  fi
+  # Daemon is not running. Start it, but not on every key press.
+  (( EPOCHSECONDS < _DJ_RETRY_AT )) && return 1
+  _DJ_RETRY_AT=$(( EPOCHSECONDS + 2 ))
+  HISTFILE=$HISTFILE command djehuty daemon start >/dev/null 2>&1 &!
+  return 1
+}
+
+# Send one line. Never let a dead daemon hurt the shell.
+_dj_send() {
+  setopt localoptions localtraps
+  trap '' PIPE
+  _dj_connect || return 1
+  # A daemon that stopped reading must not freeze the prompt.
+  zselect -t 0 -w $_DJ_FD 2>/dev/null || { _dj_disconnect; return 1 }
+  print -r -u $_DJ_FD -- "$1" 2>/dev/null || { _dj_disconnect; return 1 }
+}
+
+_dj_set_ghost() {
+  _DJ_GHOST=$1
+  _dj_render
+}
+
+_dj_clear_menu() {
+  _DJ_ITEMS=() _DJ_LABELS=() _DJ_DESCS=() _DJ_KINDS=()
+  _DJ_SEL=0 _DJ_TOP=1
+}
+
+# Keep only the rows that still fit what was typed. No wait for the daemon.
+_dj_filter() {
+  emulate -L zsh
+  local typed=$1
+  local -a items labels descs kinds
+  local -i i
+  for (( i = 1; i <= $#_DJ_ITEMS; i++ )); do
+    if [[ $#_DJ_ITEMS[i] -gt $#typed && ${_DJ_ITEMS[i][1,$#typed]} == "$typed" ]]; then
+      items+=("$_DJ_ITEMS[i]") labels+=("$_DJ_LABELS[i]") descs+=("$_DJ_DESCS[i]") kinds+=("$_DJ_KINDS[i]")
+    fi
+  done
+  _DJ_ITEMS=("${(@)items}") _DJ_LABELS=("${(@)labels}") _DJ_DESCS=("${(@)descs}") _DJ_KINDS=("${(@)kinds}")
+  _DJ_SEL=0 _DJ_TOP=1
+}
+
+# Draw the ghost text and the list. Both live after the cursor, in POSTDISPLAY.
+#
+# One row looks like this:   ▌▸ src/        folder ▐
+#                            | |  |           |     +- scroll bar
+#                            | |  name        description
+#                            | icon
+#                            mark of the picked row
+_dj_render() {
+  emulate -L zsh
+  POSTDISPLAY=$_DJ_GHOST
+  region_highlight=("${(@)region_highlight:#*memo=djehuty}")
+  local -i base=$#BUFFER
+  [[ -n $_DJ_GHOST ]] && region_highlight+=("$base $(( base + $#_DJ_GHOST )) $_DJ_STYLE memo=djehuty")
+  local -i n=$#_DJ_ITEMS
+  (( n )) || return 0
+
+  # Which rows are on screen.
+  local -i rows=$_DJ_ROWS
+  (( rows > LINES - 3 )) && rows=$(( LINES - 3 ))
+  (( rows < 1 )) && return 0
+  (( rows > n )) && rows=$n
+  (( _DJ_SEL && _DJ_SEL < _DJ_TOP )) && _DJ_TOP=$_DJ_SEL
+  (( _DJ_SEL >= _DJ_TOP + rows )) && _DJ_TOP=$(( _DJ_SEL - rows + 1 ))
+  (( _DJ_TOP + rows - 1 > n )) && _DJ_TOP=$(( n - rows + 1 ))
+  local -i last=$(( _DJ_TOP + rows - 1 ))
+
+  # Column sizes. They only grow while one word is typed, so the box does not jump.
+  local -i i name_w=$_DJ_MIN_NAME desc_w=$_DJ_MIN_DESC
+  for (( i = _DJ_TOP; i <= last; i++ )); do
+    (( $#_DJ_LABELS[i] > name_w )) && name_w=$#_DJ_LABELS[i]
+    (( $#_DJ_DESCS[i] > desc_w )) && desc_w=$#_DJ_DESCS[i]
+  done
+  local -i max_w=$(( COLUMNS - 2 ))
+  (( max_w < 16 )) && return 0
+  (( name_w > 44 )) && name_w=44
+  (( name_w > max_w - 5 )) && name_w=$(( max_w - 5 ))
+  local -i gap=0
+  (( desc_w )) && gap=2
+  # 3 cells in front of the name (mark, icon, space), 1 after the row (scroll bar).
+  (( 3 + name_w + gap + desc_w + 1 > max_w )) && desc_w=$(( max_w - name_w - gap - 4 ))
+  (( desc_w < 4 )) && desc_w=0 gap=0
+  _DJ_MIN_NAME=$name_w _DJ_MIN_DESC=$desc_w
+  local -i box_w=$(( 3 + name_w + gap + desc_w + 1 ))
+
+  # Under the word being typed, when the line is simple enough to know where that is.
+  local -i indent=0
+  if [[ $BUFFER != *$'\n'* ]]; then
+    indent=$(( (_DJ_PROMPT_W + base - _DJ_TOK) % COLUMNS - 3 ))
+    (( indent + box_w > COLUMNS - 1 )) && indent=$(( COLUMNS - 1 - box_w ))
+    (( indent < 0 )) && indent=0
+  fi
+  local pad=${(l:indent:: :)}
+
+  # The scroll bar: where are we in the whole list?
+  local -i bar_from=0 bar_to=-1
+  if (( n > rows )); then
+    local -i size=$(( rows * rows / n ))
+    (( size < 1 )) && size=1
+    bar_from=$(( (_DJ_TOP - 1) * (rows - size) / (n - rows) ))
+    bar_to=$(( bar_from + size - 1 ))
+  fi
+
+  # The part of a name that is already typed gets its own color.
+  local typed="" tail=""
+  (( _DJ_TOK > 0 && _DJ_TOK <= base )) && typed=${BUFFER[base-_DJ_TOK+1,base]}
+  tail=${typed##*/}
+
+  local label desc kind bg fg
+  local -i at m r=0
+  for (( i = _DJ_TOP; i <= last; i++, r++ )); do
+    label=$_DJ_LABELS[i]
+    (( $#label > name_w )) && label=${label[1,name_w-1]}…
+    desc=$_DJ_DESCS[i]
+    (( $#desc > desc_w )) && desc=${desc[1,desc_w-1]}…
+    (( desc_w == 0 )) && desc=""
+    kind=$_DJ_KINDS[i]
+
+    POSTDISPLAY+=$'\n'$pad
+    at=$(( base + $#POSTDISPLAY ))
+    if (( i == _DJ_SEL )); then
+      bg=$_DJ_C_SEL_BG fg=$_DJ_C_SEL_FG
+      POSTDISPLAY+="▌"
+    else
+      bg=$_DJ_C_BG fg=$_DJ_C_FG
+      POSTDISPLAY+=" "
+    fi
+    POSTDISPLAY+="${_DJ_ICON[$kind]:- } ${(r:name_w:: :)label}${(l:gap:: :)}${(r:desc_w:: :)desc}"
+    if (( r >= bar_from && r <= bar_to )); then POSTDISPLAY+="▐"; else POSTDISPLAY+=" "; fi
+
+    # Later entries win over earlier ones.
+    region_highlight+=("$at $(( at + box_w )) bg=$bg,fg=$fg memo=djehuty")
+    region_highlight+=("$(( at + 1 )) $(( at + 2 )) bg=$bg,fg=${_DJ_ICON_C[$kind]:-$fg} memo=djehuty")
+    if (( desc_w )); then
+      region_highlight+=("$(( at + 3 + name_w )) $(( at + box_w )) bg=$bg,fg=$(( i == _DJ_SEL ? _DJ_C_SEL_FG : _DJ_C_DIM )) memo=djehuty")
+    fi
+    m=0
+    if [[ -n $typed && ${label[1,$#typed]} == "$typed" ]]; then
+      m=$#typed
+    elif [[ -n $tail && ${(L)label[1,$#tail]} == "${(L)tail}" ]]; then
+      m=$#tail
+    elif [[ $kind == h && ${label[1,base]} == "$BUFFER" ]]; then
+      m=$base
+    fi
+    (( m > name_w )) && m=$name_w
+    (( m )) && region_highlight+=("$(( at + 3 )) $(( at + 3 + m )) bg=$bg,fg=$_DJ_C_MATCH,bold memo=djehuty")
+    (( i == _DJ_SEL )) && region_highlight+=("$at $(( at + 1 )) bg=$bg,fg=$_DJ_C_MATCH memo=djehuty")
+  done
+}
+
+# Put the picked item on the command line.
+_dj_insert() {
+  local text=$_DJ_ITEMS[$1]
+  [[ -z $text ]] && return 1
+  BUFFER=${BUFFER[1,$#BUFFER-_DJ_TOK]}$text
+  # A folder or "--flag=" wants more text right after it.
+  [[ $text == */ || $text == *= ]] || BUFFER+=" "
+  CURSOR=$#BUFFER
+  _dj_clear_menu
+  _DJ_GHOST=""
+  _dj_render
+}
+
+# Call what the key did before djehuty took it.
+_dj_orig() {
+  local w=${_DJ_ORIG[$1]:-$2}
+  [[ -n $w && $w != undefined-key ]] && zle $w
+}
+
+_dj_menu_down() {
+  if (( $#_DJ_ITEMS )); then
+    _DJ_SEL=$(( _DJ_SEL % $#_DJ_ITEMS + 1 ))
+    _dj_render
+  else
+    _DJ_NAV=1
+    _dj_orig down down-line-or-history
+  fi
+}
+
+_dj_menu_up() {
+  # Up from the first row goes back to typing. Up again is the shell history.
+  if (( $#_DJ_ITEMS && _DJ_SEL > 0 )); then
+    (( _DJ_SEL-- ))
+    _dj_render
+  else
+    # Take our text off the screen first: the history widget must see a clean line.
+    _dj_clear_menu
+    _DJ_GHOST=""
+    _dj_render
+    _DJ_NAV=1
+    _dj_orig up up-line-or-history
+  fi
+}
+
+_dj_menu_tab() {
+  if (( $#_DJ_ITEMS )); then
+    _dj_insert $(( _DJ_SEL ? _DJ_SEL : 1 ))
+  else
+    _dj_orig tab expand-or-complete
+  fi
+}
+
+_dj_menu_enter() {
+  # Enter picks a row only after the user moved to one. Else it runs the line.
+  if (( $#_DJ_ITEMS && _DJ_SEL > 0 )); then
+    _dj_insert $_DJ_SEL
+  else
+    _dj_orig enter accept-line
+  fi
+}
+
+_dj_menu_escape() {
+  if (( $#_DJ_ITEMS )); then
+    _DJ_HIDE=1
+    _dj_clear_menu
+    _dj_render
+  else
+    _dj_orig escape ""
+  fi
+}
+
+# How wide is the prompt? The list is drawn under the cursor.
+_dj_prompt_width() {
+  # Themes often put $(commands) in the prompt. Run them like the shell does.
+  local p=$PS1
+  [[ -o promptsubst ]] && p=${(e)p}
+  emulate -L zsh
+  setopt extendedglob promptpercent
+  p=${(%%)p}
+  p=${p##*$'\n'}
+  # Colors take no room on screen.
+  p=${p//$'\e'\[[0-9;:?]#[a-zA-Z]/}
+  p=${p//$'\e'\][^$'\a']#$'\a'/}
+  _DJ_PROMPT_W=${(m)#p}
+}
+
+_dj_on_init() {
+  _DJ_HEAD=""
+  _DJ_MIN_NAME=0 _DJ_MIN_DESC=0
+  _DJ_HIDE=0
+  _DJ_NAV=0
+  _DJ_PW_FRESH=0
+}
+
+# The daemon sent something.
+_dj_on_data() {
+  local fd=$1 line
+  if [[ -n $2 ]] || ! IFS= read -r -u $fd line 2>/dev/null; then
+    _dj_disconnect
+    return
+  fi
+  local -a f
+  f=("${(@ps:\t:)line}")
+  case $f[1] in
+    s|a)
+      # Drop old answers. Compare as text: never do math on what the socket sent.
+      [[ $f[2] == "$_DJ_SEQ" ]] || return
+      (( CURSOR == $#BUFFER )) || return
+      # An AI answer must not replace a ghost that is already there.
+      [[ $f[1] == a && -n $_DJ_GHOST ]] && return
+      # No new ghost: keep the one the user is typing along with.
+      if [[ $f[1] == a || -n $f[3] || -z $_DJ_GHOST ]]; then
+        _dj_unesc "$f[3]"
+        _DJ_GHOST=$REPLY
+      fi
+      if [[ $f[1] == s ]]; then
+        # Fields from 7 on: kind, text, label, description, for each row.
+        _dj_clear_menu
+        if [[ $_DJ_MENU_ON == 1 && $_DJ_HIDE == 0 && $f[6] == <-> ]]; then
+          _DJ_TOK=$f[6]
+          local -i i
+          for (( i = 7; i + 3 <= $#f; i += 4 )); do
+            _DJ_KINDS+=("${f[i][1]}")
+            _dj_unesc "$f[i+1]"; _DJ_ITEMS+=("$REPLY")
+            _dj_unesc "${f[i+2]:-$f[i+1]}"; _DJ_LABELS+=("$REPLY")
+            _dj_unesc "$f[i+3]"; _DJ_DESCS+=("$REPLY")
+          done
+          # A new word: the box may get a new size.
+          local head=${BUFFER[1,$#BUFFER-_DJ_TOK]}
+          if [[ $head != "$_DJ_HEAD" ]]; then
+            _DJ_HEAD=$head
+            _DJ_MIN_NAME=0 _DJ_MIN_DESC=0
+          fi
+          # Measured late, once per line: some themes fill the prompt in after it is shown.
+          if (( $#_DJ_ITEMS && ! _DJ_PW_FRESH )); then
+            _dj_prompt_width
+            _DJ_PW_FRESH=1
+          fi
+        fi
+      fi
+      _dj_render
+      zle -R
+      ;;
+  esac
+}
+
+# Runs before each redraw. Asks the daemon when the line changed.
+_dj_on_redraw() {
+  [[ $BUFFER == "$_DJ_SEEN" ]] && (( CURSOR == $#BUFFER )) && return
+  # Walking through the shell history: a line from the past needs no list.
+  if (( _DJ_NAV )); then
+    _DJ_NAV=0
+    _DJ_SEEN=$BUFFER
+    (( _DJ_SEQ++ ))
+    _dj_clear_menu
+    _dj_set_ghost ""
+    return
+  fi
+  if (( CURSOR != $#BUFFER )) || [[ -z $BUFFER ]]; then
+    # Not "seen": ask again when the cursor is back at the end.
+    _DJ_SEEN=""
+    (( _DJ_SEQ++ ))
+    if [[ -n $_DJ_GHOST ]] || (( $#_DJ_ITEMS )); then
+      _dj_clear_menu
+      _dj_set_ghost ""
+    fi
+    return
+  fi
+  # The list reacts at once, with what we already have. The daemon's answer replaces it.
+  if (( $#_DJ_ITEMS )); then
+    local -i grew=$(( $#BUFFER - $#_DJ_SEEN ))
+    if [[ -z $_DJ_SEEN ]]; then
+      _dj_clear_menu
+    elif (( grew > 0 )) && [[ ${BUFFER[1,$#_DJ_SEEN]} == "$_DJ_SEEN" && ${BUFFER[$#_DJ_SEEN+1,-1]} != *[[:space:]]* ]]; then
+      # More letters of the same word: drop the rows that do not fit any more.
+      (( _DJ_TOK += grew ))
+      _dj_filter "${BUFFER[$#BUFFER-_DJ_TOK+1,-1]}"
+    elif (( grew < 0 && _DJ_TOK + grew >= 0 )) && [[ ${_DJ_SEEN[1,$#BUFFER]} == "$BUFFER" ]]; then
+      # Letters deleted: the rows we have still fit. More come with the answer.
+      (( _DJ_TOK += grew ))
+      _DJ_SEL=0
+    else
+      _dj_clear_menu
+    fi
+  fi
+  # Keep the ghost when the user types what it says. No flicker.
+  local old=$_DJ_SEEN$_DJ_GHOST
+  if [[ -n $_DJ_GHOST && $old == $BUFFER* && $#BUFFER -gt $#_DJ_SEEN ]]; then
+    _dj_set_ghost "${old#$BUFFER}"
+  else
+    _dj_set_ghost ""
+  fi
+  _DJ_SEEN=$BUFFER
+  (( _DJ_SEQ++ ))
+  # Very long lines are not worth a request.
+  (( $#BUFFER > 2000 )) && return
+  local cwd buf exp=""
+  _dj_esc "$PWD"; cwd=$REPLY
+  _dj_esc "$BUFFER"; buf=$REPLY
+  # "gco " is "git checkout " for you. Tell the daemon, so it knows what comes next.
+  local first=${BUFFER%%[[:space:]]*}
+  if [[ $first != "$BUFFER" && -n $first && -n ${aliases[$first]} ]]; then
+    _dj_esc "${aliases[$first]}${BUFFER#$first}"; exp=$REPLY
+  fi
+  _dj_send "s"$'\t'"$_DJ_SEQ"$'\t'"$cwd"$'\t'"$buf"$'\t'"$exp"
+}
+
+_dj_on_finish() {
+  _dj_clear_menu
+  [[ -n $POSTDISPLAY ]] && _dj_set_ghost ""
+  _DJ_SEEN=""
+  # A late answer for this line must not show on the next prompt.
+  (( _DJ_SEQ++ ))
+}
+
+# Take the whole ghost.
+_dj_accept() {
+  if [[ -n $_DJ_GHOST ]] && (( CURSOR == $#BUFFER )); then
+    BUFFER+=$_DJ_GHOST
+    CURSOR=$#BUFFER
+    _dj_set_ghost ""
+    return 0
+  fi
+  return 1
+}
+
+# Take one word of the ghost.
+_dj_accept_word() {
+  if [[ -n $_DJ_GHOST ]] && (( CURSOR == $#BUFFER )); then
+    setopt localoptions extendedglob
+    local rest=$_DJ_GHOST word
+    word=${(M)rest##[[:space:]]#[^[:space:]]##}
+    [[ -z $word ]] && word=$rest
+    BUFFER+=$word
+    CURSOR=$#BUFFER
+    return 0
+  fi
+  return 1
+}
+
+_dj_forward_char()  { _dj_accept || zle .forward-char }
+_dj_end_of_line()   { _dj_accept || zle .end-of-line }
+_dj_vi_forward()    { _dj_accept || zle .vi-forward-char }
+_dj_vi_eol()        { _dj_accept || zle .vi-end-of-line }
+_dj_forward_word()  { _dj_accept_word || zle .forward-word }
+
+# Ctrl-G: plain English in, command out. Never runs it.
+_dj_translate() {
+  if [[ -z ${BUFFER// /} ]]; then
+    zle -M "djehuty: type what you want, then press Ctrl-G"
+    return
+  fi
+  _dj_clear_menu
+  _dj_set_ghost ""
+  zle -M "djehuty: thinking..."
+  zle -R
+  local out
+  if out=$(command djehuty cmd -- "$BUFFER" 2>&1 </dev/null); then
+    zle -M ""
+    BUFFER=$out
+    CURSOR=$#BUFFER
+    _DJ_SEEN=$BUFFER
+  else
+    zle -M -- "djehuty: $out"
+  fi
+}
+
+_dj_preexec() {
+  _DJ_CMD=$1
+  # Close the socket, so the command that runs now does not inherit it.
+  _dj_disconnect
+}
+
+_dj_precmd() {
+  local code=$?
+  [[ -z $_DJ_CMD ]] && return
+  _DJ_LAST_CMD=$_DJ_CMD
+  _DJ_LAST_EXIT=$code
+  _DJ_CMD=""
+  local cwd cmd
+  _dj_esc "$PWD"; cwd=$REPLY
+  _dj_esc "$_DJ_LAST_CMD"; cmd=$REPLY
+  _dj_send "x"$'\t'"$code"$'\t'"$cwd"$'\t'"$cmd"
+}
+
+# Give the last command to "djehuty explain".
+djehuty() {
+  DJEHUTY_LAST_CMD=$_DJ_LAST_CMD DJEHUTY_LAST_EXIT=$_DJ_LAST_EXIT command djehuty "$@"
+}
+
+# Ctrl-C leaves the line without telling the hooks. Take our text off the screen first.
+_dj_abort() {
+  _dj_clear_menu
+  _DJ_GHOST=""
+  _DJ_SEEN=""
+  (( _DJ_SEQ++ ))
+  _dj_render
+  zle -R
+}
+zle -N _dj_abort
+# Keep a Ctrl-C handler that was there before us.
+(( ${+functions[TRAPINT]} )) && functions[_dj_user_trapint]=$functions[TRAPINT]
+TRAPINT() {
+  zle && zle _dj_abort
+  if (( ${+functions[_dj_user_trapint]} )); then
+    _dj_user_trapint "$@"
+    return
+  fi
+  # Go on with what Ctrl-C normally does.
+  return $(( 128 + $1 ))
+}
+
+zle -N _dj_on_data
+zle -N _dj_translate
+zle -N forward-char _dj_forward_char
+zle -N end-of-line _dj_end_of_line
+zle -N vi-forward-char _dj_vi_forward
+zle -N vi-end-of-line _dj_vi_eol
+zle -N forward-word _dj_forward_word
+
+add-zle-hook-widget line-init _dj_on_init
+add-zle-hook-widget line-pre-redraw _dj_on_redraw
+add-zle-hook-widget line-finish _dj_on_finish
+add-zsh-hook preexec _dj_preexec
+add-zsh-hook precmd _dj_precmd
+
+bindkey "${DJEHUTY_TRANSLATE_KEY:-^G}" _dj_translate
+
+# Keys for the list. Each one falls back to what it did before.
+# All bindings are read in one go: starting a process per key would slow the shell start.
+_dj_take_key() {
+  local name=$1 widget=$2 key cur
+  shift 2
+  zle -N $widget
+  for key in "$@"; do
+    cur=${_dj_binds[$key]}
+    [[ $cur == _dj_* ]] && continue
+    [[ -z ${_DJ_ORIG[$name]} && -n $cur ]] && _DJ_ORIG[$name]=$cur
+    bindkey -- $key $widget
+  done
+}
+if [[ $_DJ_MENU_ON == 1 ]]; then
+  () {
+    local -A _dj_binds
+    local line
+    local -a w
+    for line in "${(@f)$(bindkey -lL main; bindkey)}"; do
+      w=("${(@z)line}")
+      if [[ $w[1] == bindkey ]]; then
+        _dj_binds[keymap]=$w[3]
+      elif (( $#w == 2 )); then
+        _dj_binds[${(Q)w[1]}]=$w[2]
+      fi
+    done
+    _dj_take_key down   _dj_menu_down   '^[[B' '^[OB'
+    _dj_take_key up     _dj_menu_up     '^[[A' '^[OA'
+    _dj_take_key tab    _dj_menu_tab    '^I'
+    _dj_take_key enter  _dj_menu_enter  '^M'
+    # Esc closes the list. In vi mode Esc already has a job, so we leave it.
+    [[ $_dj_binds[keymap] == emacs ]] && _dj_take_key escape _dj_menu_escape '^['
+  }
+fi
+
+# Wake the daemon now, so it is ready before the first key press.
+[[ -S $_DJ_SOCK ]] || HISTFILE=$HISTFILE command djehuty daemon start >/dev/null 2>&1 &!

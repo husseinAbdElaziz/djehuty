@@ -1,0 +1,17 @@
+.{
+    .name = .djehuty,
+    .version = "0.1.0",
+    .fingerprint = 0xd40a63b4c20002df,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "shell",
+        "helper",
+        "test",
+        "LICENSE",
+        "README.md",
+    },
+}

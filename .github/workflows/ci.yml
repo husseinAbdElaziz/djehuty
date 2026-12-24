@@ -1,0 +1,25 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Format check
+        run: zig fmt --check build.zig src
+      - name: Unit tests
+        run: zig build test --summary all
+      - name: End-to-end tests
+        run: zig build e2e
+      - name: Speed limits
+        run: zig build bench -Doptimize=fast
+      - name: Universal release build
+        run: scripts/release.sh ci
