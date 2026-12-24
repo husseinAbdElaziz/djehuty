@@ -1,5 +1,5 @@
-//! Config file: a small subset of TOML.
-//! Sections, strings, numbers and true/false. Nothing else is needed.
+//! Config file: a small subset of YAML.
+//! Nested keys, text, numbers and true/false. Nothing else is needed.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -106,37 +106,36 @@ pub const default_text =
     \\# Change a value with:  djehuty config set <key> <value>
     \\
     \\# Which provider answers: apple, anthropic, openai, or a name you add below.
-    \\provider = "apple"
+    \\provider: apple
     \\
-    \\[suggest]
-    \\enabled = true
-    \\# Ask the model when your history has no match.
-    \\ai = true
-    \\debounce_ms = 350
-    \\min_chars = 4
-    \\# Show the drop-down list under the cursor (sub-commands, flags, files, branches).
-    \\hints = true
+    \\suggest:
+    \\  enabled: true
+    \\  # Ask the model when your history has no match.
+    \\  ai: true
+    \\  debounce_ms: 350
+    \\  min_chars: 4
+    \\  # Show the drop-down list under the cursor (sub-commands, flags, files, branches).
+    \\  hints: true
     \\
-    \\[privacy]
-    \\# Hide passwords, tokens and keys before a cloud request.
-    \\redact = true
-    \\# Let inline suggestions use a cloud provider.
-    \\# Off: only a local model sees what you type.
-    \\cloud_suggestions = false
+    \\privacy:
+    \\  # Hide passwords, tokens and keys before a cloud request.
+    \\  redact: true
+    \\  # Let inline suggestions use a cloud provider.
+    \\  # Off: only a local model sees what you type.
+    \\  cloud_suggestions: false
     \\
-    \\# [providers.anthropic]
-    \\# model = "claude-opus-5-6"
-    \\# fast_model = "claude-haiku-5-5"
-    \\# effort = "low"
-    \\
-    \\# [providers.openai]
-    \\# model = "gpt-5-mini"
-    \\
-    \\# A local server that speaks the OpenAI API (LM Studio, Ollama, llama.cpp):
-    \\# [providers.lmstudio]
-    \\# kind = "openai"
-    \\# base_url = "http://localhost:1234/v1"
-    \\# model = "qwen2.5-coder-7b-instruct"
+    \\# providers:
+    \\#   anthropic:
+    \\#     model: claude-opus-5-6
+    \\#     fast_model: claude-haiku-5-5
+    \\#     effort: low
+    \\#   openai:
+    \\#     model: gpt-5-mini
+    \\#   # A local server that speaks the OpenAI API (LM Studio, Ollama, llama.cpp):
+    \\#   lmstudio:
+    \\#     kind: openai
+    \\#     base_url: http://localhost:1234/v1
+    \\#     model: qwen2.5-coder-7b-instruct
     \\
 ;
 
@@ -152,44 +151,93 @@ fn fail(diag: *Diag, line: usize, message: []const u8) ParseError {
     return error.InvalidConfig;
 }
 
-const Value = union(enum) {
-    string: []const u8,
-    int: i64,
-    boolean: bool,
+/// One "key: value" line.
+pub const Line = struct {
+    /// Number of spaces before the key.
+    indent: usize,
+    key: []const u8,
+    /// The value as written, comment removed. Empty when the line opens a section.
+    value: []const u8,
 };
 
-/// Cut a comment that is not inside quotes.
-pub fn stripComment(line: []const u8) []const u8 {
-    var in_str = false;
-    var i: usize = 0;
-    while (i < line.len) : (i += 1) {
-        const c = line[i];
-        if (in_str) {
-            if (c == '\\') {
-                i += 1;
-            } else if (c == '"') {
-                in_str = false;
-            }
-        } else if (c == '"') {
-            in_str = true;
-        } else if (c == '#') {
-            return line[0..i];
-        }
-    }
-    return line;
+pub const LineError = error{ BadIndent, BadLine };
+
+/// Split one line. Null for an empty line and for a comment.
+pub fn splitLine(raw: []const u8) LineError!?Line {
+    const line = std.mem.trimEnd(u8, raw, " \t\r");
+    var indent: usize = 0;
+    while (indent < line.len and line[indent] == ' ') indent += 1;
+    const body = line[indent..];
+    if (body.len == 0 or body[0] == '#') return null;
+    if (body[0] == '\t') return error.BadIndent;
+    // The optional "start of document" line.
+    if (indent == 0 and std.mem.eql(u8, body, "---")) return null;
+
+    const colon = std.mem.indexOfScalar(u8, body, ':') orelse return error.BadLine;
+    const key = body[0..colon];
+    if (!validName(key)) return error.BadLine;
+    const rest = body[colon + 1 ..];
+    if (rest.len > 0 and rest[0] != ' ' and rest[0] != '\t') return error.BadLine;
+    const value = cutComment(std.mem.trimStart(u8, rest, " \t")) orelse return error.BadLine;
+    return .{ .indent = indent, .key = key, .value = value };
 }
 
-pub fn parseValue(arena: Allocator, raw: []const u8) error{ BadValue, OutOfMemory }!Value {
+/// Cut the comment after a value. Null when a quote is not closed.
+fn cutComment(v: []const u8) ?[]const u8 {
+    if (v.len == 0) return v;
+    if (v[0] == '#') return v[0..0];
+    if (v[0] == '"' or v[0] == '\'') {
+        const quote = v[0];
+        var i: usize = 1;
+        while (i < v.len) : (i += 1) {
+            if (quote == '"' and v[i] == '\\') {
+                i += 1;
+            } else if (v[i] == quote) {
+                // '' inside single quotes is one quote, not the end.
+                if (quote == '\'' and i + 1 < v.len and v[i + 1] == '\'') {
+                    i += 1;
+                    continue;
+                }
+                const tail = std.mem.trimStart(u8, v[i + 1 ..], " \t");
+                if (tail.len > 0 and tail[0] != '#') return null;
+                return v[0 .. i + 1];
+            }
+        }
+        return null;
+    }
+    // Without quotes, a '#' starts a comment only after a space.
+    var i: usize = 1;
+    while (i < v.len) : (i += 1) {
+        if (v[i] == '#' and (v[i - 1] == ' ' or v[i - 1] == '\t')) {
+            return std.mem.trimEnd(u8, v[0..i], " \t");
+        }
+    }
+    return v;
+}
+
+pub const Scalar = struct {
+    text: []const u8,
+    /// Quoted text is never a number or true/false.
+    quoted: bool = false,
+};
+
+/// Read a value from `splitLine`: "text", 'text' or plain text.
+pub fn parseScalar(arena: Allocator, raw: []const u8) error{ BadValue, OutOfMemory }!Scalar {
     if (raw.len == 0) return error.BadValue;
-    if (raw[0] == '"') {
-        if (raw.len < 2 or raw[raw.len - 1] != '"') return error.BadValue;
+    if (raw[0] == '"' or raw[0] == '\'') {
+        const quote = raw[0];
+        if (raw.len < 2 or raw[raw.len - 1] != quote) return error.BadValue;
         const inner = raw[1 .. raw.len - 1];
         var out: std.ArrayList(u8) = .empty;
         var i: usize = 0;
         while (i < inner.len) : (i += 1) {
             const c = inner[i];
-            if (c == '"') return error.BadValue;
-            if (c == '\\') {
+            if (c == quote) {
+                // Only '' is allowed, and only inside single quotes.
+                i += 1;
+                if (quote == '"' or i >= inner.len or inner[i] != quote) return error.BadValue;
+                try out.append(arena, quote);
+            } else if (c == '\\' and quote == '"') {
                 i += 1;
                 if (i >= inner.len) return error.BadValue;
                 switch (inner[i]) {
@@ -203,12 +251,13 @@ pub fn parseValue(arena: Allocator, raw: []const u8) error{ BadValue, OutOfMemor
                 try out.append(arena, c);
             }
         }
-        return .{ .string = out.items };
+        return .{ .text = out.items, .quoted = true };
     }
-    if (std.mem.eql(u8, raw, "true")) return .{ .boolean = true };
-    if (std.mem.eql(u8, raw, "false")) return .{ .boolean = false };
-    const n = std.fmt.parseInt(i64, raw, 10) catch return error.BadValue;
-    return .{ .int = n };
+    // Lists, inline maps and the other YAML extras are not supported.
+    if (std.mem.indexOfScalar(u8, "[]{}&*!|>%@`", raw[0]) != null) return error.BadValue;
+    // "a: b" inside a plain value is not valid YAML.
+    if (std.mem.indexOf(u8, raw, ": ") != null or raw[raw.len - 1] == ':') return error.BadValue;
+    return .{ .text = raw };
 }
 
 fn validName(s: []const u8) bool {
@@ -225,100 +274,122 @@ pub fn parse(arena: Allocator, text: []const u8, diag: *Diag) ParseError!Config 
     var providers: std.ArrayList(Provider) = .empty;
     try providers.appendSlice(arena, &builtin);
 
-    const Section = union(enum) { top, suggest, privacy, provider: usize };
-    var section: Section = .top;
+    const eql = std.mem.eql;
+    const Section = union(enum) { top, suggest, privacy, providers, provider: usize };
+    const Level = struct { indent: usize, section: Section };
+    // The deepest place is providers > name > key: 3 levels.
+    var stack: [3]Level = undefined;
+    stack[0] = .{ .indent = 0, .section = .top };
+    var depth: usize = 1;
+    // Set by a "name:" line. The next line shows how far its keys are indented.
+    var opened: ?Section = null;
 
     var line_no: usize = 0;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw_line| {
         line_no += 1;
-        const line = std.mem.trim(u8, stripComment(raw_line), " \t\r");
-        if (line.len == 0) continue;
+        const line = (splitLine(raw_line) catch |err| return fail(diag, line_no, switch (err) {
+            error.BadIndent => "indent with spaces, not tabs",
+            error.BadLine => "expected: key: value",
+        })) orelse continue;
 
-        if (line[0] == '[') {
-            if (line[line.len - 1] != ']') return fail(diag, line_no, "missing ']'");
-            const name = std.mem.trim(u8, line[1 .. line.len - 1], " \t");
-            if (std.mem.eql(u8, name, "suggest")) {
-                section = .suggest;
-            } else if (std.mem.eql(u8, name, "privacy")) {
-                section = .privacy;
-            } else if (std.mem.startsWith(u8, name, "providers.")) {
-                const pname = name["providers.".len..];
-                if (!validName(pname)) return fail(diag, line_no, "bad provider name");
-                var idx: ?usize = null;
-                for (providers.items, 0..) |p, i| {
-                    if (std.mem.eql(u8, p.name, pname)) idx = i;
-                }
-                if (idx == null) {
-                    try providers.append(arena, .{
-                        .name = try arena.dupe(u8, pname),
-                        .kind = .openai,
-                    });
-                    idx = providers.items.len - 1;
-                }
-                section = .{ .provider = idx.? };
-            } else {
-                return fail(diag, line_no, "unknown section");
+        if (opened) |s| {
+            if (line.indent > stack[depth - 1].indent) {
+                stack[depth] = .{ .indent = line.indent, .section = s };
+                depth += 1;
+            }
+            opened = null;
+        }
+        while (depth > 1 and line.indent < stack[depth - 1].indent) depth -= 1;
+        if (line.indent != stack[depth - 1].indent) return fail(diag, line_no, "bad indentation");
+        const section = stack[depth - 1].section;
+        const key = line.key;
+
+        if (line.value.len == 0) {
+            switch (section) {
+                .top => {
+                    if (eql(u8, key, "suggest")) {
+                        opened = .suggest;
+                    } else if (eql(u8, key, "privacy")) {
+                        opened = .privacy;
+                    } else if (eql(u8, key, "providers")) {
+                        opened = .providers;
+                    } else if (eql(u8, key, "provider")) {
+                        return fail(diag, line_no, "expected a value after ':'");
+                    } else return fail(diag, line_no, "unknown section");
+                },
+                .providers => {
+                    var idx: ?usize = null;
+                    for (providers.items, 0..) |p, i| {
+                        if (eql(u8, p.name, key)) idx = i;
+                    }
+                    if (idx == null) {
+                        try providers.append(arena, .{
+                            .name = try arena.dupe(u8, key),
+                            .kind = .openai,
+                        });
+                        idx = providers.items.len - 1;
+                    }
+                    opened = .{ .provider = idx.? };
+                },
+                else => return fail(diag, line_no, "expected a value after ':'"),
             }
             continue;
         }
 
-        const eq = std.mem.indexOfScalar(u8, line, '=') orelse
-            return fail(diag, line_no, "expected: key = value");
-        const key = std.mem.trim(u8, line[0..eq], " \t");
-        const raw_value = std.mem.trim(u8, line[eq + 1 ..], " \t");
-        const value = parseValue(arena, raw_value) catch |err| switch (err) {
+        const value = parseScalar(arena, line.value) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.BadValue => return fail(diag, line_no, "bad value (use \"text\", a number, true or false)"),
+            error.BadValue => return fail(diag, line_no, "bad value (put text with special characters in \"quotes\")"),
         };
 
         switch (section) {
             .top => {
-                if (std.mem.eql(u8, key, "provider")) {
+                if (eql(u8, key, "provider")) {
                     cfg.provider = try wantString(diag, line_no, value);
                 } else return fail(diag, line_no, "unknown key");
             },
             .suggest => {
-                if (std.mem.eql(u8, key, "enabled")) {
+                if (eql(u8, key, "enabled")) {
                     cfg.suggest_enabled = try wantBool(diag, line_no, value);
-                } else if (std.mem.eql(u8, key, "ai")) {
+                } else if (eql(u8, key, "ai")) {
                     cfg.suggest_ai = try wantBool(diag, line_no, value);
-                } else if (std.mem.eql(u8, key, "hints")) {
+                } else if (eql(u8, key, "hints")) {
                     cfg.hints = try wantBool(diag, line_no, value);
-                } else if (std.mem.eql(u8, key, "debounce_ms")) {
+                } else if (eql(u8, key, "debounce_ms")) {
                     cfg.debounce_ms = try wantInt(diag, line_no, value, 0, 10_000);
-                } else if (std.mem.eql(u8, key, "min_chars")) {
+                } else if (eql(u8, key, "min_chars")) {
                     cfg.min_chars = try wantInt(diag, line_no, value, 1, 1000);
                 } else return fail(diag, line_no, "unknown key");
             },
             .privacy => {
-                if (std.mem.eql(u8, key, "redact")) {
+                if (eql(u8, key, "redact")) {
                     cfg.redact = try wantBool(diag, line_no, value);
-                } else if (std.mem.eql(u8, key, "cloud_suggestions")) {
+                } else if (eql(u8, key, "cloud_suggestions")) {
                     cfg.cloud_suggestions = try wantBool(diag, line_no, value);
                 } else return fail(diag, line_no, "unknown key");
             },
+            .providers => return fail(diag, line_no, "expected a provider name, with its keys on the next lines"),
             .provider => |i| {
                 const p = &providers.items[i];
-                if (std.mem.eql(u8, key, "kind")) {
+                if (eql(u8, key, "kind")) {
                     const s = try wantString(diag, line_no, value);
                     p.kind = std.meta.stringToEnum(Kind, s) orelse
                         return fail(diag, line_no, "kind must be apple, anthropic or openai");
-                } else if (std.mem.eql(u8, key, "model")) {
+                } else if (eql(u8, key, "model")) {
                     p.model = try wantString(diag, line_no, value);
-                } else if (std.mem.eql(u8, key, "fast_model")) {
+                } else if (eql(u8, key, "fast_model")) {
                     p.fast_model = try wantString(diag, line_no, value);
-                } else if (std.mem.eql(u8, key, "base_url")) {
+                } else if (eql(u8, key, "base_url")) {
                     const s = try wantString(diag, line_no, value);
                     if (!std.mem.startsWith(u8, s, "https://") and !std.mem.startsWith(u8, s, "http://"))
                         return fail(diag, line_no, "base_url must start with http:// or https://");
                     p.base_url = std.mem.trimEnd(u8, s, "/");
-                } else if (std.mem.eql(u8, key, "api_key_env")) {
+                } else if (eql(u8, key, "api_key_env")) {
                     p.api_key_env = try wantString(diag, line_no, value);
-                } else if (std.mem.eql(u8, key, "effort")) {
+                } else if (eql(u8, key, "effort")) {
                     const s = try wantString(diag, line_no, value);
                     const ok = for ([_][]const u8{ "low", "medium", "high", "xhigh", "max", "none" }) |e| {
-                        if (std.mem.eql(u8, e, s)) break true;
+                        if (eql(u8, e, s)) break true;
                     } else false;
                     if (!ok) return fail(diag, line_no, "effort must be low, medium, high, xhigh, max or none");
                     p.effort = s;
@@ -329,7 +400,7 @@ pub fn parse(arena: Allocator, text: []const u8, diag: *Diag) ParseError!Config 
 
     cfg.providers = providers.items;
 
-    const act = cfg.active() orelse return fail(diag, 0, "provider is not defined (add a [providers.<name>] section)");
+    const act = cfg.active() orelse return fail(diag, 0, "provider is not defined (add it under providers:)");
     if (act.kind != .apple) {
         if (act.model.len == 0) return fail(diag, 0, "the active provider has no model");
         if (act.base_url.len == 0) return fail(diag, 0, "the active provider has no base_url");
@@ -340,31 +411,24 @@ pub fn parse(arena: Allocator, text: []const u8, diag: *Diag) ParseError!Config 
     return cfg;
 }
 
-fn wantString(diag: *Diag, line: usize, v: Value) ParseError![]const u8 {
-    switch (v) {
-        .string => |s| {
-            // These values go into URLs and HTTP headers.
-            for (s) |c| {
-                if (c < 0x20 or c == 0x7f) return fail(diag, line, "text must not contain line breaks or control characters");
-            }
-            return s;
-        },
-        else => return fail(diag, line, "expected text in quotes"),
+fn wantString(diag: *Diag, line: usize, v: Scalar) ParseError![]const u8 {
+    // These values go into URLs and HTTP headers.
+    for (v.text) |c| {
+        if (c < 0x20 or c == 0x7f) return fail(diag, line, "text must not contain line breaks or control characters");
     }
+    return v.text;
 }
 
-fn wantBool(diag: *Diag, line: usize, v: Value) ParseError!bool {
-    return switch (v) {
-        .boolean => |b| b,
-        else => fail(diag, line, "expected true or false"),
-    };
+fn wantBool(diag: *Diag, line: usize, v: Scalar) ParseError!bool {
+    if (!v.quoted and std.mem.eql(u8, v.text, "true")) return true;
+    if (!v.quoted and std.mem.eql(u8, v.text, "false")) return false;
+    return fail(diag, line, "expected true or false");
 }
 
-fn wantInt(diag: *Diag, line: usize, v: Value, min: i64, max: i64) ParseError!u32 {
-    return switch (v) {
-        .int => |n| if (n >= min and n <= max) @intCast(n) else fail(diag, line, "number is out of range"),
-        else => fail(diag, line, "expected a number"),
-    };
+fn wantInt(diag: *Diag, line: usize, v: Scalar, min: i64, max: i64) ParseError!u32 {
+    if (v.quoted) return fail(diag, line, "expected a number");
+    const n = std.fmt.parseInt(i64, v.text, 10) catch return fail(diag, line, "expected a number");
+    return if (n >= min and n <= max) @intCast(n) else fail(diag, line, "number is out of range");
 }
 
 const edit = @import("config/edit.zig");

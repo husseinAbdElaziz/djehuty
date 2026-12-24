@@ -36,10 +36,11 @@ test "custom provider" {
     defer arena_state.deinit();
     var diag: Diag = .{};
     const cfg = try parse(arena_state.allocator(),
-        \\provider = "lmstudio" # local
-        \\[providers.lmstudio]
-        \\base_url = "http://localhost:1234/v1/"
-        \\model = "qwen # not a comment"
+        \\provider: lmstudio # local
+        \\providers:
+        \\  lmstudio:
+        \\    base_url: http://localhost:1234/v1/
+        \\    model: "qwen # not a comment"
     , &diag);
     const p = cfg.active().?;
     try std.testing.expectEqual(Kind.openai, p.kind);
@@ -52,10 +53,10 @@ test "errors carry a line number" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var diag: Diag = .{};
-    try std.testing.expectError(error.InvalidConfig, parse(arena_state.allocator(), "provider = \"apple\"\n[suggest]\nenabeld = true\n", &diag));
+    try std.testing.expectError(error.InvalidConfig, parse(arena_state.allocator(), "provider: apple\nsuggest:\n  enabeld: true\n", &diag));
     try std.testing.expectEqual(@as(usize, 3), diag.line);
-    try std.testing.expectError(error.InvalidConfig, parse(arena_state.allocator(), "provider = \"nope\"\n", &diag));
-    try std.testing.expectError(error.InvalidConfig, parse(arena_state.allocator(), "[suggest]\ndebounce_ms = \"fast\"\n", &diag));
+    try std.testing.expectError(error.InvalidConfig, parse(arena_state.allocator(), "provider: nope\n", &diag));
+    try std.testing.expectError(error.InvalidConfig, parse(arena_state.allocator(), "suggest:\n  debounce_ms: fast\n", &diag));
 }
 
 test "plain http to a remote host is refused" {
@@ -63,10 +64,11 @@ test "plain http to a remote host is refused" {
     defer arena_state.deinit();
     var diag: Diag = .{};
     try std.testing.expectError(error.InvalidConfig, parse(arena_state.allocator(),
-        \\provider = "x"
-        \\[providers.x]
-        \\base_url = "http://example.com/v1"
-        \\model = "m"
+        \\provider: x
+        \\providers:
+        \\  x:
+        \\    base_url: http://example.com/v1
+        \\    model: m
     , &diag));
 }
 
@@ -88,8 +90,8 @@ test "setValue replaces, inserts and appends" {
     // Replace a top level key. The comment above it stays.
     const a = try setValue(gpa, default_text, "provider", "anthropic");
     defer gpa.free(a);
-    try std.testing.expect(std.mem.indexOf(u8, a, "provider = \"anthropic\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, a, "provider = \"apple\"") == null);
+    try std.testing.expect(std.mem.indexOf(u8, a, "provider: anthropic\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, a, "provider: apple") == null);
     try std.testing.expect(std.mem.indexOf(u8, a, "# Which provider answers") != null);
 
     // Replace inside a section, value stays bare.
@@ -118,10 +120,46 @@ test "setValue on an empty file" {
     const gpa = std.testing.allocator;
     const a = try setValue(gpa, "", "provider", "openai");
     defer gpa.free(a);
-    try std.testing.expectEqualStrings("provider = \"openai\"\n", a);
-    const b = try setValue(gpa, "[suggest]\nai = true\n", "provider", "openai");
+    try std.testing.expectEqualStrings("provider: openai\n", a);
+    const b = try setValue(gpa, "suggest:\n  ai: true\n", "provider", "openai");
     defer gpa.free(b);
-    try std.testing.expectEqualStrings("provider = \"openai\"\n[suggest]\nai = true\n", b);
+    try std.testing.expectEqualStrings("provider: openai\nsuggest:\n  ai: true\n", b);
+    // A new provider goes under the "providers" that is there, with the same indent.
+    const c = try setValue(gpa, "providers:\n    a:\n        model: m\n# end\n", "providers.b.model", "it's \"x\"");
+    defer gpa.free(c);
+    try std.testing.expectEqualStrings("providers:\n    a:\n        model: m\n    b:\n      model: \"it's \\\"x\\\"\"\n# end\n", c);
+}
+
+test "values: quotes, comments and types" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var diag: Diag = .{};
+    const cfg = try parse(arena,
+        \\---
+        \\provider: 'x' # mine
+        \\suggest: # all of it
+        \\    min_chars: 7
+        \\providers:
+        \\  x:
+        \\    base_url: "http://localhost:1/v1"
+        \\    model: 'it''s#1'
+    , &diag);
+    try std.testing.expectEqual(@as(u32, 7), cfg.min_chars);
+    try std.testing.expectEqualStrings("it's#1", cfg.active().?.model);
+
+    for ([_][]const u8{
+        "suggest:\n\tai: true\n", // tab
+        "suggest:\n  ai: \"true\"\n", // text, not true/false
+        "suggest:\n  ai: yes\n",
+        "suggest:\n  ai: true\n min_chars: 2\n", // indent matches nothing
+        "provider: [apple]\n",
+        "provider: \"apple\n",
+        "provider:apple\n",
+        "providers:\n  x: y\n",
+    }) |bad| {
+        try std.testing.expectError(error.InvalidConfig, parse(arena, bad, &diag));
+    }
 }
 
 test "fuzz config parse" {

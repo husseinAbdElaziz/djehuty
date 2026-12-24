@@ -79,14 +79,14 @@ djehuty config set providers.lmstudio.model qwen2.5-coder-7b-instruct
 djehuty config set provider lmstudio
 ```
 
-All settings, with comments: `djehuty config show`. The file is `~/.config/djehuty/config.toml`.
+All settings, with comments: `djehuty config show`. The file is `~/.config/djehuty/config.yaml`.
 
 ## Privacy
 
 - The default model runs on your Mac. No account. No telemetry. No network.
 - API keys live in the macOS Keychain. Never in a file, never in a command argument.
 - Before a cloud request, passwords, tokens, keys and `user:password@` URLs are replaced with `[REDACTED]`. This is a best effort filter, not a guarantee: do not paste secrets on purpose.
-- **What you type at the prompt is never sent to a cloud provider**, unless you set `privacy.cloud_suggestions = true`. Then each suggestion also sends the folder path and your last 5 commands. With the default, inline suggestions with a cloud provider use history and built-in specs only.
+- **What you type at the prompt is never sent to a cloud provider**, unless you set `privacy.cloud_suggestions` to `true`. Then each suggestion also sends the folder path and your last 5 commands. With the default, inline suggestions with a cloud provider use history and built-in specs only.
 - A server on `localhost` counts as "on this Mac": nothing is hidden for it. If your local server forwards to a cloud, that promise does not hold.
 - Commands that contain a secret, and commands that start with a space, are not remembered.
 - The socket, history and config are readable only by you (modes 600 / 700).

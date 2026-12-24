@@ -5,11 +5,19 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const config = @import("../config.zig");
 
-/// Write a value the way the file wants it: bare for numbers and booleans, quoted for text.
+/// True when the value is safe to write without quotes.
+fn isPlain(value: []const u8) bool {
+    if (value.len == 0 or value[value.len - 1] == ':') return false;
+    if (!std.ascii.isAlphanumeric(value[0])) return false;
+    for (value) |c| {
+        if (!(std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "._/:+-", c) != null)) return false;
+    }
+    return true;
+}
+
+/// Write a value the way the file wants it: plain when that is safe, quoted when not.
 fn formatValue(gpa: Allocator, out: *std.ArrayList(u8), value: []const u8) Allocator.Error!void {
-    const is_int = if (std.fmt.parseInt(i64, value, 10)) |_| true else |_| false;
-    const bare = is_int or std.mem.eql(u8, value, "true") or std.mem.eql(u8, value, "false");
-    if (bare) {
+    if (isPlain(value)) {
         try out.appendSlice(gpa, value);
         return;
     }
@@ -26,131 +34,151 @@ fn formatValue(gpa: Allocator, out: *std.ArrayList(u8), value: []const u8) Alloc
     try out.append(gpa, '"');
 }
 
-/// Split "providers.x.model" into section "providers.x" and key "model".
-fn splitKey(dotted: []const u8) struct { section: []const u8, key: []const u8 } {
-    if (std.mem.lastIndexOfScalar(u8, dotted, '.')) |i| {
-        return .{ .section = dotted[0..i], .key = dotted[i + 1 ..] };
+/// One line of the file: spaces, the key, and the value when there is one.
+fn keyLine(gpa: Allocator, indent: usize, key: []const u8, value: ?[]const u8) Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendNTimes(gpa, ' ', indent);
+    try out.appendSlice(gpa, key);
+    try out.append(gpa, ':');
+    if (value) |v| {
+        try out.append(gpa, ' ');
+        try formatValue(gpa, &out, v);
     }
-    return .{ .section = "", .key = dotted };
+    return out.items;
 }
 
-fn sectionName(line: []const u8) ?[]const u8 {
-    const t = std.mem.trim(u8, config.stripComment(line), " \t\r");
-    if (t.len >= 2 and t[0] == '[' and t[t.len - 1] == ']') {
-        return std.mem.trim(u8, t[1 .. t.len - 1], " \t");
-    }
-    return null;
-}
+/// The file as lines, and "providers.x.model" as its parts.
+const Doc = struct {
+    lines: std.ArrayList([]const u8) = .empty,
+    /// Same length as `lines`. Null for empty lines, comments and lines we can not read.
+    parsed: std.ArrayList(?config.Line) = .empty,
+    parts: std.ArrayList([]const u8) = .empty,
 
-fn lineKey(line: []const u8) ?[]const u8 {
-    const t = std.mem.trim(u8, config.stripComment(line), " \t\r");
-    if (t.len == 0 or t[0] == '[') return null;
-    const eq = std.mem.indexOfScalar(u8, t, '=') orelse return null;
-    return std.mem.trim(u8, t[0..eq], " \t");
-}
-
-/// Read the raw value of a key, without quotes. Null when it is not set.
-pub fn getValue(arena: Allocator, text: []const u8, dotted: []const u8) Allocator.Error!?[]const u8 {
-    const want = splitKey(dotted);
-    var current: []const u8 = "";
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |line| {
-        if (sectionName(line)) |s| {
-            current = s;
-            continue;
+    fn init(arena: Allocator, text: []const u8, dotted: []const u8) Allocator.Error!Doc {
+        var doc: Doc = .{};
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            try doc.lines.append(arena, line);
+            try doc.parsed.append(arena, config.splitLine(line) catch null);
         }
-        if (!std.mem.eql(u8, current, want.section)) continue;
-        const k = lineKey(line) orelse continue;
-        if (!std.mem.eql(u8, k, want.key)) continue;
-        const t = std.mem.trim(u8, config.stripComment(line), " \t\r");
-        const raw = std.mem.trim(u8, t[std.mem.indexOfScalar(u8, t, '=').? + 1 ..], " \t");
-        const v = config.parseValue(arena, raw) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.BadValue => return raw,
-        };
-        return switch (v) {
-            .string => |s| s,
-            else => raw,
-        };
+        var parts = std.mem.splitScalar(u8, dotted, '.');
+        while (parts.next()) |part| try doc.parts.append(arena, part);
+        return doc;
     }
-    return null;
+};
+
+const Found = struct {
+    /// How many parts of the key are in the file.
+    matched: usize,
+    /// Line of the last part that is in the file.
+    at: usize = 0,
+    /// Where the first missing part goes, and how far to indent it.
+    insert_at: usize = 0,
+    indent: usize = 0,
+};
+
+/// Walk down the file, one part of the key at a time.
+fn locate(lines: []const ?config.Line, parts: []const []const u8) Found {
+    var lo: usize = 0;
+    var hi: usize = lines.len;
+    var indent: usize = 0;
+    var at: usize = 0;
+    for (parts, 0..) |part, depth| {
+        var hit: ?usize = null;
+        var last: ?usize = null;
+        for (lines[lo..hi], lo..) |maybe, i| {
+            const line = maybe orelse continue;
+            last = i;
+            if (hit == null and line.indent == indent and std.mem.eql(u8, line.key, part)) hit = i;
+        }
+        at = hit orelse return .{
+            .matched = depth,
+            .at = at,
+            .insert_at = if (last) |i| i + 1 else lo,
+            .indent = indent,
+        };
+        // The keys under this one: the next lines that are indented more.
+        lo = at + 1;
+        var end = lo;
+        while (end < hi) : (end += 1) {
+            if (lines[end]) |line| {
+                if (line.indent <= indent) break;
+            }
+        }
+        hi = end;
+        indent += 2;
+        for (lines[lo..hi]) |maybe| {
+            if (maybe) |line| {
+                indent = line.indent;
+                break;
+            }
+        }
+    }
+    return .{ .matched = parts.len, .at = at };
+}
+
+/// Read the value of a key, without quotes. Null when it is not set.
+pub fn getValue(arena: Allocator, text: []const u8, dotted: []const u8) Allocator.Error!?[]const u8 {
+    const doc = try Doc.init(arena, text, dotted);
+    const found = locate(doc.parsed.items, doc.parts.items);
+    if (found.matched != doc.parts.items.len) return null;
+    const raw = doc.parsed.items[found.at].?.value;
+    if (raw.len == 0) return null;
+    const value = config.parseScalar(arena, raw) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.BadValue => return raw,
+    };
+    return value.text;
 }
 
 /// Return new config text with one key changed. Comments and order are kept.
 pub fn setValue(gpa: Allocator, text: []const u8, dotted: []const u8, value: []const u8) Allocator.Error![]u8 {
-    const want = splitKey(dotted);
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
 
-    var new_line: std.ArrayList(u8) = .empty;
-    defer new_line.deinit(gpa);
-    try new_line.appendSlice(gpa, want.key);
-    try new_line.appendSlice(gpa, " = ");
-    try formatValue(gpa, &new_line, value);
+    var doc = try Doc.init(arena, text, dotted);
+    const lines = &doc.lines;
+    const parts = doc.parts.items;
+    const found = locate(doc.parsed.items, parts);
+
+    if (found.matched == parts.len) {
+        const indent = doc.parsed.items[found.at].?.indent;
+        lines.items[found.at] = try keyLine(arena, indent, parts[parts.len - 1], value);
+    } else {
+        var at = found.insert_at;
+        if (found.matched == 0) {
+            // Text that ends with a line break has one empty piece at the end.
+            const end = if (lines.items[lines.items.len - 1].len == 0) lines.items.len - 1 else lines.items.len;
+            if (parts.len == 1) {
+                // A single key goes above the first key or section.
+                at = for (doc.parsed.items, 0..) |line, i| {
+                    if (line != null) break i;
+                } else end;
+            } else {
+                // A new section goes to the end, after an empty line.
+                at = end;
+                if (at > 0 and std.mem.trim(u8, lines.items[at - 1], " \t\r").len > 0) {
+                    try lines.insert(arena, at, "");
+                    at += 1;
+                }
+            }
+        }
+        var indent = found.indent;
+        for (parts[found.matched..], found.matched..) |part, i| {
+            const v = if (i == parts.len - 1) value else null;
+            try lines.insert(arena, at, try keyLine(arena, indent, part, v));
+            at += 1;
+            indent += 2;
+        }
+    }
 
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
-
-    // First pass: find where the line goes.
-    var current: []const u8 = "";
-    var in_section = want.section.len == 0;
-    var section_found = in_section;
-    var replace_at: ?usize = null; // line index to replace
-    var insert_after: ?usize = null; // last useful line of the section
-    var idx: usize = 0;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    while (it.next()) |line| : (idx += 1) {
-        if (sectionName(line)) |s| {
-            current = s;
-            in_section = std.mem.eql(u8, current, want.section);
-            if (in_section) {
-                section_found = true;
-                insert_after = idx;
-            }
-            continue;
-        }
-        if (!in_section) continue;
-        if (lineKey(line)) |k| {
-            insert_after = idx;
-            if (std.mem.eql(u8, k, want.key) and replace_at == null) replace_at = idx;
-        }
-    }
-
-    // Second pass: write.
-    idx = 0;
-    var wrote = false;
-    it = std.mem.splitScalar(u8, text, '\n');
-    const top_no_keys = want.section.len == 0 and insert_after == null and replace_at == null;
-    if (top_no_keys) {
-        try out.appendSlice(gpa, new_line.items);
-        try out.append(gpa, '\n');
-        wrote = true;
-    }
-    var first = true;
-    while (it.next()) |line| : (idx += 1) {
-        if (!first) try out.append(gpa, '\n');
-        first = false;
-        if (replace_at != null and replace_at.? == idx) {
-            try out.appendSlice(gpa, new_line.items);
-            wrote = true;
-            continue;
-        }
+    for (lines.items, 0..) |line, i| {
+        if (i > 0) try out.append(gpa, '\n');
         try out.appendSlice(gpa, line);
-        if (!wrote and replace_at == null and insert_after != null and insert_after.? == idx) {
-            try out.append(gpa, '\n');
-            try out.appendSlice(gpa, new_line.items);
-            wrote = true;
-        }
     }
-    if (!wrote) {
-        // The section does not exist yet.
-        if (out.items.len > 0 and out.items[out.items.len - 1] != '\n') try out.append(gpa, '\n');
-        if (!section_found) {
-            try out.append(gpa, '\n');
-            try out.append(gpa, '[');
-            try out.appendSlice(gpa, want.section);
-            try out.appendSlice(gpa, "]\n");
-        }
-        try out.appendSlice(gpa, new_line.items);
-        try out.append(gpa, '\n');
-    }
+    if (out.items.len == 0 or out.items[out.items.len - 1] != '\n') try out.append(gpa, '\n');
     return out.toOwnedSlice(gpa);
 }

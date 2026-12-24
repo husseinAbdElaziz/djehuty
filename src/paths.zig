@@ -44,7 +44,7 @@ pub const Paths = struct {
         return .{
             .home = home,
             .config_dir = config_dir,
-            .config_file = try join(arena, &.{ config_dir, "config.toml" }),
+            .config_file = try join(arena, &.{ config_dir, "config.yaml" }),
             .state_dir = state_dir,
             .socket = socket,
             .history_file = try join(arena, &.{ state_dir, "history.tsv" }),

@@ -59,13 +59,13 @@ zsh -n =($DJ init zsh) && ok "plugin has valid zsh syntax" || bad "plugin has va
 
 # ---------------------------------------------------------------- config
 print "config"
-has "config show gives defaults" "$($DJ config show)" 'provider = "apple"'
+has "config show gives defaults" "$($DJ config show)" 'provider: apple'
 $DJ config set suggest.debounce_ms 50 >/dev/null
 has "config set then get" "$($DJ config get suggest.debounce_ms)" "50"
 out=$($DJ config set suggest.debounce_ms fast 2>&1); (( $? == 1 )) && ok "bad value is refused" || bad "bad value is refused" $out
 has "refused value is not saved" "$($DJ config get suggest.debounce_ms)" "50"
 out=$($DJ config set provider nosuch 2>&1); (( $? == 1 )) && ok "unknown provider is refused" || bad "unknown provider is refused" $out
-[[ $(stat -f %Lp $XDG_CONFIG_HOME/djehuty/config.toml) == 600 ]] && ok "config file is private (600)" || bad "config file is private (600)"
+[[ $(stat -f %Lp $XDG_CONFIG_HOME/djehuty/config.yaml) == 600 ]] && ok "config file is private (600)" || bad "config file is private (600)"
 
 # ---------------------------------------------------------------- daemon
 print "daemon"
