@@ -174,7 +174,9 @@ pub const Engine = struct {
             // No second task possible: run it here, without a time limit.
             return run(self, p, req_in, live.sink(), diag);
         };
-        select.async(.timeout, Io.sleep, .{ self.io, .fromMilliseconds(req_in.start_timeout_ms), .awake });
+        // The timer needs its own task. With async it can run right here and block.
+        // No timer possible: go on without a time limit.
+        select.concurrent(.timeout, Io.sleep, .{ self.io, .fromMilliseconds(req_in.start_timeout_ms), .awake }) catch {};
 
         while (true) {
             const first = select.await() catch return error.Canceled;

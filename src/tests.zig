@@ -18,5 +18,6 @@ comptime {
     _ = @import("sanitize.test.zig");
     _ = @import("specs.test.zig");
     _ = @import("sse.test.zig");
+    _ = @import("timeout.test.zig");
     _ = @import("wire.test.zig");
 }

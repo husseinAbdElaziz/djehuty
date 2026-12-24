@@ -16,7 +16,8 @@ pub fn run(io: Io, ms: i64, comptime func: anytype, args: anytype) Error!@typeIn
     var select: Io.Select(Outcome) = .init(io, &queue);
     defer select.cancelDiscard();
     select.concurrent(.done, func, args) catch return error.NotStarted;
-    select.async(.timeout, Io.sleep, .{ io, .fromMilliseconds(ms), .awake });
+    // The timer needs its own task. With async it can run right here and block.
+    select.concurrent(.timeout, Io.sleep, .{ io, .fromMilliseconds(ms), .awake }) catch return error.NotStarted;
     return switch (select.await() catch return error.Canceled) {
         .done => |result| result,
         .timeout => error.Timeout,
