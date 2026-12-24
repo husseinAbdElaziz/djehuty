@@ -9,11 +9,20 @@
 zmodload zsh/net/socket 2>/dev/null || return 0
 zmodload zsh/datetime 2>/dev/null || return 0
 zmodload zsh/zselect 2>/dev/null || return 0
+zmodload zsh/system 2>/dev/null || return 0
 autoload -Uz add-zsh-hook add-zle-hook-widget 2>/dev/null || return 0
 
 typeset -g _DJ_LOADED=1
-typeset -g _DJ_SOCK="${DJEHUTY_SOCKET:-${XDG_STATE_HOME:-$HOME/.local/state}/djehuty/daemon.sock}"
+# Keep this the same as Paths.init in src/paths.zig.
+# A path that does not start with "/" is ignored.
+typeset -g _DJ_SOCK=$DJEHUTY_SOCKET
+if [[ $_DJ_SOCK != /* ]]; then
+  _DJ_SOCK=$HOME/.local/state
+  [[ $XDG_STATE_HOME == /* ]] && _DJ_SOCK=$XDG_STATE_HOME
+  _DJ_SOCK+=/djehuty/daemon.sock
+fi
 typeset -g _DJ_FD=""            # socket to the daemon, empty when not connected
+typeset -g _DJ_RBUF=""          # start of an answer, until the rest of its line comes
 typeset -gi _DJ_SEQ=0           # id of the newest request
 typeset -g _DJ_GHOST=""         # text shown after the cursor
 typeset -g _DJ_SEEN=""          # last buffer we asked about
@@ -59,13 +68,6 @@ _dj_esc() {
   REPLY=${REPLY//$'\n'/\\n}
 }
 
-_dj_unesc() {
-  REPLY=${1//\\\\/$'\x01'}
-  REPLY=${REPLY//\\t/$'\t'}
-  REPLY=${REPLY//\\n/$'\n'}
-  REPLY=${REPLY//$'\x01'/\\}
-}
-
 # Start the daemon in the background. It does nothing when one is running.
 _dj_start_daemon() {
   HISTFILE=$HISTFILE command djehuty daemon start >/dev/null 2>&1 &!
@@ -77,6 +79,7 @@ _dj_disconnect() {
     exec {_DJ_FD}>&- 2>/dev/null
   fi
   _DJ_FD=""
+  _DJ_RBUF=""
 }
 
 _dj_connect() {
@@ -135,6 +138,18 @@ _dj_filter() {
   _DJ_SEL=0 _DJ_TOP=1
 }
 
+# Cut $1 to at most $2 screen cells, with "…" at its end.
+# Some letters take two cells.
+_dj_cut() {
+  local -i w=$2
+  # A width of 0 would mean "no limit" to zsh.
+  if (( w < 2 )); then REPLY=…; return; fi
+  REPLY=${(mr:w-1:)1}
+  # A wide letter on the edge sticks out by one cell.
+  (( ${(m)#REPLY} > w - 1 )) && REPLY=${REPLY[1,-2]}
+  REPLY+=…
+}
+
 # Draw the ghost text and the list. Both live after the cursor, in POSTDISPLAY.
 #
 # One row looks like this:   ▌▸ src/        folder ▐
@@ -161,11 +176,12 @@ _dj_render() {
   (( _DJ_TOP + rows - 1 > n )) && _DJ_TOP=$(( n - rows + 1 ))
   local -i last=$(( _DJ_TOP + rows - 1 ))
 
-  # Column sizes. They only grow while one word is typed, so the box does not jump.
-  local -i i name_w=$_DJ_MIN_NAME desc_w=$_DJ_MIN_DESC
+  # Column sizes, in screen cells.
+  # They only grow while one word is typed, so the box does not jump.
+  local -i i w name_w=$_DJ_MIN_NAME desc_w=$_DJ_MIN_DESC
   for (( i = _DJ_TOP; i <= last; i++ )); do
-    (( $#_DJ_LABELS[i] > name_w )) && name_w=$#_DJ_LABELS[i]
-    (( $#_DJ_DESCS[i] > desc_w )) && desc_w=$#_DJ_DESCS[i]
+    w=${(m)#_DJ_LABELS[i]}; (( w > name_w )) && name_w=$w
+    w=${(m)#_DJ_DESCS[i]}; (( w > desc_w )) && desc_w=$w
   done
   local -i max_w=$(( COLUMNS - 2 ))
   (( max_w < 16 )) && return 0
@@ -182,7 +198,8 @@ _dj_render() {
   # Under the word being typed, when the line is simple enough to know where that is.
   local -i indent=0
   if [[ $BUFFER != *$'\n'* ]]; then
-    indent=$(( (_DJ_PROMPT_W + base - _DJ_TOK) % COLUMNS - 3 ))
+    local head=${BUFFER[1,base-_DJ_TOK]}
+    indent=$(( (_DJ_PROMPT_W + ${(m)#head}) % COLUMNS - 3 ))
     (( indent + box_w > COLUMNS - 1 )) && indent=$(( COLUMNS - 1 - box_w ))
     (( indent < 0 )) && indent=0
   fi
@@ -202,33 +219,40 @@ _dj_render() {
   (( _DJ_TOK > 0 && _DJ_TOK <= base )) && typed=${BUFFER[base-_DJ_TOK+1,base]}
   tail=${typed##*/}
 
-  local label desc kind bg fg
-  local -i at m r=0
+  local label desc kind bg fg row
+  local -i at end m r=0
   for (( i = _DJ_TOP; i <= last; i++, r++ )); do
+    # Each column gets its exact width in cells. Most texts fit and need no cut.
     label=$_DJ_LABELS[i]
-    (( $#label > name_w )) && label=${label[1,name_w-1]}…
-    desc=$_DJ_DESCS[i]
-    (( $#desc > desc_w )) && desc=${desc[1,desc_w-1]}…
-    (( desc_w == 0 )) && desc=""
+    if (( ${(m)#label} > name_w )); then _dj_cut "$label" $name_w; label=$REPLY; fi
+    label=${(mr:name_w:)label}
+    desc=""
+    if (( desc_w )); then
+      desc=$_DJ_DESCS[i]
+      if (( ${(m)#desc} > desc_w )); then _dj_cut "$desc" $desc_w; desc=$REPLY; fi
+      desc=${(mr:desc_w:)desc}
+    fi
     kind=$_DJ_KINDS[i]
 
-    POSTDISPLAY+=$'\n'$pad
-    at=$(( base + $#POSTDISPLAY ))
     if (( i == _DJ_SEL )); then
       bg=$_DJ_C_SEL_BG fg=$_DJ_C_SEL_FG
-      POSTDISPLAY+="▌"
+      row="▌"
     else
       bg=$_DJ_C_BG fg=$_DJ_C_FG
-      POSTDISPLAY+=" "
+      row=" "
     fi
-    POSTDISPLAY+="${_DJ_ICON[$kind]:- } ${(r:name_w:: :)label}${(l:gap:: :)}${(r:desc_w:: :)desc}"
-    if (( r >= bar_from && r <= bar_to )); then POSTDISPLAY+="▐"; else POSTDISPLAY+=" "; fi
+    row+="${_DJ_ICON[$kind]:- } $label${(l:gap:: :)}$desc"
+    if (( r >= bar_from && r <= bar_to )); then row+="▐"; else row+=" "; fi
+    POSTDISPLAY+=$'\n'$pad$row
+    # Colors are placed by letters, not by cells.
+    end=$(( base + $#POSTDISPLAY ))
+    at=$(( end - $#row ))
 
     # Later entries win over earlier ones.
-    region_highlight+=("$at $(( at + box_w )) bg=$bg,fg=$fg memo=djehuty")
+    region_highlight+=("$at $end bg=$bg,fg=$fg memo=djehuty")
     region_highlight+=("$(( at + 1 )) $(( at + 2 )) bg=$bg,fg=${_DJ_ICON_C[$kind]:-$fg} memo=djehuty")
     if (( desc_w )); then
-      region_highlight+=("$(( at + 3 + name_w )) $(( at + box_w )) bg=$bg,fg=$(( i == _DJ_SEL ? _DJ_C_SEL_FG : _DJ_C_DIM )) memo=djehuty")
+      region_highlight+=("$(( at + 3 + $#label )) $end bg=$bg,fg=$(( i == _DJ_SEL ? _DJ_C_SEL_FG : _DJ_C_DIM )) memo=djehuty")
     fi
     m=0
     if [[ -n $typed && ${label[1,$#typed]} == "$typed" ]]; then
@@ -238,7 +262,7 @@ _dj_render() {
     elif [[ $kind == h && ${label[1,base]} == "$BUFFER" ]]; then
       m=$base
     fi
-    (( m > name_w )) && m=$name_w
+    (( m > $#label )) && m=$#label
     (( m )) && region_highlight+=("$(( at + 3 )) $(( at + 3 + m )) bg=$bg,fg=$_DJ_C_MATCH,bold memo=djehuty")
     (( i == _DJ_SEL )) && region_highlight+=("$at $(( at + 1 )) bg=$bg,fg=$_DJ_C_MATCH memo=djehuty")
   done
@@ -336,54 +360,70 @@ _dj_on_init() {
 
 # The daemon sent something.
 _dj_on_data() {
-  local fd=$1 line
-  if [[ -n $2 ]] || ! IFS= read -r -u $fd line 2>/dev/null; then
+  local fd=$1 chunk line head tab=$'\t' nl=$'\n' mark=$'\x01'
+  # One read takes all that is waiting.
+  # "read" would ask the system once per letter.
+  if [[ -n $2 ]] || ! sysread -i $fd -s 65536 chunk 2>/dev/null; then
     _dj_disconnect
     return
   fi
-  local -a f
-  f=("${(@ps:\t:)line}")
-  case $f[1] in
-    s|a)
-      # Drop old answers. Compare as text: never do math on what the socket sent.
-      [[ $f[2] == "$_DJ_SEQ" ]] || return
-      (( CURSOR == $#BUFFER )) || return
-      # An AI answer must not replace a ghost that is already there.
-      [[ $f[1] == a && -n $_DJ_GHOST ]] && return
-      # No new ghost: keep the one the user is typing along with.
-      if [[ $f[1] == a || -n $f[3] || -z $_DJ_GHOST ]]; then
-        _dj_unesc "$f[3]"
-        _DJ_GHOST=$REPLY
-      fi
-      if [[ $f[1] == s ]]; then
-        # Fields from 7 on: kind, text, label, description, for each row.
-        _dj_clear_menu
-        if [[ $_DJ_MENU_ON == 1 && $_DJ_HIDE == 0 && $f[6] == <-> ]]; then
-          _DJ_TOK=$f[6]
-          local -i i
-          for (( i = 7; i + 3 <= $#f; i += 4 )); do
-            _DJ_KINDS+=("${f[i][1]}")
-            _dj_unesc "$f[i+1]"; _DJ_ITEMS+=("$REPLY")
-            _dj_unesc "${f[i+2]:-$f[i+1]}"; _DJ_LABELS+=("$REPLY")
-            _dj_unesc "$f[i+3]"; _DJ_DESCS+=("$REPLY")
-          done
-          # A new word: the box may get a new size.
-          local head=${BUFFER[1,$#BUFFER-_DJ_TOK]}
-          if [[ $head != "$_DJ_HEAD" ]]; then
-            _DJ_HEAD=$head
-            _DJ_MIN_NAME=0 _DJ_MIN_DESC=0
-          fi
-          # Measured late, once per line: some themes fill the prompt in after it is shown.
-          if (( $#_DJ_ITEMS && ! _DJ_PW_FRESH )); then
-            _dj_prompt_width
-            _DJ_PW_FRESH=1
-          fi
+  _DJ_RBUF+=$chunk
+  if [[ $_DJ_RBUF != *$nl* ]]; then
+    # The rest of the line is still on its way.
+    # A line this long is not from our daemon.
+    (( $#_DJ_RBUF > 1000000 )) && _dj_disconnect
+    return
+  fi
+  local -a lines f
+  lines=("${(@f)${_DJ_RBUF%$nl*}}")
+  _DJ_RBUF=${_DJ_RBUF##*$nl}
+  local -i i
+  for line in "${(@)lines}"; do
+    # Drop old answers. Compare as text: never do math on what the socket sent.
+    [[ $line == [sa]$tab"$_DJ_SEQ"$tab* ]] || continue
+    (( CURSOR == $#BUFFER )) || continue
+    f=("${(@ps:\t:)line}")
+    # Undo the escapes, in all fields at once.
+    if [[ $line == *\\* ]]; then
+      f=("${(@)f//\\\\/$mark}")
+      f=("${(@)f//\\t/$tab}")
+      f=("${(@)f//\\n/$nl}")
+      f=("${(@)f//$mark/\\}")
+    fi
+    # An AI answer must not replace a ghost that is already there.
+    [[ $f[1] == a && -n $_DJ_GHOST ]] && continue
+    # No new ghost: keep the one the user is typing along with.
+    [[ $f[1] == a || -n $f[3] || -z $_DJ_GHOST ]] && _DJ_GHOST=$f[3]
+    if [[ $f[1] == s ]]; then
+      _dj_clear_menu
+      # Field 6 is the length of the word.
+      # Then kind, text, label, description for each row.
+      if [[ $_DJ_MENU_ON == 1 && $_DJ_HIDE == 0 && $f[6] == <0-99999> ]]; then
+        _DJ_TOK=0
+        if (( f[6] > 0 )); then
+          # The daemon counts bytes, zsh counts letters. "é" is two bytes and one letter.
+          () { setopt localoptions nomultibyte; REPLY=${BUFFER[-$1,-1]} } $f[6]
+          _DJ_TOK=$#REPLY
+        fi
+        for (( i = 7; i + 3 <= $#f; i += 4 )); do
+          _DJ_KINDS+=("${f[i][1]}") _DJ_ITEMS+=("$f[i+1]") _DJ_LABELS+=("${f[i+2]:-$f[i+1]}") _DJ_DESCS+=("$f[i+3]")
+        done
+        # A new word: the box may get a new size.
+        head=${BUFFER[1,$#BUFFER-_DJ_TOK]}
+        if [[ $head != "$_DJ_HEAD" ]]; then
+          _DJ_HEAD=$head
+          _DJ_MIN_NAME=0 _DJ_MIN_DESC=0
+        fi
+        # Measured late, once per line: some themes fill the prompt in after it is shown.
+        if (( $#_DJ_ITEMS && ! _DJ_PW_FRESH )); then
+          _dj_prompt_width
+          _DJ_PW_FRESH=1
         fi
       fi
-      _dj_render
-      zle -R
-      ;;
-  esac
+    fi
+    _dj_render
+    zle -R
+  done
 }
 
 # Runs before each redraw. Asks the daemon when the line changed.
@@ -436,9 +476,17 @@ _dj_on_redraw() {
   _dj_esc "$PWD"; cwd=$REPLY
   _dj_esc "$BUFFER"; buf=$REPLY
   # "gco " is "git checkout " for you. Tell the daemon, so it knows what comes next.
-  local first=${BUFFER%%[[:space:]]*}
-  if [[ $first != "$BUFFER" && -n $first && -n ${aliases[$first]} ]]; then
-    _dj_esc "${aliases[$first]}${BUFFER#$first}"; exp=$REPLY
+  # An alias can use another alias.
+  # One that uses itself ends the walk, like in the shell.
+  local full=$BUFFER first seen=" "
+  while true; do
+    first=${full%%[[:space:]]*}
+    [[ $first != "$full" && -n $first && -n ${aliases[$first]} && $seen != *" $first "* ]] || break
+    seen+="$first "
+    full=${aliases[$first]}${full[$#first+1,-1]}
+  done
+  if [[ $full != "$BUFFER" ]]; then
+    _dj_esc "$full"; exp=$REPLY
   fi
   _dj_send "s"$'\t'"$_DJ_SEQ"$'\t'"$cwd"$'\t'"$buf"$'\t'"$exp"
 }
@@ -497,8 +545,10 @@ _dj_translate() {
     BUFFER=$out
     CURSOR=$#BUFFER
     _DJ_SEEN=$BUFFER
+    # An answer for the old text can still come. It must not show after the new command.
+    (( _DJ_SEQ++ ))
   else
-    zle -M -- "djehuty: $out"
+    zle -M -- "${out:-djehuty: no answer}"
   fi
 }
 

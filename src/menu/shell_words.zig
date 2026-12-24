@@ -29,6 +29,15 @@ pub fn unescape(arena: Allocator, text: []const u8) Allocator.Error![]u8 {
     return out.items;
 }
 
+/// True when a name has a control character, like a newline.
+/// The shell would not read such a name back as one word, so we never offer it.
+pub fn hasControl(name: []const u8) bool {
+    for (name) |c| {
+        if (c < ' ' or c == 0x7f) return true;
+    }
+    return false;
+}
+
 /// True for a name that can go on the command line as it is.
 /// A name with odd characters could change the command.
 pub fn isSafe(name: []const u8) bool {

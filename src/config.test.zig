@@ -99,6 +99,22 @@ test "setValue replaces, inserts and appends" {
     defer gpa.free(b);
     try std.testing.expectEqualStrings("200", (try getValue(arena, b, "suggest.debounce_ms")).?);
 
+    // A comment after the value stays too.
+    const noted = try setValue(gpa, "provider: apple  # my laptop\nsuggest:\n  ai: \"yes # no\" # why\n", "provider", "openai");
+    defer gpa.free(noted);
+    try std.testing.expectEqualStrings("provider: openai  # my laptop\nsuggest:\n  ai: \"yes # no\" # why\n", noted);
+    const noted2 = try setValue(gpa, noted, "suggest.ai", "false");
+    defer gpa.free(noted2);
+    try std.testing.expectEqualStrings("provider: openai  # my laptop\nsuggest:\n  ai: false # why\n", noted2);
+
+    // A comment that touches the old value must not end up inside the new one.
+    const glued = try setValue(gpa, "provider: # todo\nsuggest:\n  ai: \"yes\"#x\n", "provider", "openai");
+    defer gpa.free(glued);
+    const glued2 = try setValue(gpa, glued, "suggest.ai", "false");
+    defer gpa.free(glued2);
+    try std.testing.expectEqualStrings("provider: openai # todo\nsuggest:\n  ai: false #x\n", glued2);
+    try std.testing.expectEqualStrings("openai", (try getValue(arena, glued2, "provider")).?);
+
     // New section.
     const c = try setValue(gpa, b, "providers.anthropic.model", "claude-haiku-5-5");
     defer gpa.free(c);

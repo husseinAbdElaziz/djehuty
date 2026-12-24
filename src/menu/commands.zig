@@ -8,6 +8,7 @@ const List = base.List;
 const Sources = base.Sources;
 const extends = base.extends;
 const specs = @import("../specs.zig");
+const words = @import("shell_words.zig");
 
 pub fn addCommands(list: *List, src: Sources, partial: []const u8) Allocator.Error!void {
     // Tools we know well come first: they have a description.
@@ -56,6 +57,8 @@ pub const CommandIndex = struct {
 
         var dirs = std.mem.tokenizeScalar(u8, path_env, ':');
         while (dirs.next()) |dir_path| {
+            // "." in PATH means the folder of the shell, not ours.
+            if (dir_path[0] != '/') continue;
             var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch continue;
             defer dir.close(io);
             var it = dir.iterate();
@@ -64,6 +67,8 @@ pub const CommandIndex = struct {
                 count += 1;
                 if (count > base.max_dir_entries) break;
                 if (entry.kind == .directory or entry.name.len == 0 or entry.name[0] == '.') continue;
+                // The name goes on the command line as it is.
+                if (!words.isSafe(entry.name)) continue;
                 if (seen.contains(entry.name)) continue;
                 const owned = try arena.dupe(u8, entry.name);
                 try seen.put(gpa, owned, {});

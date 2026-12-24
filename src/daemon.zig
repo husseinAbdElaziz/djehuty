@@ -73,6 +73,8 @@ pub fn run(
     detach: bool,
 ) !void {
     if (detach) _ = std.c.setsid();
+    // What the daemon creates is for the owner only, from the first moment on.
+    _ = std.c.umask(0o077);
 
     const cwd = Io.Dir.cwd();
     // Only the owner may see the socket and the history.
@@ -103,11 +105,15 @@ pub fn run(
     };
     defer d.history.deinit();
     defer d.commands.deinit();
-    defer d.git.deinit(gpa);
+    defer d.git.deinit(gpa, io);
     defer d.engine.deinit();
 
     store.loadHistory(&d) catch {};
     defer if (d.history_file) |f| f.close(io);
+
+    // Let go of the folder the first shell was in. Its disk could not be ejected otherwise.
+    // All our paths are full paths, and HISTFILE was read above.
+    if (detach) std.process.setCurrentPath(io, "/") catch {};
 
     const act: posix.Sigaction = .{ .handler = .{ .handler = onSignal }, .mask = posix.sigemptyset(), .flags = 0 };
     posix.sigaction(.INT, &act, null);
@@ -216,6 +222,8 @@ fn handle(d: *Daemon, stream: net.Stream) void {
     while (true) {
         // A line that does not fit ends the connection.
         const line = (reader.interface.takeDelimiter('\n') catch return) orelse return;
+        // The shell shows only the answer to its newest line. Skip the ones typed over.
+        if (std.mem.startsWith(u8, line, "s\t") and wire.suggestWaits(reader.interface.buffered())) continue;
         dispatch(&conn, line) catch |err| switch (err) {
             error.Quit => return,
             error.OutOfMemory => continue,

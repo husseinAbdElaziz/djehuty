@@ -9,6 +9,7 @@ const Sources = base.Sources;
 const extends = base.extends;
 const readSmall = base.readSmall;
 const isSafe = @import("shell_words.zig").isSafe;
+const sanitize = @import("../sanitize.zig");
 
 pub fn addSshHosts(list: *List, src: Sources, partial: []const u8) Allocator.Error!void {
     const arena = list.arena;
@@ -57,6 +58,6 @@ pub fn addScripts(list: *List, src: Sources, partial: []const u8) Allocator.Erro
         if (!extends(name, partial)) continue;
         if (!isSafe(name)) continue;
         const body = if (kv.value_ptr.* == .string) kv.value_ptr.string else "";
-        try list.add(.{ .kind = .script, .text = name, .desc = body[0..@min(body.len, 60)] });
+        try list.add(.{ .kind = .script, .text = name, .desc = sanitize.cut(body, 60) });
     }
 }

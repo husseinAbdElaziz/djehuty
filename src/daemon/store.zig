@@ -58,13 +58,14 @@ pub fn loadHistory(d: *Daemon) !void {
     else
         std.fmt.bufPrint(&path_buf, "{s}/.zsh_history", .{d.paths.home}) catch "";
     if (zsh_file.len > 0) {
-        if (readTail(io, gpa, zsh_file, max_bytes)) |text| {
-            defer gpa.free(text);
-            try d.history.importZsh(text);
+        if (readTail(io, gpa, zsh_file, max_bytes)) |zsh| {
+            defer gpa.free(zsh.text);
+            try d.history.importZsh(zsh.text);
         } else |_| {}
     }
 
-    if (readTail(io, gpa, d.paths.history_file, max_bytes)) |text| {
+    if (readTail(io, gpa, d.paths.history_file, max_bytes)) |ours| {
+        const text = ours.text;
         defer gpa.free(text);
         const kept = tail(text, max_lines);
         var lines = std.mem.splitScalar(u8, kept, '\n');
@@ -79,13 +80,7 @@ pub fn loadHistory(d: *Daemon) !void {
             try d.history.add(cmd, c);
         }
         // The file grew too big: keep only the newest part.
-        if (kept.len < text.len or text.len == max_bytes) {
-            cwd.writeFile(io, .{
-                .sub_path = d.paths.history_file,
-                .data = kept,
-                .flags = .{ .permissions = private_file },
-            }) catch {};
-        }
+        if (kept.len < text.len or ours.cut) rewrite(io, d.paths.history_file, kept) catch {};
     } else |_| {}
 
     const path_z = try gpa.dupeSentinel(u8, d.paths.history_file, 0);
@@ -99,8 +94,23 @@ pub fn loadHistory(d: *Daemon) !void {
     d.history_file = .{ .handle = fd, .flags = .{ .nonblocking = false } };
 }
 
+/// Put new content in the file in one step. A crash in the middle keeps the old file.
+fn rewrite(io: Io, path: []const u8, data: []const u8) !void {
+    var file = try Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true, .permissions = private_file });
+    defer file.deinit(io);
+    try file.file.writePositionalAll(io, data, 0);
+    try file.replace(io);
+}
+
+const Tail = struct {
+    /// Caller frees.
+    text: []u8,
+    /// True when the file was too big and its start was left out.
+    cut: bool,
+};
+
 /// Read a file. When it is bigger than `max`, read only the end, from a full line on.
-fn readTail(io: Io, gpa: Allocator, path: []const u8, max: usize) ![]u8 {
+fn readTail(io: Io, gpa: Allocator, path: []const u8, max: usize) !Tail {
     const file = try Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
     const size = try file.length(io);
@@ -108,11 +118,11 @@ fn readTail(io: Io, gpa: Allocator, path: []const u8, max: usize) ![]u8 {
     const buf = try gpa.alloc(u8, want);
     errdefer gpa.free(buf);
     const got = try file.readPositionalAll(io, buf, size - want);
-    if (size <= max) return gpa.realloc(buf, got);
+    if (size <= max) return .{ .text = try gpa.realloc(buf, got), .cut = false };
     // We started in the middle of a line. Drop that piece.
-    const nl = std.mem.indexOfScalar(u8, buf[0..got], '\n') orelse got - 1;
-    std.mem.copyForwards(u8, buf, buf[nl + 1 .. got]);
-    return gpa.realloc(buf, got - nl - 1);
+    const start = if (std.mem.indexOfScalar(u8, buf[0..got], '\n')) |nl| nl + 1 else got;
+    std.mem.copyForwards(u8, buf, buf[start..got]);
+    return .{ .text = try gpa.realloc(buf, got - start), .cut = true };
 }
 
 /// The last `max` lines of `text`.

@@ -19,6 +19,15 @@ test "escape and unescape round trip" {
     try std.testing.expectEqualStrings(text, back);
 }
 
+test "a newer suggest line that already waits" {
+    try testing.expect(wire.suggestWaits("s\t2\t/tmp\tgit st\n"));
+    try testing.expect(wire.suggestWaits("x\t0\t/tmp\tls\ns\t3\t/tmp\tgi\nx"));
+    // Not complete yet, or not a suggest line.
+    try testing.expect(!wire.suggestWaits("s\t2\t/tmp\tgit"));
+    try testing.expect(!wire.suggestWaits("x\t0\t/tmp\tls\nstat\n"));
+    try testing.expect(!wire.suggestWaits(""));
+}
+
 test "escape drops control bytes" {
     const gpa = std.testing.allocator;
     var out: std.ArrayList(u8) = .empty;

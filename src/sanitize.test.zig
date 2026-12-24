@@ -4,6 +4,17 @@ const sanitize = @import("sanitize.zig");
 const Filter = sanitize.Filter;
 const inPlace = sanitize.inPlace;
 
+test "cut never splits a letter" {
+    try testing.expectEqualStrings("abc", sanitize.cut("abc", 10));
+    try testing.expectEqualStrings("ab", sanitize.cut("abc", 2));
+    // "é" is two bytes, "日" is three.
+    try testing.expectEqualStrings("caf", sanitize.cut("café", 4));
+    try testing.expectEqualStrings("café", sanitize.cut("café!", 5));
+    try testing.expectEqualStrings("日", sanitize.cut("日本", 5));
+    try testing.expectEqualStrings("", sanitize.cut("日本", 2));
+    try testing.expectEqualStrings("", sanitize.cut("abc", 0));
+}
+
 fn expectClean(input: []const u8, want: []const u8) !void {
     // Whole text at once.
     var copy: [256]u8 = undefined;

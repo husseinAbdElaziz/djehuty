@@ -109,6 +109,7 @@ pub fn suggest(ctx: *const Ctx) !void {
 /// Measure how fast the daemon answers, over one connection like a shell does.
 fn bench(ctx: *const Ctx) !void {
     const rounds: usize = if (ctx.args.len > 1) std.fmt.parseInt(usize, ctx.args[1], 10) catch 2000 else 2000;
+    if (rounds == 0) return ctx.fail("usage: djehuty daemon bench [rounds]   (rounds is 1 or more)", .{});
     const addr = Io.net.UnixAddress.init(ctx.paths.socket) catch return ctx.fail("bad socket path", .{});
     const stream = addr.connect(ctx.io) catch return ctx.fail(not_running, .{});
     defer stream.close(ctx.io);

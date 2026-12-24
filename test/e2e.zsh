@@ -55,6 +55,8 @@ has "version" "$($DJ version)" "djehuty "
 has "help lists commands" "$($DJ help)" "djehuty doctor"
 out=$($DJ nope 2>&1); (( $? == 1 )) && ok "unknown command fails" || bad "unknown command fails" $out
 has "init zsh prints the plugin" "$($DJ init zsh)" "_dj_on_redraw"
+$DJ version >&- 2>$T/closed.err; rc=$?
+[[ $rc == 1 && "$(<$T/closed.err)" == *"can not write the output"* ]] && ok "output that can not be written is an error" || bad "output that can not be written is an error" "rc=$rc $(<$T/closed.err)"
 zsh -n =($DJ init zsh) && ok "plugin has valid zsh syntax" || bad "plugin has valid zsh syntax"
 
 # ---------------------------------------------------------------- config
@@ -66,19 +68,30 @@ out=$($DJ config set suggest.debounce_ms fast 2>&1); (( $? == 1 )) && ok "bad va
 has "refused value is not saved" "$($DJ config get suggest.debounce_ms)" "50"
 out=$($DJ config set provider nosuch 2>&1); (( $? == 1 )) && ok "unknown provider is refused" || bad "unknown provider is refused" $out
 [[ $(stat -f %Lp $XDG_CONFIG_HOME/djehuty/config.yaml) == 600 ]] && ok "config file is private (600)" || bad "config file is private (600)"
+# A config that is a link into a dotfiles folder stays a link.
+mv $XDG_CONFIG_HOME/djehuty/config.yaml $T/dotfile.yaml
+ln -s $T/dotfile.yaml $XDG_CONFIG_HOME/djehuty/config.yaml
+$DJ config set suggest.debounce_ms 60 >/dev/null
+[[ -L $XDG_CONFIG_HOME/djehuty/config.yaml && $($DJ config get suggest.debounce_ms) == 60 && "$(<$T/dotfile.yaml)" == *"debounce_ms: 60"* ]] \
+  && ok "a linked config file stays a link" || bad "a linked config file stays a link" "$(ls -l $XDG_CONFIG_HOME/djehuty)"
+$DJ config set suggest.debounce_ms 50 >/dev/null
 
 # ---------------------------------------------------------------- daemon
 print "daemon"
 $DJ daemon start && ok "daemon starts" || bad "daemon starts"
 has "daemon status" "$($DJ daemon status)" "Running"
-pid_before=${${$($DJ daemon status)#*pid }%%\)*}
+pid_before=${${"$($DJ daemon status)"#*pid }%%\)*}
 $DJ daemon start && ok "second start is a no-op" || bad "second start is a no-op"
 # A second daemon on the same socket must give up at once.
 $DJ daemon run; (( $? == 0 )) && ok "a second daemon exits" || bad "a second daemon exits"
-pid_after=${${$($DJ daemon status)#*pid }%%\)*}
+pid_after=${${"$($DJ daemon status)"#*pid }%%\)*}
 [[ -n $pid_before && $pid_before == $pid_after ]] && ok "the first daemon keeps running" || bad "the first daemon keeps running" "$pid_before / $pid_after"
 [[ $(stat -f %Lp $XDG_STATE_HOME/djehuty) == 700 ]] && ok "state folder is private (700)" || bad "state folder is private (700)"
 [[ $(stat -f %Lp $XDG_STATE_HOME/djehuty/daemon.sock) == 600 ]] && ok "socket is private (600)" || bad "socket is private (600)"
+if (( $+commands[lsof] )); then
+  out=$(lsof -a -p $pid_after -d cwd -Fn 2>/dev/null)
+  [[ $out == *$'\nn/' ]] && ok "daemon does not stay in the folder it was started in" || bad "daemon does not stay in the folder it was started in" $out
+fi
 
 [[ "$(<$XDG_STATE_HOME/djehuty/plugin.zsh)" == "$($DJ init zsh)" ]] && ok "daemon saves a copy of the plugin" || bad "daemon saves a copy of the plugin"
 has "history suggestion" "$($DJ suggest 'docker co')" "ghost: mpose up -d"
@@ -130,12 +143,25 @@ has "the request has piped input" "$(tail -1 $T/requests.log)" "piped-text"
 has "explain uses the last command" "$(print 'fatal: boom' | DJEHUTY_LAST_CMD='git push' DJEHUTY_LAST_EXIT=1 $DJ explain 2>&1)" "mock answer: Command: git push"
 has "request uses the new API version" "$(tail -1 $T/requests.log)" '"anthropic-version": "2026-10-21"'
 hasnt "request has no temperature" "$(tail -1 $T/requests.log)" "temperature"
+# --rerun: the fresh result counts, not the exit code from before.
+has "explain --rerun sees that the command works now" "$(DJEHUTY_LAST_CMD=true DJEHUTY_LAST_EXIT=1 $DJ explain --rerun 2>&1 </dev/null)" "The last command worked"
+out=$(DJEHUTY_LAST_CMD=false DJEHUTY_LAST_EXIT=0 $DJ explain --rerun 2>&1 </dev/null)
+has "explain --rerun sees that the command fails now" $out "mock answer: Command: false"
+out=$(DJEHUTY_LAST_CMD='head -c 500000 /dev/zero' DJEHUTY_LAST_EXIT=1 $DJ explain --rerun 2>&1 </dev/null)
+has "explain --rerun says when the output is too big" $out "printed too much"
 out=$(MOCK_KEY=wrong $DJ ask hi 2>&1 </dev/null); rc=$?
 has "wrong key shows the server message" $out "invalid x-api-key"
 (( rc == 1 )) && ok "wrong key exits 1" || bad "wrong key exits 1" $rc
 out=$(MOCK_KEY= $DJ ask hi 2>&1 </dev/null)
 has "missing key says how to fix it" $out "djehuty key set mock"
+# This stops before the Keychain is asked.
+out=$(print 'two words' | $DJ key set mock 2>&1); rc=$?
+has "a key with a space in it is refused" $out "does not look like an API key"
+(( rc == 1 )) && ok "a refused key exits 1" || bad "a refused key exits 1" $rc
 has "server error is shown" "$($DJ ask FAIL 2>&1 </dev/null)" "overloaded_error"
+out=$($DJ ask CUTOFF 2>&1 </dev/null); rc=$?
+has "an answer that ends early is not taken as whole" $out "stopped before its end"
+(( rc == 1 )) && ok "an answer that ends early exits 1" || bad "an answer that ends early exits 1" $rc
 has "chat keeps history" "$(print 'one\ntwo\n/exit' | $DJ chat 2>&1)" "mock answer: two"
 (( $(tail -1 $T/requests.log | python3 -c 'import json,sys; print(len(json.loads(sys.stdin.read())["body"]["messages"]))') == 3 )) \
   && ok "second chat turn sends 3 messages" || bad "second chat turn sends 3 messages"
@@ -201,6 +227,13 @@ PTY_OUT=""
 send 'gg st'
 wait_for "Show the working tree status" 3 && ok "an alias gets the list of the real command" || bad "an alias gets the list of the real command" $PTY_OUT
 send $'\x15'
+# An alias that uses another alias.
+send $'alias ggg=gg\n'
+sleep 0.3
+PTY_OUT=""
+send 'ggg st'
+wait_for "Show the working tree status" 3 && ok "an alias of an alias is followed" || bad "an alias of an alias is followed" $PTY_OUT
+send $'\x15'
 
 # Ctrl-C must take the list away, and the shell must go on.
 PTY_OUT=""
@@ -233,6 +266,11 @@ PTY_OUT=""
 send 'show me the files'
 send $'\x07'
 wait_for "ls -la" 5 && ok "Ctrl-G turns English into a command" || bad "Ctrl-G turns English into a command" $PTY_OUT
+send $'\x15'
+PTY_OUT=""
+send 'FAIL now'
+send $'\x07'
+wait_for "model crashed" 5 && [[ $PTY_OUT != *"djehuty: djehuty:"* ]] && ok "Ctrl-G shows an error once" || bad "Ctrl-G shows an error once" $PTY_OUT
 send $'\x15'
 
 PTY_OUT=""
@@ -316,6 +354,67 @@ EOS
 out=$(zsh -f -i $T/inject.zsh ${PLUGIN:-$ROOT/shell/djehuty.zsh} $T 2>&1 </dev/null)
 has "text from the socket is never run as code" "$out" "safe"
 
+# How the plugin reads the daemon's answers. No daemon is needed for this.
+cat > $T/plug.zsh <<'EOS'
+source $1 2>/dev/null
+whence _dj_on_data >/dev/null || { print NOT-LOADED; exit }
+cd $2
+zle() { : }
+LINES=40 COLUMNS=100
+check() {
+  local fd
+  local -a rows
+  # The length of the word is a number from the socket too.
+  _DJ_SEQ=5; BUFFER=x; CURSOR=1
+  exec {fd}<<<$'s\t5\t\t\t\tpsvar[$(touch pwned2)]\tf\tx\t\t'
+  _dj_on_data $fd
+  [[ -e pwned2 ]] && print PWNED2 || print safe2
+  # "é" is two bytes for the daemon and one letter for zsh.
+  _DJ_SEQ=6; BUFFER='cat ré'; CURSOR=$#BUFFER
+  exec {fd}<<<$'s\t6\t\t\t\t3\tf\trésumé.txt\t\tfile'
+  _dj_on_data $fd; _dj_insert 1
+  print -r -- "insert:[$BUFFER]"
+  # An old answer and a new one in one read. Escapes are undone.
+  _DJ_SEQ=7; BUFFER='git st'; CURSOR=$#BUFFER; _DJ_GHOST=""
+  exec {fd}<<<$'s\t6\told\thistory\t\ns\t7\tatus\thistory\t\t2\ts\tstatus\t\ta\\\\b\\tc'
+  _dj_on_data $fd
+  print -r -- "two:[$_DJ_GHOST][$_DJ_ITEMS][$_DJ_DESCS[1]]"
+  # A line that comes in two parts must not make the shell wait.
+  _dj_clear_all; _DJ_SEQ=8; BUFFER=ls; CURSOR=2
+  # The second part is sent only after the first one was read. No timing is involved.
+  exec {fd}< <(printf 's\t8\t -'; repeat 500 { [[ -e go ]] && break; sleep 0.02 }; printf 'la\thistory\t\n')
+  _dj_on_data $fd; print -r -- "part1:[$_DJ_GHOST]"
+  : > go
+  _dj_on_data $fd; print -r -- "part2:[$_DJ_GHOST]"
+  # Ctrl-G puts a command on the line. A late answer for the old text must not show after it.
+  mkdir fakebin; print -r -- $'#!/bin/sh\necho "ls -la"' > fakebin/djehuty; chmod +x fakebin/djehuty
+  _dj_clear_all; _DJ_SEQ=10; BUFFER='list all files'; CURSOR=$#BUFFER
+  PATH=$PWD/fakebin:$PATH _dj_translate
+  exec {fd}<<<$'a\t10\t in this folder'
+  _dj_on_data $fd; print -r -- "late:[$BUFFER][$_DJ_GHOST]"
+  # Wide letters: all rows of the box have the same width.
+  _dj_clear_all; _DJ_SEQ=9; BUFFER='cat '; CURSOR=4
+  exec {fd}<<<$'s\t9\t\t\t\t0\tf\t日本語のファイル.txt\t\tfile\tf\tplain.txt\t\tfile'
+  _dj_on_data $fd
+  rows=("${(@f)POSTDISPLAY}")
+  (( $#rows == 3 && ${(m)#rows[2]} == ${(m)#rows[3]} )) && print box-even || print "box-uneven ${(m)#rows[2]} ${(m)#rows[3]}"
+}
+check
+EOS
+out=$(LC_ALL=en_US.UTF-8 zsh -f -i $T/plug.zsh ${PLUGIN:-$ROOT/shell/djehuty.zsh} $T 2>&1 </dev/null)
+has "the word length from the socket is never run as code" "$out" "safe2"
+has "a row with non-ASCII letters replaces the right word" "$out" "insert:[cat résumé.txt ]"
+has "two answers in one read: the new one wins" "$out" $'two:[atus][status][a\\b\tc]'
+has "half an answer does not block the shell" "$out" "part1:[]"
+has "the rest of the answer completes it" "$out" "part2:[ -la]"
+has "a late answer does not show after Ctrl-G" "$out" "late:[ls -la][]"
+has "wide letters keep the list box even" "$out" "box-even"
+
+# The plugin and the program must look for the socket in the same place.
+# No djehuty in PATH here, so sourcing the plugin starts nothing.
+out=$(XDG_STATE_HOME=rel/st DJEHUTY_SOCKET=rel.sock PATH=/usr/bin:/bin zsh -f -i -c "source ${PLUGIN:-$ROOT/shell/djehuty.zsh} 2>/dev/null; print -r -- \$_DJ_SOCK" 2>/dev/null </dev/null)
+[[ $out == $HOME/.local/state/djehuty/daemon.sock ]] && ok "a socket path that is not a full path is ignored" || bad "a socket path that is not a full path is ignored" $out
+
 # ---------------------------------------------------------------- protocol abuse
 print "robustness"
 if zsocket $XDG_STATE_HOME/djehuty/daemon.sock; then
@@ -326,6 +425,11 @@ if zsocket $XDG_STATE_HOME/djehuty/daemon.sock; then
   print -r -u $fd -- $'s\t9\t/tmp\tgit st'
   IFS= read -r -t 2 -u $fd line
   has "daemon ignores bad lines and answers the good one" $line $'s\t9\tatus'
+  # Three key presses that arrive together: only the newest gets an answer.
+  print -r -u $fd -- $'s\t21\t/tmp\tgit s\ns\t22\t/tmp\tgit st\ns\t23\t/tmp\tgit sta'
+  # A late model answer to the line before may come first. Step over it.
+  while IFS= read -r -t 2 -u $fd line && [[ $line != $'s\t2'* ]]; do :; done
+  has "lines typed over are skipped" $line $'s\t23\ttus'
   # One huge line must not crash it. The daemon hangs up on us, so ignore SIGPIPE.
   trap '' PIPE
   print -r -u $fd -- "s"$'\t'"1"$'\t'"/tmp"$'\t'"${(l:200000::x:)}" 2>/dev/null

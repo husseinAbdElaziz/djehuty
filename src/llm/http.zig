@@ -4,6 +4,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const llm = @import("../llm.zig");
+const sanitize = @import("../sanitize.zig");
 const sse = @import("../sse.zig");
 
 /// What a provider needs while it reads its stream.
@@ -42,7 +43,7 @@ pub fn parseEvent(comptime T: type, gpa: Allocator, data: []const u8) ?std.json.
 /// Pull a readable message out of a JSON error body.
 pub fn errorText(arena: Allocator, body: []const u8) []const u8 {
     const trimmed = std.mem.trim(u8, body, " \t\r\n");
-    const short = trimmed[0..@min(trimmed.len, 300)];
+    const short = sanitize.cut(trimmed, 300);
     const value = std.json.parseFromSliceLeaky(std.json.Value, arena, trimmed, .{}) catch return short;
     if (value != .object) return short;
     const err_value = value.object.get("error") orelse {

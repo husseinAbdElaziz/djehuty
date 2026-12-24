@@ -70,6 +70,17 @@ pub fn unescape(gpa: Allocator, s: []const u8) Allocator.Error![]u8 {
     return out.toOwnedSlice(gpa);
 }
 
+/// True when `rest` holds a complete "suggest" line.
+/// `rest` is what the shell sent after the line the daemon is looking at.
+pub fn suggestWaits(rest: []const u8) bool {
+    var from: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, rest, from, '\n')) |nl| {
+        if (std.mem.startsWith(u8, rest[from..nl], "s\t")) return true;
+        from = nl + 1;
+    }
+    return false;
+}
+
 pub const Fields = struct {
     items: [max_fields][]const u8 = undefined,
     len: usize = 0,

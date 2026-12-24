@@ -76,6 +76,37 @@ test "works after a pipe, sudo and env vars" {
     try std.testing.expectEqualStrings("", r.ghost);
 }
 
+test "a redirect is not an argument and does not split the command" {
+    // The "&" in "2>&1" does not start a new command.
+    var c = contextIn(&test_cmds, "git checkout 2>&1 ");
+    try testing.expectEqualStrings("git", c.root);
+    try testing.expectEqualStrings("checkout", c.cmd.?.name);
+    try testing.expectEqual(@as(usize, 0), c.args);
+    try testing.expectEqual(@as(usize, 1), contextIn(&test_cmds, "git checkout >/dev/null main ").args);
+    try testing.expectEqual(@as(usize, 1), contextIn(&test_cmds, "git checkout 2> err.log main ").args);
+
+    // The file after a lone ">" is a value, not a sub-command.
+    c = contextIn(&test_cmds, "git > st");
+    try testing.expectEqual(Where.flag_value, c.where);
+    try testing.expectEqualStrings("st", c.partial);
+    try testing.expectEqualStrings("", completeIn(&test_cmds, "git > st").ghost);
+
+    // "&&" and a lone "&" still start a new command.
+    try testing.expectEqualStrings("atus", completeIn(&test_cmds, "make &>log && git st").ghost);
+    try testing.expectEqualStrings("ckout", completeIn(&test_cmds, "sleep 5 & git che").ghost);
+}
+
+test "words in front of the command are skipped" {
+    for ([_][]const u8{ "time git che", "command git che", "env FOO=1 git che", "nohup git che", "doas git che" }) |line| {
+        try testing.expectEqualStrings("ckout", completeIn(&test_cmds, line).ghost);
+    }
+    // While such a word is typed, it is a command name like any other.
+    const c = contextIn(&test_cmds, "time");
+    try testing.expectEqual(Where.command, c.where);
+    try testing.expectEqualStrings("time", c.partial);
+    try testing.expectEqual(Where.nothing, contextIn(&test_cmds, "time ").where);
+}
+
 test "unknown command and complete words give nothing" {
     var r = completeIn(&test_cmds, "foo ba");
     try std.testing.expectEqual(@as(usize, 0), r.hint_count);
@@ -90,6 +121,11 @@ test "context" {
     var c = contextIn(&test_cmds, "gi");
     try std.testing.expectEqual(Where.command, c.where);
     try std.testing.expectEqualStrings("gi", c.partial);
+
+    // A word with an escaped space in it is one word, also as the command.
+    c = contextIn(&test_cmds, "./My\\ ");
+    try std.testing.expectEqual(Where.command, c.where);
+    try std.testing.expectEqualStrings("./My\\ ", c.partial);
 
     c = contextIn(&test_cmds, "unknown-tool src/ma");
     try std.testing.expectEqual(Where.argument, c.where);

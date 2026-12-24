@@ -143,8 +143,15 @@ pub fn setValue(gpa: Allocator, text: []const u8, dotted: []const u8, value: []c
     const found = locate(doc.parsed.items, parts);
 
     if (found.matched == parts.len) {
-        const indent = doc.parsed.items[found.at].?.indent;
-        lines.items[found.at] = try keyLine(arena, indent, parts[parts.len - 1], value);
+        const old_line = lines.items[found.at];
+        const old = doc.parsed.items[found.at].?;
+        const new_line = try keyLine(arena, old.indent, parts[parts.len - 1], value);
+        // What stood after the old value. A comment there is the user's, so it stays.
+        const after = old_line[@intFromPtr(old.value.ptr) - @intFromPtr(old_line.ptr) + old.value.len ..];
+        const has_comment = std.mem.indexOfScalar(u8, after, '#') != null;
+        // A "#" with no space in front of it would become part of the new value.
+        const gap = if (has_comment and after[0] == '#') " " else "";
+        lines.items[found.at] = if (has_comment) try std.mem.concat(arena, u8, &.{ new_line, gap, after }) else new_line;
     } else {
         var at = found.insert_at;
         if (found.matched == 0) {

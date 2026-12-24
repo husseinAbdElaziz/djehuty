@@ -18,10 +18,10 @@ def answer_for(system, user):
     if "complete a zsh command line" in system:
         typed = user.split("Typed: ", 1)[-1]
         return typed + " --from-mock"
-    if "one shell command" in system:
-        return "```bash\nls -la\n```"
     if "FAIL" in user:
         return None
+    if "one shell command" in system:
+        return "```bash\nls -la\n```"
     return "mock answer: " + user[:40]
 
 
@@ -52,6 +52,9 @@ class Handler(BaseHTTPRequestHandler):
             events.append(("content_block_stop", {"type": "content_block_stop", "index": 0}))
             events.append(("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}))
             events.append(("message_stop", {"type": "message_stop"}))
+            if "CUTOFF" in user:
+                # The stream ends in the middle of the answer.
+                events = events[:-3]
             return self.send_sse([f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events])
 
         if self.path == "/v1/chat/completions":

@@ -25,6 +25,15 @@ test "newest and lastUse" {
     h.lastUse("git ", &.{ "push", "stash", "status", "rebase" }, &scores);
     try std.testing.expect(scores[2] > scores[1] and scores[1] > scores[0]);
     try std.testing.expectEqual(@as(u64, 0), scores[3]);
+
+    // A folder counts with or without its last slash. The first word works too.
+    try h.add("cd src/", "/a");
+    var folder = [_]u64{ 0, 0 };
+    h.lastUse("cd ", &.{ "src", "docs" }, &folder);
+    try std.testing.expect(folder[0] > 0 and folder[1] == 0);
+    var first = [_]u64{ 0, 0, 0 };
+    h.lastUse("", &.{ "git", "ls", "gzip" }, &first);
+    try std.testing.expect(first[0] > first[1] and first[1] > 0 and first[2] == 0);
 }
 
 test "import skips commands with a secret" {
@@ -90,10 +99,13 @@ test "import zsh history" {
         ": 1700000001:2;echo one \\\n" ++
         "two\n" ++
         "plain command\n" ++
+        ": > old.log; date\n" ++
         ": 1700000002:0;caf\x83\xe3\x83\x89\n");
     try std.testing.expectEqualStrings("git status", h.suggest("git", "").?);
     try std.testing.expectEqualStrings("echo one \ntwo", h.suggest("echo", "").?);
     try std.testing.expectEqualStrings("plain command", h.suggest("plain", "").?);
+    // A plain line that starts like a time stamp is kept whole.
+    try std.testing.expectEqualStrings(": > old.log; date", h.suggest(": >", "").?);
     try std.testing.expectEqualStrings("café", h.suggest("caf", "").?);
 }
 

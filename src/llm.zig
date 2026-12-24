@@ -185,6 +185,8 @@ pub const Engine = struct {
                 .timeout => {
                     // It started to answer in time. Let it finish.
                     if (diag.alive.load(.acquire)) continue;
+                    // Stop the request first, so it can not write its own reason over ours.
+                    select.cancelDiscard();
                     diag.set("{s}: {s}", .{ p.name, explain(error.Timeout, p) });
                     return error.ProviderFailed;
                 },

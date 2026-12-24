@@ -48,7 +48,10 @@ test "stream events" {
     try std.testing.expect(!try onEvent(&state, .{ .name = "", .data = "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"ls \"}}" }));
     try std.testing.expect(!try onEvent(&state, .{ .name = "", .data = "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"-la\"}}" }));
     try std.testing.expect(!try onEvent(&state, .{ .name = "", .data = "not json" }));
+    // Text alone does not make an answer whole. The stop reason does.
+    try std.testing.expect(!state.complete);
     try std.testing.expect(!try onEvent(&state, .{ .name = "", .data = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}" }));
+    try std.testing.expect(state.complete);
     try std.testing.expect(try onEvent(&state, .{ .name = "", .data = "{\"type\":\"message_stop\"}" }));
     try std.testing.expectEqualStrings("ls -la", ts.list.items);
     try std.testing.expect(!state.refused);

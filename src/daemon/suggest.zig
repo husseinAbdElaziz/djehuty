@@ -9,12 +9,13 @@ const daemon = @import("../daemon.zig");
 const llm = @import("../llm.zig");
 const menu = @import("../menu.zig");
 const prompt = @import("../prompt.zig");
+const sanitize = @import("../sanitize.zig");
 const specs = @import("../specs.zig");
 const wire = @import("../wire.zig");
 const Daemon = daemon.Daemon;
 const Conn = daemon.Conn;
 
-/// The list shows at most this much of a label or description.
+/// The list shows at most this many bytes of a label or description.
 const max_label = 80;
 /// The PATH list is read again after this many seconds.
 const commands_keep_s = 60;
@@ -106,8 +107,8 @@ fn reply(arena: Allocator, seq: u64, ghost: Ghost, list: menu.Menu) Allocator.Er
     for (list.items) |item| {
         try wire.field(arena, &out, &.{@backingInt(item.kind)});
         try wire.field(arena, &out, item.text);
-        try wire.field(arena, &out, item.display[0..@min(item.display.len, max_label)]);
-        try wire.field(arena, &out, item.desc[0..@min(item.desc.len, max_label)]);
+        try wire.field(arena, &out, sanitize.cut(item.display, max_label));
+        try wire.field(arena, &out, sanitize.cut(item.desc, max_label));
     }
     return out.items;
 }

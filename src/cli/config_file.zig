@@ -34,9 +34,11 @@ pub fn load(ctx: *const Ctx) !*const config.Config {
 
 fn write(ctx: *const Ctx, text: []const u8) !void {
     const cwd = Io.Dir.cwd();
-    const path = ctx.paths.config_file;
     cwd.createDirPath(ctx.io, ctx.paths.config_dir) catch |err|
         return ctx.fail("can not create {s}: {s}", .{ ctx.paths.config_dir, @errorName(err) });
+    // The file can be a link into a dotfiles folder.
+    // Write where it points, so the link stays.
+    const path: []const u8 = cwd.realPathFileAlloc(ctx.io, ctx.paths.config_file, ctx.arena) catch ctx.paths.config_file;
     var file = cwd.createFileAtomic(ctx.io, path, .{ .replace = true, .permissions = private_file }) catch |err|
         return ctx.fail("can not write {s}: {s}", .{ path, @errorName(err) });
     defer file.deinit(ctx.io);

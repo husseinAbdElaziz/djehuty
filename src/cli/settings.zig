@@ -63,6 +63,10 @@ fn inKeychain(ctx: *const Ctx, name: []const u8) !bool {
 
 /// Save a key in the Keychain and say so.
 pub fn saveKey(ctx: *const Ctx, provider: []const u8, key: []const u8) !void {
+    // A broken key would be saved fine and then count as "no key", with no hint why.
+    if (!llm.keyLooksValid(key)) {
+        return ctx.fail("that does not look like an API key: it has a space or a line break in it. Nothing was saved.", .{});
+    }
     keychain.set(provider, key) catch return ctx.fail("the Keychain refused to save the key", .{});
     try ctx.print("Saved the {s} key in the Keychain.\n", .{provider});
 }

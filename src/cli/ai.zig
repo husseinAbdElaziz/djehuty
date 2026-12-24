@@ -154,14 +154,17 @@ pub fn explain(ctx: *const Ctx) !void {
             .argv = &.{ "/bin/zsh", "-c", last_cmd },
             .stdout_limit = .limited(400 * 1024),
             .stderr_limit = .limited(400 * 1024),
-        }) catch |err| return ctx.fail("can not run the command again: {s}", .{@errorName(err)});
+        }) catch |err| return switch (err) {
+            error.StreamTooLong => ctx.fail("the command printed too much to explain (limit 400 KB)", .{}),
+            else => ctx.fail("can not run the command again: {s}", .{@errorName(err)}),
+        };
         output = try std.fmt.allocPrint(ctx.arena, "{s}{s}", .{ res.stdout, res.stderr });
         switch (res.term) {
             .exited => |code| exit_text = try std.fmt.allocPrint(ctx.arena, "{d}", .{code}),
             else => {},
         }
     }
-    if (output.len == 0 and std.mem.eql(u8, last_exit, "0")) {
+    if (output.len == 0 and std.mem.eql(u8, exit_text, "0")) {
         try ctx.print("The last command worked (exit code 0): {s}\n", .{last_cmd});
         return;
     }

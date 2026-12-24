@@ -44,6 +44,7 @@ pub fn addPaths(list: *List, src: Sources, partial: []const u8, folders_only: bo
         // Hidden files show only when the user asks for them with a dot.
         if (name.len == 0 or (name[0] == '.' and (prefix.len == 0 or prefix[0] != '.'))) continue;
         if (!std.ascii.startsWithIgnoreCase(name, prefix)) continue;
+        if (words.hasControl(name)) continue;
         var is_dir = entry.kind == .directory;
         if (entry.kind == .sym_link) {
             // A link to a folder acts like a folder.

@@ -113,6 +113,20 @@ test "files and folders" {
     try expectTexts(try f.menu("cat $HOME/"), &.{});
 }
 
+test "a file name with a newline is never offered" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    // Accepting such a row would put a second command on the line.
+    try f.write("evil\nrm -rf x", "x");
+    try f.write("tab\there", "x");
+    try f.write("fine.txt", "x");
+    try expectTexts(try f.menu("cat "), &.{"fine.txt"});
+
+    try f.write(".git/HEAD", "ref: refs/heads/main\n");
+    f.git_status = "?? evil\nrm -rf x\x00?? fine.txt\x00";
+    try expectTexts(try f.menu("git add "), &.{"fine.txt"});
+}
+
 test "git branches" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -293,6 +307,7 @@ test "command index reads PATH" {
     defer f.deinit();
     try f.write("bin/zz-tool", "x");
     try f.write("bin/aa-tool", "x");
+    try f.write("bin/odd name;x", "x");
     var index: CommandIndex = .{};
     defer index.deinit();
     const path = try std.fmt.allocPrint(f.arena.allocator(), "/nonexistent:{s}/bin", .{f.root});
@@ -304,6 +319,8 @@ test "command index reads PATH" {
     }.lt));
     var saw: usize = 0;
     for (index.names) |n| {
+        // A name the shell would not read as one word stays out.
+        try testing.expect(std.mem.indexOfAny(u8, n, " ;") == null);
         if (std.mem.eql(u8, n, "zz-tool") or std.mem.eql(u8, n, "aa-tool") or std.mem.eql(u8, n, "cd")) saw += 1;
     }
     try testing.expectEqual(@as(usize, 3), saw);

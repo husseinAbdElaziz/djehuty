@@ -12,6 +12,9 @@ pub const Entry = struct {
     /// Hash of the folder where it was last run. 0 means unknown.
     cwd_hash: u64,
     count: u32,
+    /// First letter of `cmd`.
+    /// A search looks here first, and reads the text only when it fits.
+    first: u8,
 };
 
 pub const max_cmd_len = 4096;
@@ -71,6 +74,7 @@ pub const History = struct {
             .last_seq = self.seq,
             .cwd_hash = cwd_hash,
             .count = 1,
+            .first = owned[0],
         });
         try self.index.put(self.gpa, owned, @intCast(self.entries.items.len - 1));
     }
@@ -113,7 +117,7 @@ pub const History = struct {
         var n: usize = 0;
         for (self.entries.items) |*e| {
             if (e.cmd.len <= prefix.len) continue;
-            if (prefix.len > 0 and e.cmd[0] != prefix[0]) continue;
+            if (prefix.len > 0 and e.first != prefix[0]) continue;
             if (!std.mem.startsWith(u8, e.cmd, prefix)) continue;
             if (n == cap and e.last_seq <= seqs[n - 1]) continue;
             // Insert in order. The list is tiny.
@@ -132,12 +136,20 @@ pub const History = struct {
     /// For each word: when was "<head><word>" last used? 0 means never.
     /// `head` is the line up to the word under the cursor.
     pub fn lastUse(self: *const History, head: []const u8, words: []const []const u8, scores: []u64) void {
+        if (words.len == 0) return;
+        // Most commands can not match any word. One look at a single letter tells.
+        var first_letters: std.StaticBitSet(256) = .empty;
+        for (words) |w| {
+            if (w.len > 0) first_letters.set(w[0]);
+        }
         for (self.entries.items) |*e| {
             if (e.cmd.len <= head.len) continue;
-            if (head.len > 0 and e.cmd[0] != head[0]) continue;
+            if (head.len > 0 and e.first != head[0]) continue;
+            if (!first_letters.isSet(e.cmd[head.len])) continue;
             if (!std.mem.startsWith(u8, e.cmd, head)) continue;
             const rest = e.cmd[head.len..];
-            const word = rest[0 .. std.mem.indexOfAny(u8, rest, " \t\n") orelse rest.len];
+            // "cd src/" and "cd src" are the same use.
+            const word = std.mem.trimEnd(u8, rest[0 .. std.mem.indexOfAny(u8, rest, " \t\n") orelse rest.len], "/");
             for (words, scores) |w, *score| {
                 if (e.last_seq > score.* and std.mem.eql(u8, w, word)) score.* = e.last_seq;
             }
@@ -153,7 +165,7 @@ pub const History = struct {
         var best_here = false;
         for (self.entries.items) |*e| {
             if (e.cmd.len <= prefix.len) continue;
-            if (e.cmd[0] != prefix[0]) continue;
+            if (e.first != prefix[0]) continue;
             if (!std.mem.startsWith(u8, e.cmd, prefix)) continue;
             const here = cwd_hash != 0 and e.cwd_hash == cwd_hash;
             if (best) |b| {
@@ -191,12 +203,7 @@ pub const History = struct {
         var lines = std.mem.splitScalar(u8, text, '\n');
         while (lines.next()) |raw| {
             var line = raw;
-            if (cmd.items.len == 0) {
-                // ": 1700000000:0;command"
-                if (std.mem.startsWith(u8, line, ": ")) {
-                    if (std.mem.indexOfScalar(u8, line, ';')) |semi| line = line[semi + 1 ..];
-                }
-            }
+            if (cmd.items.len == 0) line = afterTimestamp(line) orelse line;
             // A backslash at the end means the command goes on.
             if (line.len > 0 and line[line.len - 1] == '\\') {
                 try appendUnmeta(self.gpa, &cmd, line[0 .. line.len - 1]);
@@ -214,6 +221,21 @@ pub const History = struct {
         }
     }
 };
+
+/// The command of a line in the extended format: ": 1700000000:0;command".
+/// Null for a plain line. ": > file; ls" is a plain line too.
+fn afterTimestamp(line: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, line, ": ")) return null;
+    var i: usize = 2;
+    // Two numbers: when it started, and how long it ran.
+    for ([_]u8{ ':', ';' }) |end| {
+        const from = i;
+        while (i < line.len and std.ascii.isDigit(line[i])) i += 1;
+        if (i == from or i == line.len or line[i] != end) return null;
+        i += 1;
+    }
+    return line[i..];
+}
 
 /// zsh stores some bytes as 0x83 followed by the byte xor 32.
 fn appendUnmeta(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) Allocator.Error!void {

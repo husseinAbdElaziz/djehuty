@@ -109,8 +109,8 @@ djehuty ask / cmd / explain / chat  -->  provider (Apple helper, or HTTPS)
 
 Measured on an Apple Silicon Mac with `zig build bench -Doptimize=fast`:
 
-- Suggestion round trip with 20,000 commands in history: about 0.04 ms average, 0.05 ms p99.
-- Loading the plugin in a new shell: about 1 ms.
+- Suggestion round trip with 20,000 commands in history: about 0.07 ms average, 0.3 ms p99.
+- Loading the plugin in a new shell: about 3 ms.
 
 ## Troubleshooting
 

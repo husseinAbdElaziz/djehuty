@@ -102,7 +102,7 @@ pub fn main(init: std.process.Init) !u8 {
     };
 
     const command = if (args.len > 1) args[1] else "help";
-    const code: u8 = if (dispatch(&ctx, command)) 0 else |err| switch (err) {
+    var code: u8 = if (dispatch(&ctx, command)) 0 else |err| switch (err) {
         error.Reported => 1,
         // The reader went away (for example: `djehuty ask ... | head`).
         error.WriteFailed, error.BrokenPipe => 0,
@@ -113,6 +113,13 @@ pub fn main(init: std.process.Init) !u8 {
         },
     };
     ctx.out.flush() catch {};
+    // A reader that went away is fine. A full disk is not: say it.
+    if (code == 0) {
+        if (out_writer.err) |cause| if (cause != error.BrokenPipe) {
+            ctx.err.print("djehuty: can not write the output: {s}\n", .{@errorName(cause)}) catch {};
+            code = 1;
+        };
+    }
     ctx.err.flush() catch {};
     return code;
 }

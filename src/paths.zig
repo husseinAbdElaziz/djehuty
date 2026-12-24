@@ -21,22 +21,23 @@ pub const Paths = struct {
     plugin_file: []const u8,
 
     /// Work out all paths from the environment. Nothing is created here.
+    /// Every path starts with "/": the daemon does not stay in the folder it was started in.
     pub fn init(arena: Allocator, env: *const EnvMap) Allocator.Error!Paths {
-        const home = env.get("HOME") orelse "/";
+        const home = absolute(env.get("HOME")) orelse "/";
         const join = std.fs.path.join;
 
-        const config_dir = if (nonEmpty(env.get("XDG_CONFIG_HOME"))) |x|
+        const config_dir = if (absolute(env.get("XDG_CONFIG_HOME"))) |x|
             try join(arena, &.{ x, "djehuty" })
         else
             try join(arena, &.{ home, ".config", "djehuty" });
 
-        const state_dir = if (nonEmpty(env.get("XDG_STATE_HOME"))) |x|
+        const state_dir = if (absolute(env.get("XDG_STATE_HOME"))) |x|
             try join(arena, &.{ x, "djehuty" })
         else
             try join(arena, &.{ home, ".local", "state", "djehuty" });
 
         // Keep this the same as _DJ_SOCK in shell/djehuty.zsh.
-        const socket = if (nonEmpty(env.get("DJEHUTY_SOCKET"))) |s|
+        const socket = if (absolute(env.get("DJEHUTY_SOCKET"))) |s|
             try arena.dupe(u8, s)
         else
             try join(arena, &.{ state_dir, "daemon.sock" });
@@ -63,7 +64,9 @@ pub const Paths = struct {
     }
 };
 
-fn nonEmpty(v: ?[]const u8) ?[]const u8 {
+/// A value that does not start with "/" is ignored, as the XDG rules say.
+/// It would mean another place in every folder.
+fn absolute(v: ?[]const u8) ?[]const u8 {
     const s = v orelse return null;
-    return if (s.len > 0) s else null;
+    return if (std.fs.path.isAbsolute(s)) s else null;
 }

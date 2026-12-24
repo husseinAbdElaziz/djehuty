@@ -77,7 +77,13 @@ fn lastSegment(buffer: []const u8) ?[]const u8 {
         switch (c) {
             '\'', '"' => quote = c,
             '\\' => i += 1,
-            '|', ';', '&', '\n', '(' => start = i + 1,
+            '|', ';', '\n', '(' => start = i + 1,
+            // The "&" in "2>&1" and "&>file" is part of a redirect. It ends nothing.
+            '&' => {
+                const after_arrow = i > 0 and (buffer[i - 1] == '>' or buffer[i - 1] == '<');
+                const before_arrow = i + 1 < buffer.len and buffer[i + 1] == '>';
+                if (!after_arrow and !before_arrow) start = i + 1;
+            },
             else => {},
         }
     }
@@ -122,6 +128,27 @@ fn trailingWord(segment: []const u8) []const u8 {
     return segment[start..];
 }
 
+/// Words that stand in front of the real command.
+fn isWrapper(word: []const u8) bool {
+    const list = [_][]const u8{ "sudo", "doas", "env", "time", "nohup", "exec", "command", "builtin", "noglob", "nocorrect" };
+    for (list) |w| {
+        if (std.mem.eql(u8, w, word)) return true;
+    }
+    return false;
+}
+
+/// ">out.txt", "2>&1", "<in", "&>log": where input and output go.
+/// Null for a normal word.
+/// True when the file name is the next word, like after a lone ">".
+fn redirect(word: []const u8) ?bool {
+    var i: usize = 0;
+    while (i < word.len and std.ascii.isDigit(word[i])) i += 1;
+    if (i + 1 < word.len and word[i] == '&' and word[i + 1] == '>') i += 1;
+    if (i == word.len or (word[i] != '>' and word[i] != '<')) return null;
+    while (i < word.len and std.mem.indexOfScalar(u8, "<>&|", word[i]) != null) i += 1;
+    return i == word.len;
+}
+
 pub fn context(buffer: []const u8) Context {
     return contextIn(commands, buffer);
 }
@@ -135,14 +162,18 @@ pub fn contextIn(list: []const Cmd, buffer: []const u8) Context {
 
     var words = std.mem.tokenizeAny(u8, segment, " \t");
     var first = words.next() orelse return ctx;
-    // Skip "sudo" and "VAR=value" in front of the command.
-    while (std.mem.eql(u8, first, "sudo") or std.mem.indexOfScalar(u8, first, '=') != null) {
+    // Skip what stands in front of the command: "sudo", "time", "VAR=value".
+    // A word that is still being typed is a command name like any other.
+    while (std.mem.indexOfScalar(u8, first, '=') != null or
+        (isWrapper(first) and (words.peek() != null or ends_with_space)))
+    {
         first = words.next() orelse return ctx;
     }
     ctx.root = first;
     if (words.peek() == null and !ends_with_space) {
         ctx.where = .command;
-        ctx.partial = first;
+        // Not `first`: "./My\ " is one word, and it goes on after the space.
+        ctx.partial = tail;
         return ctx;
     }
 
@@ -158,6 +189,11 @@ pub fn contextIn(list: []const Cmd, buffer: []const u8) Context {
         }
         if (skip_next) {
             skip_next = false;
+            continue;
+        }
+        // A redirect is not an argument. After a lone ">" the next word is its file.
+        if (redirect(word)) |file_is_next| {
+            skip_next = file_is_next;
             continue;
         }
         const cmd = ctx.cmd orelse {

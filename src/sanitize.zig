@@ -78,6 +78,16 @@ pub const Filter = struct {
     }
 };
 
+/// The start of `text`, at most `max` bytes long.
+/// A letter that takes several bytes is never cut in half.
+pub fn cut(text: []const u8, max: usize) []const u8 {
+    if (text.len <= max) return text;
+    var end = max;
+    // The later bytes of a letter all look like 10xxxxxx. Step back to its first byte.
+    while (end > 0 and text[end] & 0xC0 == 0x80) end -= 1;
+    return text[0..end];
+}
+
 /// Clean a whole text in place. Returns the kept part of `buf`.
 pub fn inPlace(buf: []u8) []u8 {
     var w: usize = 0;

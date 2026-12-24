@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const sanitize = @import("sanitize.zig");
 
 pub const system_cmd =
     \\You turn a request into one shell command for zsh on macOS.
@@ -51,7 +52,7 @@ pub fn userSuggest(
         for (recent) |cmd| {
             // One line each, and not too long.
             const one = cmd[0 .. std.mem.indexOfScalar(u8, cmd, '\n') orelse cmd.len];
-            try out.appendSlice(gpa, one[0..@min(one.len, 160)]);
+            try out.appendSlice(gpa, sanitize.cut(one, 160));
             try out.append(gpa, '\n');
         }
     }

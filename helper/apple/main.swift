@@ -54,11 +54,31 @@ func availability() -> (ok: Bool, reason: String) {
 }
 
 // Running jobs, so "cancel" can stop them.
-actor Jobs {
-    var tasks: [Int: Task<Void, Never>] = [:]
-    func add(_ id: Int, _ task: Task<Void, Never>) { tasks[id] = task }
-    func remove(_ id: Int) { tasks[id] = nil }
-    func cancel(_ id: Int) { tasks[id]?.cancel() }
+// A lock and not an actor.
+// "cancel" can come right after "generate" and must find the job.
+final class Jobs: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tasks: [Int: Task<Void, Never>] = [:]
+
+    // Start a job and remember it, in one step.
+    func start(_ id: Int, _ work: @escaping @Sendable () async -> Void) {
+        lock.withLock {
+            tasks[id] = Task {
+                await work()
+                // This waits for the lock, so the job is in the list by now.
+                self.remove(id)
+            }
+        }
+    }
+
+    func remove(_ id: Int) {
+        lock.withLock { tasks[id] = nil }
+    }
+
+    func cancel(_ id: Int) {
+        let task = lock.withLock { tasks[id] }
+        task?.cancel()
+    }
 }
 
 let jobs = Jobs()
@@ -113,16 +133,9 @@ while let line = readLine(strippingNewline: true) {
             emit(["status": "unavailable", "reason": state.reason])
         }
     case "generate":
-        let id = req.id ?? 0
-        let task = Task {
-            await generate(req)
-            await jobs.remove(id)
-        }
-        Task { await jobs.add(id, task) }
+        jobs.start(req.id ?? 0) { await generate(req) }
     case "cancel":
-        if let id = req.id {
-            Task { await jobs.cancel(id) }
-        }
+        if let id = req.id { jobs.cancel(id) }
     default:
         emit(["error": "unknown op"])
     }
