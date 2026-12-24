@@ -1,0 +1,225 @@
+//! The commands that talk to a model: ask, cmd, explain, chat.
+
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+
+const config = @import("../config.zig");
+const llm = @import("../llm.zig");
+const prompt = @import("../prompt.zig");
+const sanitize = @import("../sanitize.zig");
+const config_file = @import("config_file.zig");
+const Ctx = @import("ctx.zig").Ctx;
+
+/// Writes each piece to stdout right away.
+const StreamSink = struct {
+    out: *Io.Writer,
+    filter: sanitize.Filter = .{},
+    last: u8 = '\n',
+
+    fn sink(self: *StreamSink) llm.Sink {
+        return .{ .ctx = self, .func = write };
+    }
+
+    fn write(ptr: *anyopaque, text: []const u8) anyerror!void {
+        const self: *StreamSink = @ptrCast(@alignCast(ptr));
+        if (text.len == 0) return;
+        // Model text must not move the cursor or change colors.
+        try self.filter.feed(text, self.out);
+        try self.out.flush();
+        self.last = text[text.len - 1];
+    }
+
+    fn finish(self: *StreamSink) !void {
+        try self.filter.finish(self.out);
+        if (self.last != '\n') try self.out.writeByte('\n');
+        try self.out.flush();
+    }
+};
+
+/// Shows the answer and keeps a copy for the chat history.
+const Tee = struct {
+    stream: StreamSink,
+    gpa: Allocator,
+    text: *std.ArrayList(u8),
+
+    fn sink(self: *Tee) llm.Sink {
+        return .{ .ctx = self, .func = write };
+    }
+
+    fn write(ptr: *anyopaque, piece: []const u8) anyerror!void {
+        const self: *Tee = @ptrCast(@alignCast(ptr));
+        try self.text.appendSlice(self.gpa, piece);
+        try StreamSink.write(&self.stream, piece);
+    }
+};
+
+/// The config, the chosen provider and an engine that is ready to use.
+const Session = struct {
+    ctx: *const Ctx,
+    provider: *const config.Provider,
+    engine: llm.Engine,
+
+    fn open(ctx: *const Ctx) !Session {
+        const cfg = try config_file.load(ctx);
+        const provider = cfg.active() orelse return ctx.fail("provider '{s}' is not defined", .{cfg.provider});
+        return .{ .ctx = ctx, .provider = provider, .engine = llm.Engine.init(ctx.gpa, ctx.io, ctx.env, cfg) };
+    }
+
+    fn close(self: *Session) void {
+        self.engine.deinit();
+    }
+
+    /// Ask the model. A provider error is shown to the user.
+    fn run(self: *Session, req: llm.Request, sink: llm.Sink) !void {
+        var diag: llm.Diag = .{};
+        self.engine.generate(self.provider, req, sink, &diag) catch |err| switch (err) {
+            error.ProviderFailed => return self.ctx.fail("{s}", .{diag.message()}),
+            else => return err,
+        };
+    }
+
+    /// Ask the model and show the answer as it arrives.
+    fn stream(self: *Session, req: llm.Request) !void {
+        var sink: StreamSink = .{ .out = self.ctx.out };
+        try self.run(req, sink.sink());
+        try sink.finish();
+    }
+};
+
+fn isBlank(text: []const u8) bool {
+    return std.mem.trim(u8, text, " \t\r\n").len == 0;
+}
+
+pub fn ask(ctx: *const Ctx) !void {
+    var question = try ctx.joinArgs();
+    // Piped input becomes part of the question: `git diff | djehuty ask review this`
+    const piped = try ctx.readPiped();
+    if (!isBlank(piped)) {
+        question = try std.fmt.allocPrint(ctx.arena, "{s}\n\nInput:\n{s}", .{ question, piped });
+    }
+    if (isBlank(question)) {
+        return ctx.fail("nothing to ask. Example: djehuty ask how do I undo the last git commit", .{});
+    }
+    var session = try Session.open(ctx);
+    defer session.close();
+    try session.stream(.{
+        .system = prompt.system_ask,
+        .messages = &.{.{ .role = .user, .content = question }},
+        .max_tokens = 800,
+    });
+}
+
+pub fn cmd(ctx: *const Ctx) !void {
+    const request = try ctx.joinArgs();
+    if (isBlank(request)) {
+        return ctx.fail("say what you want. Example: djehuty cmd find files bigger than 100 MB", .{});
+    }
+    var session = try Session.open(ctx);
+    defer session.close();
+    var collector: llm.Collector = .{ .gpa = ctx.gpa, .limit = 16 * 1024 };
+    defer collector.deinit();
+    try session.run(.{
+        .system = prompt.system_cmd,
+        .messages = &.{.{ .role = .user, .content = try prompt.userCmd(ctx.arena, request, ctx.currentDir()) }},
+        .max_tokens = 200,
+    }, collector.sink());
+
+    const command = prompt.cleanCommand(collector.list.items);
+    if (command.len == 0) return ctx.fail("the model gave no command. Try other words.", .{});
+    if (std.mem.startsWith(u8, command, "# ")) return ctx.fail("{s}", .{command[2..]});
+    // The shell puts this text on the command line, so keep it clean.
+    const safe = sanitize.inPlace(try ctx.arena.dupe(u8, command));
+    std.mem.replaceScalar(u8, safe, '\t', ' ');
+    try ctx.print("{s}\n", .{safe});
+}
+
+pub fn explain(ctx: *const Ctx) !void {
+    const rerun = std.mem.eql(u8, ctx.action(""), "--rerun");
+    const last_cmd = ctx.env.get("DJEHUTY_LAST_CMD") orelse "";
+    const last_exit = ctx.env.get("DJEHUTY_LAST_EXIT") orelse "";
+
+    var output = try ctx.readPiped();
+    if (last_cmd.len == 0 and output.len == 0) {
+        return ctx.fail(
+            \\no last command to explain.
+            \\Load the shell integration first:  eval "$(djehuty init zsh)"
+            \\Or pipe the error in:              make 2>&1 | djehuty explain
+        , .{});
+    }
+    var exit_text = last_exit;
+    if (rerun and last_cmd.len > 0) {
+        // The user asked for it: run the command again to see its output.
+        const res = std.process.run(ctx.arena, ctx.io, .{
+            .argv = &.{ "/bin/zsh", "-c", last_cmd },
+            .stdout_limit = .limited(400 * 1024),
+            .stderr_limit = .limited(400 * 1024),
+        }) catch |err| return ctx.fail("can not run the command again: {s}", .{@errorName(err)});
+        output = try std.fmt.allocPrint(ctx.arena, "{s}{s}", .{ res.stdout, res.stderr });
+        switch (res.term) {
+            .exited => |code| exit_text = try std.fmt.allocPrint(ctx.arena, "{d}", .{code}),
+            else => {},
+        }
+    }
+    if (output.len == 0 and std.mem.eql(u8, last_exit, "0")) {
+        try ctx.print("The last command worked (exit code 0): {s}\n", .{last_cmd});
+        return;
+    }
+
+    var session = try Session.open(ctx);
+    defer session.close();
+    const shown_cmd = if (last_cmd.len > 0) last_cmd else "(unknown)";
+    try session.stream(.{
+        .system = prompt.system_explain,
+        .messages = &.{.{ .role = .user, .content = try prompt.userExplain(ctx.arena, shown_cmd, exit_text, output) }},
+        .max_tokens = 500,
+    });
+}
+
+pub fn chat(ctx: *const Ctx) !void {
+    var session = try Session.open(ctx);
+    defer session.close();
+    const provider = session.provider;
+
+    const tty = ctx.stdinIsTty();
+    if (tty) {
+        try ctx.print("Chat with {s}{s}. Type /exit to leave, /clear to start over.\n", .{
+            provider.name,
+            if (provider.isLocal()) " (stays on this Mac)" else " (cloud)",
+        });
+    }
+    var messages: std.ArrayList(llm.Message) = .empty;
+    while (true) {
+        const line = (if (tty) try ctx.ask("\n> ", .{}) else try ctx.readLine()) orelse break;
+        if (line.len == 0) continue;
+        if (std.mem.eql(u8, line, "/exit") or std.mem.eql(u8, line, "/quit")) break;
+        if (std.mem.eql(u8, line, "/clear")) {
+            messages.clearRetainingCapacity();
+            try ctx.print("Cleared.\n", .{});
+            continue;
+        }
+        try messages.append(ctx.arena, .{ .role = .user, .content = line });
+
+        var answer: std.ArrayList(u8) = .empty;
+        var tee: Tee = .{ .stream = .{ .out = ctx.out }, .gpa = ctx.arena, .text = &answer };
+        var diag: llm.Diag = .{};
+        // One failed answer must not end the chat, so the error is handled here.
+        session.engine.generate(provider, .{
+            .system = prompt.system_ask,
+            .messages = messages.items,
+            .max_tokens = 800,
+        }, tee.sink(), &diag) catch |err| switch (err) {
+            error.ProviderFailed => {
+                try tee.stream.finish();
+                try ctx.err.print("djehuty: {s}\n", .{diag.message()});
+                try ctx.err.flush();
+                _ = messages.pop();
+                if (!tty) return error.Reported;
+                continue;
+            },
+            else => return err,
+        };
+        try tee.stream.finish();
+        try messages.append(ctx.arena, .{ .role = .assistant, .content = answer.items });
+    }
+}

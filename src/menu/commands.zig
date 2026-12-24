@@ -1,0 +1,96 @@
+//! Program names and their flags.
+
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const base = @import("base.zig");
+const List = base.List;
+const Sources = base.Sources;
+const extends = base.extends;
+const specs = @import("../specs.zig");
+
+pub fn addCommands(list: *List, src: Sources, partial: []const u8) Allocator.Error!void {
+    // Tools we know well come first: they have a description.
+    for (src.spec_list) |*c| {
+        if (extends(c.name, partial))
+            try list.add(.{ .kind = .command, .text = c.name, .desc = c.desc });
+    }
+    // The names are sorted: jump to the first match, stop at the first miss.
+    var lo: usize = 0;
+    var hi: usize = src.commands.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (std.mem.order(u8, src.commands[mid], partial) == .lt) lo = mid + 1 else hi = mid;
+    }
+    for (src.commands[lo..]) |name| {
+        if (list.full()) break;
+        if (!std.mem.startsWith(u8, name, partial)) break;
+        if (name.len > partial.len) try list.add(.{ .kind = .command, .text = name });
+    }
+}
+
+/// The names of all programs in PATH. Kept by the daemon and renewed now and then.
+pub const CommandIndex = struct {
+    arena: ?std.heap.ArenaAllocator = null,
+    names: []const []const u8 = &.{},
+
+    pub fn deinit(self: *CommandIndex) void {
+        if (self.arena) |a| a.deinit();
+        self.* = .{};
+    }
+
+    pub fn load(self: *CommandIndex, gpa: Allocator, io: Io, path_env: []const u8) Allocator.Error!void {
+        var arena_state = std.heap.ArenaAllocator.init(gpa);
+        errdefer arena_state.deinit();
+        const arena = arena_state.allocator();
+
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        defer seen.deinit(gpa);
+        var names: std.ArrayList([]const u8) = .empty;
+
+        // Shell built-ins are not files, so PATH does not list them.
+        for ([_][]const u8{ "cd", "echo", "export", "source", "alias", "unset", "exit", "history", "which", "pushd", "popd", "type", "exec", "eval" }) |b| {
+            try seen.put(gpa, b, {});
+            try names.append(arena, b);
+        }
+
+        var dirs = std.mem.tokenizeScalar(u8, path_env, ':');
+        while (dirs.next()) |dir_path| {
+            var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch continue;
+            defer dir.close(io);
+            var it = dir.iterate();
+            var count: usize = 0;
+            while (it.next(io) catch null) |entry| {
+                count += 1;
+                if (count > base.max_dir_entries) break;
+                if (entry.kind == .directory or entry.name.len == 0 or entry.name[0] == '.') continue;
+                if (seen.contains(entry.name)) continue;
+                const owned = try arena.dupe(u8, entry.name);
+                try seen.put(gpa, owned, {});
+                try names.append(arena, owned);
+            }
+        }
+        std.mem.sort([]const u8, names.items, {}, struct {
+            fn lt(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.order(u8, a, b) == .lt;
+            }
+        }.lt);
+
+        if (self.arena) |old| old.deinit();
+        self.arena = arena_state;
+        self.names = names.items;
+    }
+};
+
+pub fn addFlags(list: *List, cmd: *const specs.Cmd, partial: []const u8) Allocator.Error!void {
+    for (cmd.opts) |*o| {
+        // Prefer the long spelling: it explains itself.
+        var pick: []const u8 = "";
+        for (o.names) |n| {
+            if (extends(n, partial) and n.len > pick.len) pick = n;
+        }
+        if (pick.len == 0) continue;
+        const display = if (o.names.len > 1) try std.mem.join(list.arena, ", ", o.names) else "";
+        try list.add(.{ .kind = .flag, .text = pick, .display = display, .desc = o.desc });
+    }
+}

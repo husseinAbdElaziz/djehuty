@@ -3,6 +3,11 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const EnvMap = std.process.Environ.Map;
+const Io = std.Io;
+
+/// Only the owner may read or write these.
+pub const private_file: Io.File.Permissions = @fromBackingInt(0o600);
+pub const private_dir: Io.File.Permissions = @fromBackingInt(0o700);
 
 pub const Paths = struct {
     home: []const u8,
@@ -47,29 +52,18 @@ pub const Paths = struct {
             .plugin_file = try join(arena, &.{ state_dir, "plugin.zsh" }),
         };
     }
+
+    /// Create the state folder and close it to other users.
+    /// The socket, the history and the plugin live there.
+    /// Fails when the folder belongs to someone else. Then we must not use it.
+    pub fn makeStateDir(self: *const Paths, io: Io) !void {
+        const cwd = Io.Dir.cwd();
+        try cwd.createDirPath(io, self.state_dir);
+        cwd.setFilePermissions(io, self.state_dir, private_dir, .{}) catch return error.UnsafeStateDir;
+    }
 };
 
 fn nonEmpty(v: ?[]const u8) ?[]const u8 {
     const s = v orelse return null;
     return if (s.len > 0) s else null;
-}
-
-test "default and xdg paths" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    var env = EnvMap.init(arena);
-    try env.put("HOME", "/Users/me");
-    var p = try Paths.init(arena, &env);
-    try std.testing.expectEqualStrings("/Users/me/.config/djehuty/config.toml", p.config_file);
-    try std.testing.expectEqualStrings("/Users/me/.local/state/djehuty/daemon.sock", p.socket);
-
-    try env.put("XDG_CONFIG_HOME", "/cfg");
-    try env.put("XDG_STATE_HOME", "/st");
-    try env.put("DJEHUTY_SOCKET", "/tmp/x.sock");
-    p = try Paths.init(arena, &env);
-    try std.testing.expectEqualStrings("/cfg/djehuty/config.toml", p.config_file);
-    try std.testing.expectEqualStrings("/st/djehuty/history.tsv", p.history_file);
-    try std.testing.expectEqualStrings("/tmp/x.sock", p.socket);
 }

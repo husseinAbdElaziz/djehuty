@@ -1,0 +1,204 @@
+//! What comes after a git sub-command: remotes, branches and changed files.
+//! Read from the .git folder, so no program has to start.
+
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const base = @import("base.zig");
+const List = base.List;
+const Sources = base.Sources;
+const extends = base.extends;
+const inList = base.inList;
+const readSmall = base.readSmall;
+const words = @import("shell_words.zig");
+
+/// Sub-commands that work on changed files.
+pub fn showsChanged(sub: []const u8) bool {
+    return inList(&.{ "add", "restore", "diff" }, sub);
+}
+
+/// The folder that holds refs/ for the repo around `cwd`. Null outside a repo.
+fn findGitDir(arena: Allocator, io: Io, cwd: []const u8) Allocator.Error!?Repo {
+    if (cwd.len == 0 or cwd[0] != '/') return null;
+    var at: []const u8 = cwd;
+    var depth: usize = 0;
+    while (depth < 40) : (depth += 1) {
+        const dot_git = try std.fs.path.join(arena, &.{ at, ".git" });
+        if (Io.Dir.cwd().statFile(io, dot_git, .{})) |st| {
+            var git_dir: []const u8 = dot_git;
+            if (st.kind != .directory) {
+                // A worktree or submodule: the file points to the real folder.
+                const text = readSmall(arena, io, dot_git) orelse return null;
+                const line = std.mem.trim(u8, text, " \t\r\n");
+                if (!std.mem.startsWith(u8, line, "gitdir: ")) return null;
+                git_dir = try std.fs.path.resolve(arena, &.{ at, line["gitdir: ".len..] });
+            }
+            var common = git_dir;
+            const common_file = try std.fs.path.join(arena, &.{ git_dir, "commondir" });
+            if (readSmall(arena, io, common_file)) |text| {
+                common = try std.fs.path.resolve(arena, &.{ git_dir, std.mem.trim(u8, text, " \t\r\n") });
+            }
+            return .{ .root = at, .git = git_dir, .common = common };
+        } else |_| {}
+        at = std.fs.path.dirname(at) orelse return null;
+    }
+    return null;
+}
+
+fn collectRefs(arena: Allocator, io: Io, refs_dir: []const u8, sub: []const u8, depth: usize, out: *std.ArrayList([]const u8)) Allocator.Error!void {
+    if (depth > 6 or out.items.len > 2000) return;
+    const path = try std.fs.path.join(arena, &.{ refs_dir, sub });
+    var dir = Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return;
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (it.next(io) catch null) |entry| {
+        if (entry.name.len == 0 or entry.name[0] == '.') continue;
+        const name = if (sub.len > 0) try std.fmt.allocPrint(arena, "{s}/{s}", .{ sub, entry.name }) else try arena.dupe(u8, entry.name);
+        if (entry.kind == .directory) {
+            try collectRefs(arena, io, refs_dir, name, depth + 1, out);
+        } else if (!std.mem.endsWith(u8, name, ".lock")) {
+            try out.append(arena, name);
+        }
+    }
+}
+
+/// What comes after a git sub-command. Returns true when a file name makes no sense here.
+pub fn addGit(list: *List, src: Sources, sub: []const u8, args: usize, partial: []const u8, strong: *bool) Allocator.Error!bool {
+    const arena = list.arena;
+    const repo = try findGitDir(arena, src.io, src.cwd) orelse return false;
+
+    if (inList(&.{ "push", "pull", "fetch" }, sub)) {
+        const sure = !std.mem.eql(u8, sub, "fetch");
+        if (args == 0) {
+            try addRemotes(list, src, repo.common, partial);
+            strong.* = sure and list.items.items.len > 0;
+        } else if (args == 1) {
+            // "git push origin " -> the branch you are on.
+            const before = list.items.items.len;
+            try addBranches(list, src, repo, partial, .first);
+            strong.* = sure and list.items.items.len > before and
+                list.items.items[before].kind == .current_branch;
+        }
+        return true;
+    }
+    if (inList(&.{ "checkout", "switch", "merge", "rebase" }, sub)) {
+        // You can not switch to, or merge, the branch you are on. It goes last.
+        if (args == 0) try addBranches(list, src, repo, partial, .last);
+        return !std.mem.eql(u8, sub, "checkout");
+    }
+    if (inList(&.{ "branch", "log", "reset", "show", "cherry-pick" }, sub)) {
+        if (args == 0) try addBranches(list, src, repo, partial, .keep);
+        return std.mem.eql(u8, sub, "branch") or std.mem.eql(u8, sub, "cherry-pick");
+    }
+    if (showsChanged(sub)) {
+        try addChanged(list, src, repo.root, sub, partial);
+        if (std.mem.eql(u8, sub, "diff") and args == 0) try addBranches(list, src, repo, partial, .keep);
+        // A folder is fine too ("git add src/"), but only once a name is started.
+        return partial.len == 0;
+    }
+    return false;
+}
+
+fn addRemotes(list: *List, src: Sources, common: []const u8, partial: []const u8) Allocator.Error!void {
+    const arena = list.arena;
+    const text = readSmall(arena, src.io, try std.fs.path.join(arena, &.{ common, "config" })) orelse return;
+    var names: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        const open = "[remote \"";
+        if (!std.mem.startsWith(u8, line, open)) continue;
+        const end = std.mem.indexOfScalarPos(u8, line, open.len, '"') orelse continue;
+        const name = line[open.len..end];
+        if (!words.isSafe(name)) continue;
+        // "origin" is the usual one. It goes first.
+        if (std.mem.eql(u8, name, "origin")) try names.insert(arena, 0, name) else try names.append(arena, name);
+    }
+    for (names.items) |name| {
+        if (extends(name, partial)) try list.add(.{ .kind = .remote, .text = name, .desc = "remote" });
+    }
+}
+
+/// Files that git sees as changed. `status` is "git status --porcelain -z".
+fn addChanged(list: *List, src: Sources, root: []const u8, sub: []const u8, partial: []const u8) Allocator.Error!void {
+    const arena = list.arena;
+    const status = src.git_status orelse return;
+    // "git add" and "git diff" are about what is not staged yet.
+    const unstaged_only = !std.mem.eql(u8, sub, "restore");
+    var entries = std.mem.splitScalar(u8, status, 0);
+    while (entries.next()) |entry| {
+        if (entry.len < 4 or entry[2] != ' ') continue;
+        const x = entry[0];
+        const y = entry[1];
+        // A rename has the old name as one more entry. Skip it.
+        if (x == 'R' or x == 'C') _ = entries.next();
+        if (unstaged_only and y == ' ') continue;
+        const abs = try std.fs.path.join(arena, &.{ root, entry[3..] });
+        const rel = try std.fs.path.relativeAlloc(arena, "/", null, src.cwd, abs);
+        var text: std.ArrayList(u8) = .empty;
+        try words.escape(arena, &text, rel);
+        if (!extends(text.items, partial)) continue;
+        const desc: []const u8 = if (x == '?')
+            "new file"
+        else if (y == 'D' or (y == ' ' and x == 'D'))
+            "deleted"
+        else if (y == ' ')
+            "staged"
+        else
+            "changed";
+        try list.add(.{ .kind = .file, .text = text.items, .display = rel, .desc = desc });
+    }
+}
+
+const CurrentPlace = enum { first, last, keep };
+
+const Repo = struct {
+    /// Top folder of the working tree.
+    root: []const u8,
+    git: []const u8,
+    common: []const u8,
+};
+
+fn addBranches(list: *List, src: Sources, dirs: Repo, partial: []const u8, place: CurrentPlace) Allocator.Error!void {
+    const arena = list.arena;
+
+    var current: []const u8 = "";
+    if (readSmall(arena, src.io, try std.fs.path.join(arena, &.{ dirs.git, "HEAD" }))) |head| {
+        const line = std.mem.trim(u8, head, " \t\r\n");
+        if (std.mem.startsWith(u8, line, "ref: refs/heads/")) current = line["ref: refs/heads/".len..];
+    }
+
+    var names: std.ArrayList([]const u8) = .empty;
+    try collectRefs(arena, src.io, try std.fs.path.join(arena, &.{ dirs.common, "refs", "heads" }), "", 0, &names);
+    if (readSmall(arena, src.io, try std.fs.path.join(arena, &.{ dirs.common, "packed-refs" }))) |text| {
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            const marker = " refs/heads/";
+            const at = std.mem.indexOf(u8, line, marker) orelse continue;
+            try names.append(arena, std.mem.trim(u8, line[at + marker.len ..], " \r"));
+        }
+    }
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn lt(_: void, a: []const u8, b: []const u8) bool {
+            return std.ascii.lessThanIgnoreCase(a, b);
+        }
+    }.lt);
+
+    const fits_current = extends(current, partial) and words.isSafe(current);
+    // A branch with no commit yet has no file in refs/. It still is the current branch.
+    if (place == .first and fits_current) try list.add(branchItem(current, true));
+    for (names.items) |name| {
+        if (!extends(name, partial)) continue;
+        // A name with odd characters could change the command. Leave it out.
+        if (!words.isSafe(name)) continue;
+        const is_current = std.mem.eql(u8, name, current);
+        if (is_current and place != .keep) continue;
+        try list.add(branchItem(name, is_current));
+    }
+    if (place == .last and fits_current) try list.add(branchItem(current, true));
+}
+
+fn branchItem(name: []const u8, is_current: bool) base.Item {
+    if (is_current) return .{ .kind = .current_branch, .text = name, .desc = "current branch" };
+    return .{ .kind = .branch, .text = name, .desc = "branch" };
+}

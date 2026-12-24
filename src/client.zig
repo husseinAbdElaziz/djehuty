@@ -4,6 +4,7 @@ const std = @import("std");
 const Io = std.Io;
 const net = Io.net;
 const Allocator = std.mem.Allocator;
+const timeout = @import("timeout.zig");
 
 pub const Error = error{ NotRunning, Timeout, BadReply, OutOfMemory, Canceled };
 
@@ -15,26 +16,17 @@ fn connect(io: Io, socket: []const u8) Error!net.Stream {
     };
 }
 
-const Outcome = union(enum) {
-    line: anyerror!?[]u8,
-    timeout: Io.Cancelable!void,
-};
-
 fn readLine(r: *Io.Reader) anyerror!?[]u8 {
     return r.takeDelimiter('\n');
 }
 
 fn readLineTimeout(io: Io, r: *Io.Reader, ms: i64) Error![]u8 {
-    var queue: [2]Outcome = undefined;
-    var select: Io.Select(Outcome) = .init(io, &queue);
-    defer select.cancelDiscard();
-    select.concurrent(.line, readLine, .{r}) catch return error.BadReply;
-    select.async(.timeout, Io.sleep, .{ io, .fromMilliseconds(ms), .awake });
-    const first = select.await() catch return error.Canceled;
-    return switch (first) {
-        .line => |res| (res catch return error.BadReply) orelse error.BadReply,
-        .timeout => error.Timeout,
+    const line = timeout.run(io, ms, readLine, .{r}) catch |err| return switch (err) {
+        error.NotStarted => error.BadReply,
+        error.Timeout => error.Timeout,
+        error.Canceled => error.Canceled,
     };
+    return (line catch return error.BadReply) orelse error.BadReply;
 }
 
 /// Send one line and wait for one line back. Caller frees the reply.

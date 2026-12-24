@@ -6,7 +6,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const EnvMap = std.process.Environ.Map;
-const llm = @import("llm.zig");
+const llm = @import("../llm.zig");
 
 pub const helper_name = "djehuty-apple";
 
@@ -36,7 +36,7 @@ fn exists(io: Io, path: []const u8) bool {
     return true;
 }
 
-const Line = struct {
+pub const Line = struct {
     id: ?u32 = null,
     delta: ?[]const u8 = null,
     done: ?bool = null,
@@ -192,7 +192,7 @@ pub const Helper = struct {
 };
 
 /// The on-device API takes one prompt. A chat becomes a short script.
-fn flatten(arena: Allocator, messages: []const llm.Message) Allocator.Error![]const u8 {
+pub fn flatten(arena: Allocator, messages: []const llm.Message) Allocator.Error![]const u8 {
     if (messages.len == 1) return messages[0].content;
     var out: std.ArrayList(u8) = .empty;
     for (messages) |m| {
@@ -202,28 +202,4 @@ fn flatten(arena: Allocator, messages: []const llm.Message) Allocator.Error![]co
     }
     try out.appendSlice(arena, "Assistant:");
     return out.items;
-}
-
-test "flatten" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    try std.testing.expectEqualStrings("hi", try flatten(arena, &.{.{ .role = .user, .content = "hi" }}));
-    try std.testing.expectEqualStrings(
-        "User: a\n\nAssistant: b\n\nUser: c\n\nAssistant:",
-        try flatten(arena, &.{
-            .{ .role = .user, .content = "a" },
-            .{ .role = .assistant, .content = "b" },
-            .{ .role = .user, .content = "c" },
-        }),
-    );
-}
-
-test "helper line parsing" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const line = try std.json.parseFromSliceLeaky(Line, arena_state.allocator(), "{\"id\":3,\"delta\":\"ls\",\"new\":1}", .{ .ignore_unknown_fields = true });
-    try std.testing.expectEqual(@as(u32, 3), line.id.?);
-    try std.testing.expectEqualStrings("ls", line.delta.?);
-    try std.testing.expect(line.done == null);
 }

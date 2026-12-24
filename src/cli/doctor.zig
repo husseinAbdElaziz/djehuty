@@ -1,0 +1,105 @@
+//! `djehuty doctor`: check the setup and say what leaves this machine.
+
+const std = @import("std");
+
+const build_options = @import("build_options");
+const apple = @import("../llm/apple.zig");
+const config = @import("../config.zig");
+const llm = @import("../llm.zig");
+const config_file = @import("config_file.zig");
+const Ctx = @import("ctx.zig").Ctx;
+const daemon_cmd = @import("daemon_cmd.zig");
+const settings = @import("settings.zig");
+const setup = @import("setup.zig");
+
+pub fn run(ctx: *const Ctx) !void {
+    var problems: usize = 0;
+    try ctx.print("djehuty {s}\n\n", .{build_options.version});
+
+    const has_config = (try config_file.readText(ctx)) != null;
+    try ctx.print("config     {s}{s}\n", .{ ctx.paths.config_file, if (has_config) "" else " (not there yet, using defaults)" });
+
+    const cfg = config_file.load(ctx) catch |err| switch (err) {
+        error.Reported => {
+            try ctx.print("\n1 problem. Fix the config file first.\n", .{});
+            return error.Reported;
+        },
+        else => return err,
+    };
+    const provider = cfg.active() orelse return ctx.fail("provider '{s}' is not defined", .{cfg.provider});
+    try ctx.print("provider   {s} ({s})\n", .{ provider.name, if (provider.isLocal()) "on this Mac" else "cloud" });
+
+    problems += if (provider.kind == .apple) try checkApple(ctx, cfg) else try checkKey(ctx, provider);
+
+    if (daemon_cmd.stat(ctx)) |s| {
+        try ctx.print("daemon     running (pid {s}), {s} commands known, {s} us per suggestion\n", .{ s.pid, s.commands, s.avg_us });
+    } else {
+        try ctx.print("daemon     not running (it starts when you open a shell)\n", .{});
+    }
+
+    const zshrc = try setup.zshrcPath(ctx);
+    if (setup.zshrcLoadsUs(ctx, zshrc)) {
+        try ctx.print("shell      loaded from {s}\n", .{zshrc});
+    } else {
+        problems += 1;
+        try ctx.print("shell      NOT SET UP. Run: djehuty init\n", .{});
+    }
+
+    try privacy(ctx, cfg, provider);
+
+    if (problems > 0) {
+        try ctx.print("\n{d} problem{s} found.\n", .{ problems, if (problems == 1) "" else "s" });
+        return error.Reported;
+    }
+    try ctx.print("\nAll good.\n", .{});
+}
+
+/// Returns the number of problems found.
+fn checkKey(ctx: *const Ctx, provider: *const config.Provider) !usize {
+    try ctx.print("model      {s}\n", .{provider.model});
+    try ctx.print("endpoint   {s}\n", .{provider.base_url});
+    const key = try settings.keyStatus(ctx, provider);
+    try ctx.print("key        {s}\n", .{key.text});
+    return @intFromBool(key.missing);
+}
+
+/// Returns the number of problems found.
+fn checkApple(ctx: *const Ctx, cfg: *const config.Config) !usize {
+    const path = try apple.findHelper(ctx.arena, ctx.io, ctx.env) orelse {
+        try ctx.print("helper     MISSING. '{s}' must sit next to djehuty.\n", .{apple.helper_name});
+        return 1;
+    };
+    var engine = llm.Engine.init(ctx.gpa, ctx.io, ctx.env, cfg);
+    defer engine.deinit();
+    var diag: llm.Diag = .{};
+    const ready = engine.apple_helper.available(ctx.arena, &diag) catch false;
+    if (ready) {
+        try ctx.print("model      Apple on-device model is ready\n", .{});
+    } else {
+        try ctx.print("model      NOT READY. {s}\n", .{diag.message()});
+    }
+    try ctx.print("helper     {s}\n", .{path});
+    return @intFromBool(!ready);
+}
+
+fn privacy(ctx: *const Ctx, cfg: *const config.Config, provider: *const config.Provider) !void {
+    try ctx.print("\nWhat leaves this Mac:\n", .{});
+    if (provider.isLocal()) {
+        const is_apple = provider.kind == .apple;
+        try ctx.print("  Nothing, as long as {s} is a model on this Mac.\n", .{if (is_apple) "Apple Intelligence" else provider.base_url});
+        if (!is_apple)
+            try ctx.print("  A local proxy that forwards to a cloud is NOT covered. Secrets are not hidden for local servers.\n", .{});
+    } else {
+        try ctx.print("  ask, cmd, explain, chat: your text goes to {s}\n", .{provider.base_url});
+        try ctx.print("  Secrets in that text are hidden first: {s}\n", .{if (cfg.redact) "yes" else "NO (privacy.redact = false)"});
+        try ctx.print("  What you type at the prompt: {s}\n", .{
+            if (!cfg.suggest_ai or !cfg.suggest_enabled)
+                "never sent"
+            else if (cfg.cloud_suggestions)
+                "SENT while you type, with the folder path and your last 5 commands (privacy.cloud_suggestions = true)"
+            else
+                "never sent (suggestions use history only)",
+        });
+    }
+    try ctx.print("  No telemetry. No account.\n", .{});
+}

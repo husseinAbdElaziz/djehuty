@@ -42,7 +42,11 @@ pub fn build(b: *std.Build) void {
     run_cmd.addPassthruArgs();
     b.step("run", "Run djehuty").dependOn(&run_cmd.step);
 
-    const tests = b.addTest(.{ .root_module = mod });
+    // The unit tests sit next to the code as name.test.zig. src/tests.zig lists them.
+    const test_mod = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = optimize });
+    test_mod.addOptions("build_options", options);
+    test_mod.addAnonymousImport("djehuty.zsh", .{ .root_source_file = b.path("shell/djehuty.zsh") });
+    const tests = b.addTest(.{ .root_module = test_mod });
     const run_tests = b.addRunArtifact(tests);
     b.step("test", "Run unit tests").dependOn(&run_tests.step);
 

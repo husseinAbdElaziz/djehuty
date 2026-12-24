@@ -66,6 +66,11 @@ _dj_unesc() {
   REPLY=${REPLY//$'\x01'/\\}
 }
 
+# Start the daemon in the background. It does nothing when one is running.
+_dj_start_daemon() {
+  HISTFILE=$HISTFILE command djehuty daemon start >/dev/null 2>&1 &!
+}
+
 _dj_disconnect() {
   if [[ -n $_DJ_FD ]]; then
     zle -F $_DJ_FD 2>/dev/null
@@ -85,7 +90,7 @@ _dj_connect() {
   # Daemon is not running. Start it, but not on every key press.
   (( EPOCHSECONDS < _DJ_RETRY_AT )) && return 1
   _DJ_RETRY_AT=$(( EPOCHSECONDS + 2 ))
-  HISTFILE=$HISTFILE command djehuty daemon start >/dev/null 2>&1 &!
+  _dj_start_daemon
   return 1
 }
 
@@ -107,6 +112,12 @@ _dj_set_ghost() {
 _dj_clear_menu() {
   _DJ_ITEMS=() _DJ_LABELS=() _DJ_DESCS=() _DJ_KINDS=()
   _DJ_SEL=0 _DJ_TOP=1
+}
+
+# Take the grey text and the list off the screen.
+_dj_clear_all() {
+  _dj_clear_menu
+  _dj_set_ghost ""
 }
 
 # Keep only the rows that still fit what was typed. No wait for the daemon.
@@ -241,9 +252,7 @@ _dj_insert() {
   # A folder or "--flag=" wants more text right after it.
   [[ $text == */ || $text == *= ]] || BUFFER+=" "
   CURSOR=$#BUFFER
-  _dj_clear_menu
-  _DJ_GHOST=""
-  _dj_render
+  _dj_clear_all
 }
 
 # Call what the key did before djehuty took it.
@@ -269,9 +278,7 @@ _dj_menu_up() {
     _dj_render
   else
     # Take our text off the screen first: the history widget must see a clean line.
-    _dj_clear_menu
-    _DJ_GHOST=""
-    _dj_render
+    _dj_clear_all
     _DJ_NAV=1
     _dj_orig up up-line-or-history
   fi
@@ -387,18 +394,14 @@ _dj_on_redraw() {
     _DJ_NAV=0
     _DJ_SEEN=$BUFFER
     (( _DJ_SEQ++ ))
-    _dj_clear_menu
-    _dj_set_ghost ""
+    _dj_clear_all
     return
   fi
   if (( CURSOR != $#BUFFER )) || [[ -z $BUFFER ]]; then
     # Not "seen": ask again when the cursor is back at the end.
     _DJ_SEEN=""
     (( _DJ_SEQ++ ))
-    if [[ -n $_DJ_GHOST ]] || (( $#_DJ_ITEMS )); then
-      _dj_clear_menu
-      _dj_set_ghost ""
-    fi
+    [[ -n $_DJ_GHOST ]] || (( $#_DJ_ITEMS )) && _dj_clear_all
     return
   fi
   # The list reacts at once, with what we already have. The daemon's answer replaces it.
@@ -485,8 +488,7 @@ _dj_translate() {
     zle -M "djehuty: type what you want, then press Ctrl-G"
     return
   fi
-  _dj_clear_menu
-  _dj_set_ghost ""
+  _dj_clear_all
   zle -M "djehuty: thinking..."
   zle -R
   local out
@@ -525,11 +527,9 @@ djehuty() {
 
 # Ctrl-C leaves the line without telling the hooks. Take our text off the screen first.
 _dj_abort() {
-  _dj_clear_menu
-  _DJ_GHOST=""
   _DJ_SEEN=""
   (( _DJ_SEQ++ ))
-  _dj_render
+  _dj_clear_all
   zle -R
 }
 zle -N _dj_abort
@@ -597,4 +597,4 @@ if [[ $_DJ_MENU_ON == 1 ]]; then
 fi
 
 # Wake the daemon now, so it is ready before the first key press.
-[[ -S $_DJ_SOCK ]] || HISTFILE=$HISTFILE command djehuty daemon start >/dev/null 2>&1 &!
+[[ -S $_DJ_SOCK ]] || _dj_start_daemon

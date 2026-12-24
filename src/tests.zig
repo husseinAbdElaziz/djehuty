@@ -1,0 +1,22 @@
+//! Start of the unit tests. Each one sits next to its code as name.test.zig.
+//! Run them with: zig build test
+
+comptime {
+    _ = @import("llm/anthropic.test.zig");
+    _ = @import("llm/apple.test.zig");
+    _ = @import("config.test.zig");
+    _ = @import("daemon/store.test.zig");
+    _ = @import("history.test.zig");
+    _ = @import("keychain.test.zig");
+    _ = @import("llm.test.zig");
+    _ = @import("menu.test.zig");
+    _ = @import("llm/http.test.zig");
+    _ = @import("llm/openai.test.zig");
+    _ = @import("paths.test.zig");
+    _ = @import("prompt.test.zig");
+    _ = @import("redact.test.zig");
+    _ = @import("sanitize.test.zig");
+    _ = @import("specs.test.zig");
+    _ = @import("sse.test.zig");
+    _ = @import("wire.test.zig");
+}

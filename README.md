@@ -136,6 +136,17 @@ Remove everything: delete the djehuty line from `~/.zshrc`, run `djehuty daemon 
 
 ## Development
 
+Where things are:
+
+| Folder | What is in it |
+|---|---|
+| `src/cli/` | one file per group of commands (`ask`, `config`, `doctor`, ...) |
+| `src/daemon/` | the background process: suggestions, history on disk, git status |
+| `src/menu/` | the drop-down list: one file per kind of row (files, git, ...) |
+| `src/llm/` | the model providers and the HTTP code they share |
+| `src/**/name.test.zig` | unit tests, next to the code they test |
+| `shell/djehuty.zsh` | the zsh plugin |
+
 ```sh
 zig build test                    # unit tests
 zig build e2e                     # real daemon + real interactive zsh + fake cloud server

@@ -1,0 +1,25 @@
+const std = @import("std");
+const testing = std.testing;
+const paths = @import("paths.zig");
+const Paths = paths.Paths;
+const EnvMap = std.process.Environ.Map;
+
+test "default and xdg paths" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var env = EnvMap.init(arena);
+    try env.put("HOME", "/Users/me");
+    var p = try Paths.init(arena, &env);
+    try std.testing.expectEqualStrings("/Users/me/.config/djehuty/config.toml", p.config_file);
+    try std.testing.expectEqualStrings("/Users/me/.local/state/djehuty/daemon.sock", p.socket);
+
+    try env.put("XDG_CONFIG_HOME", "/cfg");
+    try env.put("XDG_STATE_HOME", "/st");
+    try env.put("DJEHUTY_SOCKET", "/tmp/x.sock");
+    p = try Paths.init(arena, &env);
+    try std.testing.expectEqualStrings("/cfg/djehuty/config.toml", p.config_file);
+    try std.testing.expectEqualStrings("/st/djehuty/history.tsv", p.history_file);
+    try std.testing.expectEqualStrings("/tmp/x.sock", p.socket);
+}
