@@ -85,7 +85,9 @@ _dj_start_daemon() {
 _dj_disconnect() {
   if [[ -n $_DJ_FD ]]; then
     zle -F $_DJ_FD 2>/dev/null
-    exec {_DJ_FD}>&- 2>/dev/null
+    # The braces matter. Without them, exec sends the shell's
+    # own errors to /dev/null for good.
+    { exec {_DJ_FD}>&- } 2>/dev/null
   fi
   _DJ_FD=""
   _DJ_RBUF=""
