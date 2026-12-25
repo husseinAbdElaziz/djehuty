@@ -20,6 +20,26 @@ pub const system_suggest =
     \\Keep it short and likely. Never invent flags.
 ;
 
+pub const system_commit =
+    \\You write the subject line of a git commit message.
+    \\Reply with the subject line only. One line. No quotes, no markdown, no period at the end.
+    \\Say what the change does, not which lines changed. At most 60 letters.
+;
+
+/// One more line for `system_commit`: how the project starts a subject.
+/// The model is not shown old subjects: a small model copies their words.
+pub const commit_with_type =
+    \\This project writes subjects like "type: short phrase". The type is one of: feat (something new), fix (a bug fix), docs, test, refactor, chore. Lower case.
+;
+pub const commit_with_verb =
+    \\Start with one verb and no colon: Add (something new), Fix (a bug), Remove, Rename or Update.
+;
+/// The last line of the prompt for a commit message.
+/// It must come last: tests with the Apple model gave "added" and wrong types with it further up.
+pub const commit_order =
+    \\Write it as an order: "add", not "added" or "adds".
+;
+
 pub const system_ask =
     \\You are Djehuty, a terminal assistant on macOS with zsh.
     \\Answer in a few short lines. Lead with the answer.
@@ -65,6 +85,14 @@ pub fn userSuggest(
     try out.appendSlice(gpa, "Typed: ");
     try out.appendSlice(gpa, buffer);
     return out.toOwnedSlice(gpa);
+}
+
+/// Build the user message for a commit message.
+/// `changes` is what git is about to commit.
+/// `typed` is the start of the message that is on the line already. It may be empty.
+pub fn userCommit(gpa: Allocator, changes: []const u8, typed: []const u8) Allocator.Error![]u8 {
+    if (typed.len == 0) return std.fmt.allocPrint(gpa, "The changes to commit:\n{s}", .{changes});
+    return std.fmt.allocPrint(gpa, "The changes to commit:\n{s}\nThe subject line must start with: {s}", .{ changes, typed });
 }
 
 pub fn userExplain(

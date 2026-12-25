@@ -90,6 +90,7 @@ fn privacy(ctx: *const Ctx, cfg: *const config.Config, provider: *const config.P
         if (!is_apple) {
             try ctx.print("  A local proxy that forwards to a cloud is NOT covered. Secrets are not hidden for local servers.\n", .{});
             try ctx.print("  The server is told: the line you type, the folder path, file names in it, the git branch, your last 5 commands.\n", .{});
+            try ctx.print("  While you write a commit message, it is also told the changes that git is about to commit.\n", .{});
         }
     } else {
         try ctx.print("  ask, cmd, explain, chat: your text goes to {s}\n", .{provider.base_url});

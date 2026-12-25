@@ -12,6 +12,7 @@ const daemon = @import("../daemon.zig");
 const llm = @import("../llm.zig");
 const prompt = @import("../prompt.zig");
 const wire = @import("../wire.zig");
+const commit = @import("commit.zig");
 const Conn = daemon.Conn;
 
 /// One line that wants an answer from the model.
@@ -23,6 +24,8 @@ pub const Job = struct {
     cwd: []u8,
     /// More about the folder, as ready-made prompt lines. Only for a model on this Mac.
     around: []u8,
+    /// Set when the line is a commit message. Then the model reads the changes.
+    commit: ?commit.Spot = null,
 
     pub fn create(
         conn: *Conn,
@@ -144,40 +147,64 @@ pub const Ai = struct {
 /// Ask the model to finish one line. Runs as its own task. A new key stops it.
 fn run(job: *Job) void {
     const conn = job.conn;
-    const d = conn.d;
-    const io = d.io;
     defer job.destroy();
 
-    var arena_state = std.heap.ArenaAllocator.init(d.gpa);
+    var arena_state = std.heap.ArenaAllocator.init(conn.d.gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    // The last commands give the model some context. Copy them: the history can change.
-    var recent: [5][]const u8 = undefined;
-    const n = blk: {
-        d.history_mutex.lock(io) catch return;
-        defer d.history_mutex.unlock(io);
-        const n = d.history.recent(&recent);
-        for (recent[0..n]) |*cmd| cmd.* = arena.dupe(u8, cmd.*) catch return;
-        break :blk n;
-    };
-
-    const user = prompt.userSuggest(arena, job.buffer, job.cwd, recent[0..n], job.around) catch return;
-    var collector: llm.Collector = .{ .gpa = d.gpa, .limit = 2048 };
-    defer collector.deinit();
-    var diag: llm.Diag = .{};
-    d.engine.generate(job.provider, .{
-        .system = prompt.system_suggest,
-        .messages = &.{.{ .role = .user, .content = user }},
-        .max_tokens = 60,
-        .fast = true,
-        .start_timeout_ms = 8_000,
-    }, collector.sink(), &diag) catch return;
-
-    const suffix = prompt.suffixFor(job.buffer, collector.list.items) orelse return;
+    const suffix = (if (job.commit) |spot| commitRest(job, arena, spot) else lineRest(job, arena)) orelse return;
     conn.ai.remember(conn, job.buffer, suffix);
     var out: std.ArrayList(u8) = .empty;
     out.print(arena, "a\t{d}", .{job.seq}) catch return;
     wire.field(arena, &out, suffix) catch return;
     conn.sendLine(out.items);
+}
+
+/// The rest of a command line, as the model sees it.
+fn lineRest(job: *Job, arena: Allocator) ?[]const u8 {
+    const d = job.conn.d;
+    const io = d.io;
+    // The last commands give the model some context. Copy them: the history can change.
+    var recent: [5][]const u8 = undefined;
+    const n = blk: {
+        d.history_mutex.lock(io) catch return null;
+        defer d.history_mutex.unlock(io);
+        const n = d.history.recent(&recent);
+        for (recent[0..n]) |*cmd| cmd.* = arena.dupe(u8, cmd.*) catch return null;
+        break :blk n;
+    };
+
+    const user = prompt.userSuggest(arena, job.buffer, job.cwd, recent[0..n], job.around) catch return null;
+    const answer = ask(job, arena, prompt.system_suggest, user) orelse return null;
+    return prompt.suffixFor(job.buffer, answer);
+}
+
+/// The rest of a commit message. The model reads what git is about to commit.
+fn commitRest(job: *Job, arena: Allocator, spot: commit.Spot) ?[]const u8 {
+    const d = job.conn.d;
+    const changes = (commit.changes(arena, d.gpa, d.io, job.cwd, spot.all) catch return null) orelse return null;
+    const with_type = commit.projectUsesTypes(d.gpa, d.io, job.cwd) catch return null;
+    const rule = if (with_type) prompt.commit_with_type else prompt.commit_with_verb;
+    const system = std.mem.concat(arena, u8, &.{ prompt.system_commit, "\n", rule, "\n", prompt.commit_order }) catch return null;
+    const typed = job.buffer[job.buffer.len - spot.typed_len ..];
+    const user = prompt.userCommit(arena, changes, typed) catch return null;
+    const answer = ask(job, arena, system, user) orelse return null;
+    return commit.suffix(arena, typed, spot.quote, answer) catch null;
+}
+
+/// One request to the model. The answer lives in `arena`. Null when there is none.
+fn ask(job: *Job, arena: Allocator, system: []const u8, user: []const u8) ?[]const u8 {
+    const d = job.conn.d;
+    var collector: llm.Collector = .{ .gpa = d.gpa, .limit = 2048 };
+    defer collector.deinit();
+    var diag: llm.Diag = .{};
+    d.engine.generate(job.provider, .{
+        .system = system,
+        .messages = &.{.{ .role = .user, .content = user }},
+        .max_tokens = 60,
+        .fast = true,
+        .start_timeout_ms = 8_000,
+    }, collector.sink(), &diag) catch return null;
+    return arena.dupe(u8, collector.list.items) catch null;
 }

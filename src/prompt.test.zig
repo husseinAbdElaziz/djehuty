@@ -43,3 +43,14 @@ test "userExplain keeps the end of long output" {
     try std.testing.expect(text.len < 6200);
     try std.testing.expect(text[text.len - 1] == 'Z');
 }
+
+test "userCommit has the changes and the start that is typed" {
+    const gpa = std.testing.allocator;
+    const plain = try prompt.userCommit(gpa, "File: a.txt\n+x\n", "");
+    defer gpa.free(plain);
+    try std.testing.expectEqualStrings("The changes to commit:\nFile: a.txt\n+x\n", plain);
+
+    const started = try prompt.userCommit(gpa, "File: a.txt\n+x\n", "fix: ");
+    defer gpa.free(started);
+    try std.testing.expect(std.mem.endsWith(u8, started, "+x\n\nThe subject line must start with: fix: "));
+}

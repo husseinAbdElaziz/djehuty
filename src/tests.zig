@@ -6,6 +6,7 @@ comptime {
     _ = @import("llm/apple.test.zig");
     _ = @import("config.test.zig");
     _ = @import("daemon/check.test.zig");
+    _ = @import("daemon/commit.test.zig");
     _ = @import("daemon/git_status.test.zig");
     _ = @import("daemon/sessions.test.zig");
     _ = @import("daemon/store.test.zig");

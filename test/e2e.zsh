@@ -305,6 +305,32 @@ wait_for "--from-mock" 5 && ok "model suggestion appears after a pause" || bad "
 has "a model on this Mac is told what is in the folder" "$(grep 'zzcmd arg' $T/requests.log | tail -1)" "Files here: "
 send $'\x15'
 
+# A commit message: a model on this Mac reads the staged changes and writes it.
+git init -q -b main $T/repo
+print 'first line' > $T/repo/notes.txt
+git -C $T/repo add . && git -C $T/repo -c user.name=e2e -c user.email=e2e@example.com commit -q -m 'first'
+print 'second-line-is-staged' >> $T/repo/notes.txt
+git -C $T/repo add .
+send "cd $T/repo"$'\n'
+PTY_OUT=""
+send 'git commit -m "'
+wait_for 'Subject from the mock"' 5 && ok "a commit message is written from the staged changes" || bad "a commit message is written from the staged changes" $PTY_OUT
+has "the model is given the staged changes" "$(grep 'subject line of a git commit' $T/requests.log | tail -1)" "+second-line-is-staged"
+send $'\x15'
+PTY_OUT=""
+send "git commit -m 'Sub"
+wait_for "ject from the mock'" 5 && ok "the message goes on from what is typed" || bad "the message goes on from what is typed" $PTY_OUT
+send $'\x15'
+# Nothing is staged: there is nothing to write about, so the model is not asked.
+git -C $T/repo reset -q
+asked=$(grep -c 'subject line of a git commit' $T/requests.log)
+PTY_OUT=""
+send 'git commit -m "'
+wait_for "no-such-text" 1.5
+[[ $(grep -c 'subject line of a git commit' $T/requests.log) == $asked ]] && ok "nothing staged: the model is not asked" || bad "nothing staged: the model is not asked"
+send $'\x15'
+send "cd $PWD"$'\n'
+
 PTY_OUT=""
 send 'show me the files'
 send $'\x07'

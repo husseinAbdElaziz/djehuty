@@ -5,6 +5,7 @@ The short version is in the [README](../README.md). This page has the rest.
 - [How it works](#how-it-works)
 - [What it suggests](#what-it-suggests)
 - [How it picks](#how-it-picks)
+- [Commit messages](#commit-messages)
 - [Commands](#commands)
 - [Settings](#settings)
 - [Providers](#providers)
@@ -56,6 +57,7 @@ The keys are in the [README](../README.md#use-it).
 | `cd dje` | also folders in other places that you work in a lot |
 | A tool djehuty has no spec for, then a space | the words you typed there before |
 | Nothing, right after a command | grey text: the command you usually run after it. Shown only when it is a sure guess. |
+| `git commit -m "` | grey text: a subject line for the changes you staged. See [Commit messages](#commit-messages). |
 | `find files bigger than 1 GB`, then Ctrl-G | the line becomes a real command. You review it, then press Enter. |
 | `djehuty ask how do I undo the last commit` | a short answer |
 | `git diff \| djehuty ask review this` | piped text becomes part of the question |
@@ -100,7 +102,33 @@ Every command in your history gets a weight. The heaviest one wins.
 
 The model is asked last: only when your history and the specs have no answer, and only after you stop typing for a moment.
 
+One exception: a [commit message](#commit-messages) is always written by the model, from your changes.
+
 Where the code is: `src/history.zig` (the weights), `src/daemon/check.zig` (what can work here), `src/menu.zig` (the list).
+
+## Commit messages
+
+Type `git commit -m "` and stop. The model reads the changes that git is about to commit, and its subject line shows up as grey text. Right arrow takes it.
+
+```
+~/my-app ❯ git commit -m "│feat: add logout function"
+```
+
+- **Where it works:** `-m`, `-am`, `--message`, with `"` or `'`, or with no quote typed yet. Also for an alias like `gcmsg`, and after `git add . && `.
+- **What the model reads:** the staged changes. With `-a` also the changed files that are not staged. First the list of files, then the changed lines of each file. A big change is cut to about 4,000 letters. Lock files and deleted files are only named.
+- **Your style:** when most of the last 12 subjects of the project look like `fix: text`, the new one is written that way too.
+- **No old messages:** grey text from your history stops at the opening quote. So `git comm` shows `it -m "`, and the model writes the rest. Your old messages stay in the list.
+- **You started the message yourself:** the model goes on from what you typed.
+
+When nothing is shown:
+
+- Nothing is staged, or the folder is no git repo.
+- The line has `--amend`, a second `-m` (the body), or a message without quotes.
+- The provider is a cloud. Your changes are never sent there, so the history is used as before.
+
+The model can not break out of the quotes. Djehuty adds the closing quote itself, and takes `"`, `` ` ``, `$`, `\` and `!` out of the answer. So text inside a change can never make the model put a second command on your line.
+
+To turn it off: `djehuty config set suggest.ai false`. This turns off all suggestions from the model.
 
 ## Commands
 
@@ -203,12 +231,13 @@ With a cloud provider:
 - API keys live in the macOS Keychain. Never in a file, never in a command argument.
 - Before a cloud request, passwords, tokens, keys and `user:password@` URLs are replaced with `[REDACTED]`. This is a best effort filter, not a guarantee: do not paste secrets on purpose.
 - **What you type at the prompt is never sent to a cloud provider**, unless you set `privacy.cloud_suggestions` to `true`. Then each suggestion also sends the folder path and your last 5 commands. With the default, inline suggestions with a cloud provider use history and built-in specs only.
-- A cloud model is never told the git branch or the file names of your folder.
+- A cloud model is never told the git branch, the file names of your folder, or your changes.
 
 With a local server:
 
 - A server on `localhost` counts as "on this Mac": nothing is hidden for it. If your local server forwards to a cloud, that promise does not hold.
 - A model on this Mac is also told the git branch and up to 30 file names of the folder you are in.
+- While you write a commit message, a model on this Mac is also told the changes that git is about to commit.
 
 What is stored:
 
@@ -236,6 +265,8 @@ Why it is fast:
 - Files and folders the list needs are kept in memory and checked with one cheap look at the disk.
 - `PATH` and `git status` are read in the background.
 - The model is asked only after you stop typing for 350 ms. Nothing else waits for it.
+
+The on-device model needs about 0.5 to 1.5 seconds to write a commit message. The bigger the change, the longer it takes.
 
 ### How much typing it saves
 
@@ -282,6 +313,7 @@ The [README](../README.md#install) uses `scripts/install-local.sh`. It needs Zig
 - macOS and zsh only.
 - The list is drawn by the shell under the cursor line. It is not a floating window. Icons are plain characters, not pictures.
 - Sub-commands and flags come from 27 built-in tool specs. Other tools get files, folders, program names, and the words you typed there before.
+- A commit message from the model is one subject line. Of a very big change the model sees only the start.
 - `explain` sees the output of a failed command only when you pipe it in, or with `explain --rerun` (which runs the command again).
 
 ## Development

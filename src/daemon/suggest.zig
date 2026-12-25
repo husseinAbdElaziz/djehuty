@@ -13,6 +13,7 @@ const shell_words = @import("../menu/shell_words.zig");
 const specs = @import("../specs.zig");
 const wire = @import("../wire.zig");
 const ai = @import("ai.zig");
+const commit = @import("commit.zig");
 const Checker = @import("check.zig").Checker;
 const Daemon = daemon.Daemon;
 const Conn = daemon.Conn;
@@ -113,6 +114,16 @@ pub fn onSuggest(
         }
     }
 
+    // A commit message is new each time: the history can not know it.
+    // A model on this Mac reads the changes and writes it.
+    const commit_spot = if (wantsModel(d, buffer)) commitSpot(d, buffer, expanded) else null;
+    if (commit_spot != null) {
+        ghost = .{};
+    } else if (d.aiAllowed()) |p| {
+        // The history would bring an old message along. Stop the grey text before it.
+        ghost.text = try commit.cutOldMessage(p, arena, expanded, ghost.text);
+    }
+
     // Nothing from the history or the list: the model may know. First what it said before.
     const provider = if (ghost.text.len == 0 and !ghost.known and wantsModel(d, buffer)) d.aiAllowed() else null;
     if (provider != null) {
@@ -130,11 +141,19 @@ pub fn onSuggest(
     if (provider) |p| {
         if (ghost.text.len == 0) {
             // A model on this Mac may also know what is in the folder. A cloud model is not told.
-            const around = if (p.isLocal()) try aroundText(arena, src) else "";
+            // For a commit message it reads the changes, not the folder.
+            const around = if (p.isLocal() and commit_spot == null) try aroundText(arena, src) else "";
             job = try ai.Job.create(conn, p, seq, buffer, cwd, around);
+            job.?.commit = commit_spot;
         }
     }
     conn.ai.set(conn, job);
+}
+
+/// The spot in a commit message, when the model may read the changes for it.
+fn commitSpot(d: *const Daemon, buffer: []const u8, expanded: []const u8) ?commit.Spot {
+    const provider = d.aiAllowed() orelse return null;
+    return commit.spotFor(provider, buffer, expanded);
 }
 
 fn wantsModel(d: *const Daemon, buffer: []const u8) bool {

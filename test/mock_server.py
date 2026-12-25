@@ -18,6 +18,8 @@ def answer_for(system, user):
     if "complete a zsh command line" in system:
         typed = user.split("Typed: ", 1)[-1]
         return typed + " --from-mock"
+    if "subject line of a git commit" in system:
+        return "Subject from the mock"
     if "FAIL" in user:
         return None
     if "one shell command" in system:

@@ -35,7 +35,13 @@ It knows what you run next. Here `git add .` just ran, and the new line already 
 
 ```
 ~/my-app ❯ git add .
-~/my-app ❯ │git commit -m "login form"
+~/my-app ❯ │git commit -m "
+```
+
+It writes the commit message. The model on your Mac reads what you staged:
+
+```
+~/my-app ❯ git commit -m "│feat: add logout function"
 ```
 
 ## Install
@@ -107,6 +113,7 @@ Measured on an Apple Silicon Mac. More: [how it is measured](docs/technical.md#s
 
 - The default AI model runs on your Mac. No account. No tracking. No network.
 - What you type at the prompt is never sent to a cloud, unless you turn that on yourself.
+- Your code changes are read only by a model on your Mac, to write a commit message. They are never sent to a cloud.
 - API keys live in the macOS Keychain, never in a file.
 - `djehuty doctor` prints exactly what leaves your Mac.
 
