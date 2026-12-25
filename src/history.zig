@@ -12,6 +12,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const redact = @import("redact.zig");
 const places_mod = @import("history/places.zig");
+const shape = @import("history/shape.zig");
 const Places = places_mod.Places;
 const fade = places_mod.fade;
 const gone = places_mod.gone;
@@ -38,6 +39,8 @@ const project_weight: f32 = 7;
 const sure: f32 = 0.5;
 /// The grey text is never longer than this.
 const max_guess = 240;
+/// A rest that is reused must be the rest of this share of the lines that fit, in percent.
+const usual_share = 60;
 /// A command keeps at most this many "comes after it" records.
 const max_follows = 64;
 /// Keeps old commands in order of last use when their weight has faded to nothing.
@@ -196,6 +199,16 @@ const Top = struct {
 };
 
 /// The question the bonus values were worked out for.
+/// The last answer of `usualRest`. One key press later the question is the same.
+const Usual = struct {
+    head: std.ArrayList(u8) = .empty,
+    rest: ?[]const u8 = null,
+    /// The answer is good while the history did not change.
+    seq: u64 = 0,
+    epoch: u32 = 0,
+    known: bool = false,
+};
+
 const Primed = struct {
     prev: ?u32,
     cwd: u64,
@@ -222,6 +235,7 @@ pub const History = struct {
     epoch: u32 = 0,
     mark: u32 = 0,
     primed: ?Primed = null,
+    usual: Usual = .{},
 
     pub fn init(gpa: Allocator) History {
         return .{ .gpa = gpa, .arena = std.heap.ArenaAllocator.init(gpa), .places = Places.init(gpa) };
@@ -232,6 +246,7 @@ pub const History = struct {
         while (all.next()) |f| f.list.deinit(self.gpa);
         self.follows.deinit(self.gpa);
         self.places.deinit();
+        self.usual.head.deinit(self.gpa);
         self.order.deinit(self.gpa);
         self.entries.deinit(self.gpa);
         self.index.deinit(self.gpa);
@@ -545,6 +560,93 @@ pub const History = struct {
         return self.entries.items[owner].cmd[prefix.len..pos];
     }
 
+    /// For a line that was never typed. Maybe it is an old line with one word changed:
+    /// "curl site/users/2 " after "curl site/users/1 -H 'Accept: text/plain'".
+    /// Then the rest of the old line is the guess.
+    pub fn reuse(self: *History, arena: Allocator, line: []const u8, q: Query) Allocator.Error!?[]const u8 {
+        if (std.mem.indexOfScalar(u8, line, '\n') != null) return null;
+        const cut = (std.mem.lastIndexOfScalar(u8, line, ' ') orelse return null) + 1;
+        const head = line[0..cut];
+        // One word is only the program: no word can have changed yet.
+        if (std.mem.indexOfScalar(u8, std.mem.trim(u8, head, " "), ' ') == null) return null;
+        // The start of the next word is typed already. The guess must go on from it.
+        const word = line[cut..];
+        if (self.lastRest(head, q)) |rest| {
+            if (try goesOn(arena, line, word, rest, q)) |more| return more;
+        }
+        if (self.usualRest(head)) |rest| {
+            if (try goesOn(arena, line, word, rest, q)) |more| return more;
+        }
+        return null;
+    }
+
+    /// The command that ran just before, when it is `head` with one word changed
+    /// to a word that looks like it.
+    fn lastRest(self: *const History, head: []const u8, q: Query) ?[]const u8 {
+        const prev = q.prev orelse return null;
+        if (prev >= self.entries.items.len) return null;
+        const f = shape.fit(self.entries.items[prev].cmd, head) orelse return null;
+        return if (shape.alike(f.old, f.new)) f.rest else null;
+    }
+
+    /// `findUsualRest` reads many lines. The answer is kept for the next key press:
+    /// `head` only changes when a word is done.
+    fn usualRest(self: *History, head: []const u8) ?[]const u8 {
+        const u = &self.usual;
+        if (u.known and u.seq == self.seq and u.epoch == self.epoch and std.mem.eql(u8, u.head.items, head)) return u.rest;
+        u.known = false;
+        u.rest = self.findUsualRest(head);
+        u.head.clearRetainingCapacity();
+        u.head.appendSlice(self.gpa, head) catch return u.rest;
+        u.seq = self.seq;
+        u.epoch = self.epoch;
+        u.known = true;
+        return u.rest;
+    }
+
+    /// All old lines that are `head` with one word changed. When most of them go on
+    /// the same way, and with different words in that place, that is the guess.
+    /// Only lines that start with the same two words are read. That keeps it fast,
+    /// and nearly all good guesses come from them.
+    fn findUsualRest(self: *const History, head: []const u8) ?[]const u8 {
+        const first = (std.mem.indexOfScalar(u8, head, ' ') orelse return null) + 1;
+        const second = (std.mem.indexOfScalarPos(u8, head, first, ' ') orelse return null) + 1;
+        // Two words typed: the changed word would be the third.
+        if (second == head.len) return null;
+        const r = self.range(head[0..second]);
+        const ids = self.order.items[r.lo..r.hi];
+        // Which rest do more than half of them have? One walk finds it.
+        var usual: []const u8 = "";
+        var lead: usize = 0;
+        var all: usize = 0;
+        for (ids) |id| {
+            const f = shape.fit(self.entries.items[id].cmd, head) orelse continue;
+            all += 1;
+            if (lead == 0) {
+                usual = f.rest;
+                lead = 1;
+            } else if (std.mem.eql(u8, usual, f.rest)) {
+                lead += 1;
+            } else {
+                lead -= 1;
+            }
+        }
+        if (all < 2 or lead == 0) return null;
+        // Count them, and look for two different words in the changed place.
+        var same: usize = 0;
+        var changed: []const u8 = "";
+        var many_words = false;
+        for (ids) |id| {
+            const f = shape.fit(self.entries.items[id].cmd, head) orelse continue;
+            if (!std.mem.eql(u8, usual, f.rest)) continue;
+            same += 1;
+            if (changed.len == 0) changed = f.old;
+            if (!std.mem.eql(u8, changed, f.old)) many_words = true;
+        }
+        if (!many_words or same * 100 < all * usual_share) return null;
+        return usual;
+    }
+
     /// What usually comes right after the last command. This is for an empty line.
     /// Only a sure guess is given: it came after that command 3 times or more,
     /// and at least every second time.
@@ -684,6 +786,22 @@ const TextRef = struct {
         return std.mem.startsWith(u8, self.h.entries.items[id].cmd, self.text);
     }
 };
+
+/// The part of `rest` after the letters of `word`, which are typed already.
+/// Null when it does not start with them, or when one of its words fails the check.
+fn goesOn(arena: Allocator, line: []const u8, word: []const u8, rest: []const u8, q: Query) Allocator.Error!?[]const u8 {
+    if (rest.len <= word.len or !std.mem.startsWith(u8, rest, word)) return null;
+    const more = rest[word.len..];
+    const check = q.check orelse return more;
+    const full = try std.mem.concat(arena, u8, &.{ line, more });
+    var end = line.len;
+    while (end < full.len) {
+        while (end < full.len and full[end] == ' ') end += 1;
+        while (end < full.len and full[end] != ' ') end += 1;
+        if (!check.ok(full[0..end])) return null;
+    }
+    return more;
+}
 
 /// Where the next piece of `cmd` ends, starting at `pos`.
 /// A piece is a word with the blanks in front of it.

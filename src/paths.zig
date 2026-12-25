@@ -16,6 +16,8 @@ pub const Paths = struct {
     state_dir: []const u8,
     socket: []const u8,
     history_file: []const u8,
+    /// Counts of what the user took. Numbers only.
+    stats_file: []const u8,
     lock_file: []const u8,
     /// A copy of the zsh plugin. Sourcing a file is faster than starting a program.
     plugin_file: []const u8,
@@ -49,6 +51,7 @@ pub const Paths = struct {
             .state_dir = state_dir,
             .socket = socket,
             .history_file = try join(arena, &.{ state_dir, "history.tsv" }),
+            .stats_file = try join(arena, &.{ state_dir, "stats.tsv" }),
             .lock_file = try join(arena, &.{ state_dir, "daemon.lock" }),
             .plugin_file = try join(arena, &.{ state_dir, "plugin.zsh" }),
         };

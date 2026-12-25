@@ -36,6 +36,7 @@ Where it keeps things:
 | --- | --- |
 | `~/.config/djehuty/config.yaml` | your settings |
 | `~/.local/state/djehuty/history.tsv` | the commands it learned from, each with the folder it was typed in |
+| `~/.local/state/djehuty/stats.tsv` | counts of what you took from it, one line per day. Numbers only. |
 | `~/.local/state/djehuty/daemon.sock` | the socket between the shell and the daemon |
 | `~/.local/state/djehuty/plugin.zsh` | the zsh plugin that `~/.zshrc` loads |
 | macOS Keychain | API keys |
@@ -57,6 +58,7 @@ The keys are in the [README](../README.md#use-it).
 | `cd dje` | also folders in other places that you work in a lot |
 | A tool djehuty has no spec for, then a space | the words you typed there before |
 | Nothing, right after a command | grey text: the command you usually run after it. Shown only when it is a sure guess. |
+| A line you ran before, with one word changed | grey text: the rest of that line. See [A line with one new word](#a-line-with-one-new-word). |
 | `git commit -m "` | grey text: a subject line for the changes you staged. See [Commit messages](#commit-messages). |
 | `find files bigger than 1 GB`, then Ctrl-G | the line becomes a real command. You review it, then press Enter. |
 | `djehuty ask how do I undo the last commit` | a short answer |
@@ -106,6 +108,30 @@ One exception: a [commit message](#commit-messages) is always written by the mod
 
 Where the code is: `src/history.zig` (the weights), `src/daemon/check.zig` (what can work here), `src/menu.zig` (the list).
 
+### A line with one new word
+
+A line you never typed has no grey text of its own. But often it is an old line with one word changed:
+
+```
+~/my-app ❯ curl api.test/users/1 -H "Accept: text/plain"
+~/my-app ❯ curl api.test/users/2 │-H "Accept: text/plain"
+```
+
+Then the rest of the old line is the grey text. It is used in two cases:
+
+- **The line you ran just before.** The new word must look like the old one: it starts or ends with the same two letters, like `users/1` and `users/2`. A changed flag does not count. `-m` and `-a` want different things after them.
+- **A line you used with many words.** Old lines that start with the same two words, and 60% or more of them end the same way, with different words in the changed place. After `kubectl logs api -n prod` and `kubectl logs web -n prod`, the line `kubectl logs db ` gets `-n prod`.
+
+Each word of it must still work here, like any other grey text.
+
+Played back on 17,500 commands of one real history:
+
+- It was shown 310 times. 236 times (76%) the whole rest was right.
+- The normal grey text is fully right 55% of the time.
+- It saved 0.4 to 3.4 more key presses out of 100, depending on the month.
+
+The code: `reuse` in `src/history.zig`, and `src/history/shape.zig`.
+
 ## Commit messages
 
 Type `git commit -m "` and stop. The model reads the changes that git is about to commit, and its subject line shows up as grey text. Right arrow takes it.
@@ -115,10 +141,13 @@ Type `git commit -m "` and stop. The model reads the changes that git is about t
 ```
 
 - **Where it works:** `-m`, `-am`, `--message`, with `"` or `'`, or with no quote typed yet. Also for an alias like `gcmsg`, and after `git add . && `.
-- **What the model reads:** the staged changes. With `-a` also the changed files that are not staged. First the list of files, then the changed lines of each file. A big change is cut to about 4,000 letters. Lock files and deleted files are only named.
+- **What the model reads:** the staged changes. With `-a` also the changed files that are not staged. Lock files and deleted files are only named.
+- **A big change:** the model reads about 4,000 letters. The file with the biggest change comes first, and a line of code counts more than a line of docs or tests. The first file gets a third of the room, the next one a third of what is left, and so on. Files with no room left are only named.
 - **Your style:** when most of the last 12 subjects of the project look like `fix: text`, the new one is written that way too.
 - **No old messages:** grey text from your history stops at the opening quote. So `git comm` shows `it -m "`, and the model writes the rest. Your old messages stay in the list.
 - **You started the message yourself:** the model goes on from what you typed.
+- **Ready before you get there:** when the grey text leads to a commit message, the model starts to write at once. That is the case on the empty line after `git add .`, and at `git comm`. When you get to the quote, the message is there.
+- **The same changes, the same message:** the message is kept while the changes stay the same. A new prompt shows it again, with the same words and without the model. It is kept in memory only, for the last 4 folders, until the daemon stops.
 
 When nothing is shown:
 
@@ -143,6 +172,7 @@ To turn it off: `djehuty config set suggest.ai false`. This turns off all sugges
 | `djehuty key set <provider> \| delete <provider> \| status` | API keys in the Keychain |
 | `djehuty daemon start \| stop \| restart \| status` | the background process |
 | `djehuty doctor` | checks the setup. Shows what leaves this Mac. |
+| `djehuty stats [days]` | how much it typed for you in the last 7 days, or in the days you give (up to 90) |
 | `djehuty version` | prints the version |
 
 ## Settings
@@ -225,6 +255,7 @@ With the default settings:
 
 - The default model runs on your Mac. No account. No telemetry. No network.
 - `djehuty doctor` prints exactly what leaves your Mac with the current settings.
+- For `djehuty stats`, the shell counts the letters you took and the daemon adds them up per day. Only numbers are stored, never a command. They stay on your Mac.
 
 With a cloud provider:
 
@@ -266,7 +297,15 @@ Why it is fast:
 - `PATH` and `git status` are read in the background.
 - The model is asked only after you stop typing for 350 ms. Nothing else waits for it.
 
-The on-device model needs about 0.5 to 1.5 seconds to write a commit message. The bigger the change, the longer it takes.
+The on-device model needs about 0.5 to 1.5 seconds to write a commit message. The bigger the change, the longer it takes. It starts while you are still on your way to the message, so you mostly do not wait:
+
+| When | Wait for the message |
+| --- | --- |
+| After `git add .`, Right arrow 1.5 seconds later | about 0.03 seconds (1.6 seconds before this was added) |
+| After `git add .`, Right arrow at once | about 0.4 seconds |
+| A new prompt, the same changes | about 0.05 seconds |
+
+Measured in a real shell with the on-device model, on a small change.
 
 ### How much typing it saves
 
@@ -274,18 +313,60 @@ The on-device model needs about 0.5 to 1.5 seconds to write a commit message. Th
 
 On one real history of about 22,000 commands, with the last 2,500 played back:
 
-- 47% fewer key presses with Right arrow only.
-- 52% fewer with Alt-F too.
+- 48% fewer key presses with Right arrow only.
+- 53% fewer with Alt-F too.
+
+That is a test on old commands. `djehuty stats` shows what really happened in your shell:
+
+```
+Last 7 days
+
+  commands you ran       412
+  letters in them      11840
+  typed for you         5010  (42%)
+
+  from                   shown   taken  letters
+  your history             301     214     3900
+  old line, new word        12       9      310
+  next command              80      51      290
+  row of the list            -      90      300
+  model                     25      11      210
+```
+
+- **shown** is the number of commands where grey text from that part was on screen. **taken** is how many times you took some of it. **letters** is how much you did not have to type.
+- A row of the list has no "shown": the list is on screen for nearly every line.
+- Letters you took and then deleted are not counted more than the line is long.
+- The numbers above are an example. Days older than 90 days are dropped.
 
 ## Other ways to install
 
-The [README](../README.md#install) uses `scripts/install-local.sh`. It needs Zig 0.17.1 and the Xcode command line tools.
+The [README](../README.md#install) uses Homebrew. It puts the ready programs on your Mac. Update later with `brew upgrade djehuty`, then `djehuty daemon restart`.
+
+**The ready programs, without Homebrew.** Take the newest version number from the [releases page](https://github.com/husseinAbdElaziz/djehuty/releases). Use `curl`, not the browser: macOS can block programs that a browser downloaded.
+
+```sh
+V=0.1.0
+curl -LO https://github.com/husseinAbdElaziz/djehuty/releases/download/v$V/djehuty-$V-macos-universal.tar.gz
+tar -xzf djehuty-$V-macos-universal.tar.gz
+mkdir -p ~/.local/bin
+cp djehuty-$V-macos-universal/djehuty djehuty-$V-macos-universal/djehuty-apple ~/.local/bin/
+djehuty init
+```
+
+**Build it yourself.** You need Zig 0.17.1 (`brew install zig`) and the Xcode command line tools (`xcode-select --install`). It takes about 1 minute the first time, and puts djehuty in `~/.local/bin`.
+
+```sh
+git clone https://github.com/husseinAbdElaziz/djehuty.git
+cd djehuty
+scripts/install-local.sh
+djehuty init
+```
+
+Does it say that `~/.local/bin` is not on your `PATH`? Add the line it prints to `~/.zshrc`, then open a new terminal.
 
 - **By hand:** `zig build -Doptimize=safe --prefix ~/.local`, then `djehuty init`.
 - **Without the Apple model** (an older macOS, or no Swift): add `-Dapple-helper=false`. The install script does this by itself when the helper does not build. Pick another provider then.
 - **Into another folder:** `PREFIX=/some/dir scripts/install-local.sh`.
-- **One binary for Apple Silicon and Intel:** `scripts/release.sh 0.1.0` writes `dist/djehuty-0.1.0-macos-universal.tar.gz`.
-- **Homebrew:** `packaging/djehuty.rb` is a formula. It is not published yet.
 
 ## Troubleshooting
 
@@ -304,7 +385,7 @@ The [README](../README.md#install) uses `scripts/install-local.sh`. It needs Zig
 ### Remove everything
 
 1. Delete the saved keys: `djehuty key delete <provider>`.
-2. Run `scripts/install-local.sh --uninstall`. It stops the daemon and removes the two programs.
+2. Stop the daemon and remove the two programs: `djehuty daemon stop`, then `brew uninstall djehuty`. Built it yourself? `scripts/install-local.sh --uninstall` does both.
 3. Delete the djehuty line from `~/.zshrc`.
 4. Delete `~/.config/djehuty` and `~/.local/state/djehuty`.
 
@@ -313,7 +394,7 @@ The [README](../README.md#install) uses `scripts/install-local.sh`. It needs Zig
 - macOS and zsh only.
 - The list is drawn by the shell under the cursor line. It is not a floating window. Icons are plain characters, not pictures.
 - Sub-commands and flags come from 27 built-in tool specs. Other tools get files, folders, program names, and the words you typed there before.
-- A commit message from the model is one subject line. Of a very big change the model sees only the start.
+- A commit message from the model is one subject line. Of a very big change the model sees only a part of each file.
 - `explain` sees the output of a failed command only when you pipe it in, or with `explain --rerun` (which runs the command again).
 
 ## Development
@@ -337,3 +418,29 @@ zig build replay -- ~/.zsh_history   # how many key presses the grey text saves 
 zig build test --fuzz             # fuzz the parsers
 scripts/release.sh 0.1.0          # universal binary in dist/
 ```
+
+### Making a release
+
+A release is one archive with the two programs for Apple Silicon and Intel, plus the Homebrew formula for it. GitHub builds it when you push a tag (`.github/workflows/release.yml`).
+
+1. Put the new version in `build.zig` and `build.zig.zon`, and commit.
+2. Push a tag with a `v` in front:
+
+   ```sh
+   git tag v0.2.0
+   git push origin main v0.2.0
+   ```
+
+3. Wait for the `release` run on GitHub, about 5 minutes. The release now has the archive, its checksum and `djehuty.rb`.
+4. Put that formula in the repository. This is what `brew` reads:
+
+   ```sh
+   gh release download v0.2.0 --pattern djehuty.rb --dir Formula --clobber
+   git add Formula/djehuty.rb
+   git commit -m "chore: formula 0.2.0"
+   git push
+   ```
+
+- The formula is made from `packaging/djehuty.rb`. Change it there, not in `Formula/`.
+- `scripts/release.sh 0.2.0` makes the same files on your Mac, in `dist/`.
+- The archive is signed ad hoc, not with an Apple Developer ID. Homebrew and `curl` do not mind. macOS can block a browser download.

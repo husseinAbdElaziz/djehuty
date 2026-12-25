@@ -38,7 +38,14 @@ It knows what you run next. Here `git add .` just ran, and the new line already 
 ~/my-app ❯ │git commit -m "
 ```
 
-It writes the commit message. The model on your Mac reads what you staged:
+It reuses a line when only one word is new:
+
+```
+~/my-app ❯ curl api.test/users/1 -H "Accept: text/plain"
+~/my-app ❯ curl api.test/users/2 │-H "Accept: text/plain"
+```
+
+It writes the commit message. The model on your Mac reads what you staged, and has the message ready when you get to the quote:
 
 ```
 ~/my-app ❯ git commit -m "│feat: add logout function"
@@ -46,18 +53,14 @@ It writes the commit message. The model on your Mac reads what you staged:
 
 ## Install
 
-You need macOS 26 or newer, zsh (the default shell on a Mac), [Homebrew](https://brew.sh) and the Xcode command line tools (`xcode-select --install`).
+You need macOS 26 or newer, zsh (the default shell on a Mac) and [Homebrew](https://brew.sh).
 
-1. Build it. This takes about 1 minute the first time, and puts djehuty in `~/.local/bin`.
+1. Install it. Nothing is built on your Mac, so this takes a few seconds.
 
    ```sh
-   brew install zig
-   git clone https://github.com/husseinAbdElaziz/djehuty.git
-   cd djehuty
-   scripts/install-local.sh
+   brew tap husseinAbdElaziz/djehuty https://github.com/husseinAbdElaziz/djehuty
+   brew install djehuty
    ```
-
-   Does it say that `~/.local/bin` is not on your `PATH`? Add the line it prints to `~/.zshrc`, then open a new terminal.
 
 2. Set it up. It asks 3 questions and adds one line to `~/.zshrc`.
 
@@ -68,6 +71,8 @@ You need macOS 26 or newer, zsh (the default shell on a Mac), [Homebrew](https:/
 3. Open a new terminal and start typing.
 
 Something is off? `djehuty doctor` checks the setup.
+
+No Homebrew, or you want to build it yourself? See [other ways to install](docs/technical.md#other-ways-to-install).
 
 ## Use it
 
@@ -108,6 +113,8 @@ A 60 Hz screen draws a new picture every 16.7 ms. The suggestion is ready long b
 The AI model is slower. So it is asked only when you stop typing, and only when your history has no answer. Nothing else waits for it.
 
 Measured on an Apple Silicon Mac. More: [how it is measured](docs/technical.md#speed).
+
+`djehuty stats` shows how many letters it typed for you this week.
 
 ## Is it private
 

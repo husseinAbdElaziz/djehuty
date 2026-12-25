@@ -91,6 +91,10 @@ pub fn onSuggest(
                 defer d.history_mutex.unlock(io);
                 q.prev = d.sessions.last(session, d.history.epoch);
                 if (d.history.predict(buffer, q)) |rest| ghost = .{ .text = try arena.dupe(u8, rest), .source = "history", .known = ghost.known };
+                // A new line can be an old one with one word changed. Then it ends the same way.
+                if (ghost.text.len == 0) {
+                    if (try d.history.reuse(arena, buffer, q)) |rest| ghost = .{ .text = try arena.dupe(u8, rest), .source = "reuse", .known = ghost.known };
+                }
                 if (d.cfg.hints) {
                     // What the user ran before goes on top.
                     try menu.applyHistory(arena, &list, &d.history, buffer, q);
@@ -121,7 +125,10 @@ pub fn onSuggest(
         ghost = .{};
     } else if (d.aiAllowed()) |p| {
         // The history would bring an old message along. Stop the grey text before it.
-        ghost.text = try commit.cutOldMessage(p, arena, expanded, ghost.text);
+        const ahead = try commit.cutOldMessage(p, arena, expanded, ghost.text);
+        ghost.text = ahead.ghost;
+        // The user is on the way to a commit message. Have it ready when they get there.
+        if (ahead.all) |all| conn.ai.prepare(conn, p, cwd, all);
     }
 
     // Nothing from the history or the list: the model may know. First what it said before.
@@ -145,6 +152,7 @@ pub fn onSuggest(
             const around = if (p.isLocal() and commit_spot == null) try aroundText(arena, src) else "";
             job = try ai.Job.create(conn, p, seq, buffer, cwd, around);
             job.?.commit = commit_spot;
+            if (commit_spot) |spot| job.?.now = d.ready.soon(io, cwd, spot.all, buffer[buffer.len - spot.typed_len ..]);
         }
     }
     conn.ai.set(conn, job);

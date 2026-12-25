@@ -321,6 +321,32 @@ PTY_OUT=""
 send "git commit -m 'Sub"
 wait_for "ject from the mock'" 5 && ok "the message goes on from what is typed" || bad "the message goes on from what is typed" $PTY_OUT
 send $'\x15'
+# The subject is kept for these changes. A new prompt shows it again, and the model is not asked again.
+commit_asks() { grep -c 'subject line of a git commit' $T/requests.log }
+asked=$(commit_asks)
+send $'true\n'
+PTY_OUT=""
+send 'git commit -m "'
+wait_for 'Subject from the mock"' 5 && [[ $(commit_asks) == $asked ]] \
+  && ok "the same changes are not sent to the model twice" || bad "the same changes are not sent to the model twice" "asked $(commit_asks), before $asked"
+send $'\x15'
+# The grey text of the history leads to a commit message: the subject is written before the user gets there.
+PTY_OUT=""
+send $'git commit -m "old words" --dry-run\n'
+wait_for 'Changes to be committed' 5
+print 'third-line-is-staged' >> $T/repo/notes.txt
+git -C $T/repo add .
+PTY_OUT=""
+send 'git comm'
+wait_for 'it -m "' 3 || bad "grey text from the history stops at the quote" $PTY_OUT
+repeat 40; do grep -q 'third-line-is-staged' $T/requests.log && break; sleep 0.1; done
+has "the message is written ahead, while the line is still 'git comm'" "$(grep 'subject line of a git commit' $T/requests.log | tail -1)" "+third-line-is-staged"
+asked=$(commit_asks)
+PTY_OUT=""
+send 'it -m "'
+wait_for 'Subject from the mock"' 5 && [[ $(commit_asks) == $asked ]] \
+  && ok "the message written ahead is shown, with no second request" || bad "the message written ahead is shown, with no second request" "asked $(commit_asks), before $asked"
+send $'\x15'
 # Nothing is staged: there is nothing to write about, so the model is not asked.
 git -C $T/repo reset -q
 asked=$(grep -c 'subject line of a git commit' $T/requests.log)
@@ -369,6 +395,28 @@ wait_for 'print step-$((6*7))-two' 3 && ok "an empty line shows the usual next c
 PTY_OUT=""
 send $'\e[C\n'
 wait_for "step-42-two" 3 && ok "Right arrow takes the next command" || bad "Right arrow takes the next command" $PTY_OUT
+# What was taken is counted. That line had 23 letters, and all of them came from the guess.
+send $'print sync-$((5+5))\n'
+wait_for "sync-10" 3
+sleep 0.2
+counts=$(<$T/st/djehuty/stats.tsv)
+[[ $counts == *$'\t'next:<1->:<1->:<23->$'\t'* ]] && ok "a taken suggestion is counted" || bad "a taken suggestion is counted" $counts
+hasnt "the counts hold numbers, not commands" "$counts" "step"
+has "stats shows what was typed for the user" "$($DJ stats 1 2>&1)" "next command"
+has "stats says no when asked for too many days" "$($DJ stats 1000 2>&1)" "not a number of days"
+# The last line again, with one word changed: it ends the same way.
+send $'print reuse-one --with $((40+2))\n'
+wait_for "reuse-one --with 42" 3
+PTY_OUT=""
+send 'print reuse-two '
+wait_for '--with $((40+2))' 3 && ok "a line with one new word ends like the last one" || bad "a line with one new word ends like the last one" $PTY_OUT
+send $'\e[C\n'
+wait_for "reuse-two --with 42" 3 && ok "Right arrow takes the reused end" || bad "Right arrow takes the reused end" $PTY_OUT
+send $'print sync-$((6+6))\n'
+wait_for "sync-12" 3
+sleep 0.2
+counts=$(<$T/st/djehuty/stats.tsv)
+[[ $counts == *$'\t'reuse:<1->:<1->:<16->$'\t'* ]] && ok "a reused end is counted" || bad "a reused end is counted" $counts
 # A command is stored with the folder it was typed in, not the one it ended in.
 send "cd $T/proj"$'\n'
 send $'print sync-$((4+4))\n'

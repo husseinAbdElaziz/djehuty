@@ -115,6 +115,98 @@ test "a guess that can not work here is skipped" {
     try testing.expect(h.predict("cd d", .{ .check = check }) == null);
 }
 
+/// The grey text for a line that `predict` knows nothing about, or "".
+fn reused(h: *History, line: []const u8, q: Query) ![]const u8 {
+    try testing.expect(h.predict(line, q) == null);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // The answer is a part of a stored command. It lives on after the arena.
+    return (try h.reuse(arena.allocator(), line, q)) orelse "";
+}
+
+test "the last line with one word changed ends the same way" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    const prev = try runAll(&h, &.{ "ls", "curl site/users/1 -H 'Accept: text/plain' -s" });
+    const q: Query = .{ .prev = prev };
+
+    try testing.expectEqualStrings("-H 'Accept: text/plain' -s", try reused(&h, "curl site/users/2 ", q));
+    // It goes on from the letters typed already, and stops when they do not fit.
+    try testing.expectEqualStrings("'Accept: text/plain' -s", try reused(&h, "curl site/users/2 -H ", q));
+    try testing.expectEqualStrings("ccept: text/plain' -s", try reused(&h, "curl site/users/2 -H 'A", q));
+    try testing.expectEqualStrings("", try reused(&h, "curl site/users/2 -d", q));
+    try testing.expectEqualStrings("", try reused(&h, "curl site/users/2 -H 'Accept: text/plain' -s", q));
+
+    // The word is still being typed: nothing yet.
+    try testing.expectEqualStrings("", try reused(&h, "curl site/users/2", q));
+    // A word that does not look like the old one.
+    try testing.expectEqualStrings("", try reused(&h, "curl other.host ", q));
+    // Two words changed.
+    try testing.expectEqualStrings("", try reused(&h, "curl site/users/2 -X ", q));
+    // Another program.
+    try testing.expectEqualStrings("", try reused(&h, "wget site/users/2 ", q));
+    // The line before the last one does not count.
+    try testing.expectEqualStrings("", try reused(&h, "curl site/users/2 ", .{ .prev = 0 }));
+    try testing.expectEqualStrings("", try reused(&h, "curl site/users/2 ", .{}));
+}
+
+test "a changed flag is not reused" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    const prev = try runAll(&h, &.{"tar --create out.tar src"});
+    try testing.expectEqualStrings("", try reused(&h, "tar --extract ", .{ .prev = prev }));
+}
+
+test "a line used with many different words is reused" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    _ = try runAll(&h, &.{ "kubectl logs api -n prod --tail 50", "kubectl logs web -n prod --tail 50", "kubectl get pods", "ls" });
+    // The last command is "ls": this comes from all old lines, not from the one before.
+    try testing.expectEqualStrings("-n prod --tail 50", try reused(&h, "kubectl logs db ", .{}));
+    try testing.expectEqualStrings("prod --tail 50", try reused(&h, "kubectl logs db -n ", .{}));
+    try testing.expectEqualStrings("", try reused(&h, "kubectl logs db -f", .{}));
+
+    // One old line is not enough.
+    try testing.expectEqualStrings("", try reused(&h, "kubectl get nodes ", .{}));
+    try testing.expectEqualStrings("", try reused(&h, "kubectl top db ", .{}));
+
+    // The lines end in different ways now: no guess.
+    _ = try runAll(&h, &.{ "kubectl logs job -f", "kubectl logs cron --since 1h" });
+    try testing.expectEqualStrings("", try reused(&h, "kubectl logs db ", .{}));
+}
+
+test "the same word again and again is not many words" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    _ = try runAll(&h, &.{ "scp -r a.txt host:/tmp", "ls" });
+    try testing.expectEqualStrings("", try reused(&h, "scp -r b.txt ", .{}));
+    _ = try runAll(&h, &.{"scp -r c.txt host:/tmp"});
+    try testing.expectEqualStrings("host:/tmp", try reused(&h, "scp -r b.txt ", .{}));
+    // A new command changes the answer that was kept.
+    _ = try runAll(&h, &.{ "scp -r d.txt other:/srv", "scp -r e.txt third:/srv" });
+    try testing.expectEqualStrings("", try reused(&h, "scp -r b.txt ", .{}));
+}
+
+test "many old lines count only when they start with the same two words" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    _ = try runAll(&h, &.{ "ssh one -p 2222", "ssh two -p 2222", "ls" });
+    // The changed word is the second one: only the line just before can give this.
+    try testing.expectEqualStrings("", try reused(&h, "ssh three ", .{}));
+    const prev = try runAll(&h, &.{"ssh tree -p 2222"});
+    try testing.expectEqualStrings("-p 2222", try reused(&h, "ssh three ", .{ .prev = prev }));
+}
+
+test "a reused word that can not work here is skipped" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    const prev = try runAll(&h, &.{"cp one.md docs/ -v"});
+    var unused: u8 = 0;
+    const check: history.Check = .{ .ctx = &unused, .func = OnlySrc.ok };
+    try testing.expectEqualStrings("docs/ -v", try reused(&h, "cp once.md ", .{ .prev = prev }));
+    try testing.expectEqualStrings("", try reused(&h, "cp once.md ", .{ .prev = prev, .check = check }));
+}
+
 test "next: a sure guess for an empty line" {
     var h = History.init(testing.allocator);
     defer h.deinit();

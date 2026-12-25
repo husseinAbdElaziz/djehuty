@@ -82,6 +82,11 @@ test "only a model on this Mac gets the changes" {
     try testing.expect(commit.spotFor(&apple, "gcmsg \"abc", "git commit --message \"fix") == null);
 }
 
+/// The grey text after the cut.
+fn cut(arena: std.mem.Allocator, provider: *const config.Provider, line: []const u8, ghost: []const u8) ![]const u8 {
+    return (try commit.cutOldMessage(provider, arena, line, ghost)).ghost;
+}
+
 test "grey text from the history stops where an old message starts" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
@@ -90,19 +95,75 @@ test "grey text from the history stops where an old message starts" {
     const cloud: config.Provider = .{ .name = "anthropic", .kind = .anthropic, .base_url = config.anthropic_url };
 
     // The model writes the new message, so the old one is cut off after its quote.
-    try testing.expectEqualStrings("it -m \"", try commit.cutOldMessage(&apple, arena, "git comm", "it -m \"old words\""));
-    try testing.expectEqualStrings("git commit -am '", try commit.cutOldMessage(&apple, arena, "", "git commit -am 'old words'"));
-    try testing.expectEqualStrings(" && git commit -m \"", try commit.cutOldMessage(&apple, arena, "git add .", " && git commit -m \"old\" && git push"));
-    try testing.expectEqualStrings("-message=\"", try commit.cutOldMessage(&apple, arena, "git commit -", "-message=\"old\""));
+    try testing.expectEqualStrings("it -m \"", try cut(arena, &apple, "git comm", "it -m \"old words\""));
+    try testing.expectEqualStrings("git commit -am '", try cut(arena, &apple, "", "git commit -am 'old words'"));
+    try testing.expectEqualStrings(" && git commit -m \"", try cut(arena, &apple, "git add .", " && git commit -m \"old\" && git push"));
+    try testing.expectEqualStrings("-message=\"", try cut(arena, &apple, "git commit -", "-message=\"old\""));
 
     // Nothing to cut.
-    try testing.expectEqualStrings("tus", try commit.cutOldMessage(&apple, arena, "git sta", "tus"));
-    try testing.expectEqualStrings("it -m ", try commit.cutOldMessage(&apple, arena, "git comm", "it -m "));
-    try testing.expectEqualStrings("it --amend -m \"old\"", try commit.cutOldMessage(&apple, arena, "git comm", "it --amend -m \"old\""));
-    try testing.expectEqualStrings(" -m \"body\"", try commit.cutOldMessage(&apple, arena, "git commit -m \"subject\"", " -m \"body\""));
-    try testing.expectEqualStrings("", try commit.cutOldMessage(&apple, arena, "git comm", ""));
+    try testing.expectEqualStrings("tus", try cut(arena, &apple, "git sta", "tus"));
+    try testing.expectEqualStrings("it -m ", try cut(arena, &apple, "git comm", "it -m "));
+    try testing.expectEqualStrings("it --amend -m \"old\"", try cut(arena, &apple, "git comm", "it --amend -m \"old\""));
+    try testing.expectEqualStrings(" -m \"body\"", try cut(arena, &apple, "git commit -m \"subject\"", " -m \"body\""));
+    try testing.expectEqualStrings("", try cut(arena, &apple, "git comm", ""));
     // No model on this Mac will write a new one: the history stays as it is.
-    try testing.expectEqualStrings("it -m \"old words\"", try commit.cutOldMessage(&cloud, arena, "git comm", "it -m \"old words\""));
+    try testing.expectEqualStrings("it -m \"old words\"", try cut(arena, &cloud, "git comm", "it -m \"old words\""));
+
+    // It also says that a commit message comes next, so the subject can be written ahead.
+    try testing.expectEqual(false, (try commit.cutOldMessage(&apple, arena, "git comm", "it -m \"old words\"")).all);
+    try testing.expectEqual(true, (try commit.cutOldMessage(&apple, arena, "", "git commit -am 'old words'")).all);
+    try testing.expectEqual(false, (try commit.cutOldMessage(&apple, arena, "git comm", "it -m ")).all);
+    try testing.expectEqual(null, (try commit.cutOldMessage(&apple, arena, "git sta", "tus")).all);
+    try testing.expectEqual(null, (try commit.cutOldMessage(&apple, arena, "git comm", "it --amend -m \"old\"")).all);
+    try testing.expectEqual(null, (try commit.cutOldMessage(&cloud, arena, "git comm", "it -m \"old words\"")).all);
+}
+
+test "a subject is kept for the same changes" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var ready: commit.Ready = .{};
+    defer ready.deinit(gpa);
+    try testing.expect(commit.keyOf("one change") != commit.keyOf("another change"));
+
+    // Nothing is known about a folder at first.
+    try testing.expect(!ready.soon(io, "/repo", false, ""));
+    const slot = try ready.enter(io, gpa, "/repo", false, true);
+    // A task works ahead of the user: the subject is on its way.
+    try testing.expect(ready.soon(io, "/repo", false, "anything"));
+    ready.keep(io, gpa, slot, commit.keyOf("one change"), "feat: add logout");
+    ready.leave(io, slot);
+
+    // Kept. It is good for a line that starts the same way.
+    try testing.expect(ready.soon(io, "/repo", false, ""));
+    try testing.expect(ready.soon(io, "/repo", false, "Feat: a"));
+    try testing.expect(!ready.soon(io, "/repo", false, "fix"));
+    // "-a" commits other changes. And another folder is another repo.
+    try testing.expect(!ready.soon(io, "/repo", true, ""));
+    try testing.expect(!ready.soon(io, "/other", false, ""));
+
+    // The next task for the folder finds what was kept.
+    const again = try ready.enter(io, gpa, "/repo", false, false);
+    try testing.expectEqualStrings("feat: add logout", again.subject);
+    try testing.expectEqual(commit.keyOf("one change"), again.key);
+    ready.leave(io, again);
+
+    // Only a few folders are kept. The one used longest ago goes.
+    for ([_][]const u8{ "/a", "/b", "/c", "/d" }) |cwd| {
+        const s = try ready.enter(io, gpa, cwd, false, false);
+        // A task of a key press does not count as "on its way".
+        try testing.expect(!ready.soon(io, cwd, false, ""));
+        ready.keep(io, gpa, s, 1, "subject");
+        ready.leave(io, s);
+    }
+    try testing.expect(ready.soon(io, "/a", false, ""));
+    try testing.expect(ready.soon(io, "/d", false, ""));
+    try testing.expect(!ready.soon(io, "/repo", false, ""));
+
+    // An empty subject forgets the old one.
+    const last = try ready.enter(io, gpa, "/d", false, false);
+    ready.keep(io, gpa, last, 2, "");
+    ready.leave(io, last);
+    try testing.expect(!ready.soon(io, "/d", false, ""));
 }
 
 test "the changes are cut down for the model" {
@@ -111,20 +172,6 @@ test "the changes are cut down for the model" {
     const arena = arena_state.allocator();
 
     const raw =
-        \\ src/auth.ts | 5 +++++
-        \\ old.txt     | 2 --
-        \\ yarn.lock   | 3 +++
-        \\ 3 files changed, 8 insertions(+), 2 deletions(-)
-        \\
-        \\diff --git a/src/auth.ts b/src/auth.ts
-        \\index 1111111..2222222 100644
-        \\--- a/src/auth.ts
-        \\+++ b/src/auth.ts
-        \\@@ -3,0 +4,5 @@ export function login(user: string) {
-        \\+export function logout() {
-        \\+  session.clear();
-        \\+}
-        \\\ No newline at end of file
         \\diff --git a/old.txt b/old.txt
         \\deleted file mode 100644
         \\index 3333333..0000000
@@ -133,6 +180,16 @@ test "the changes are cut down for the model" {
         \\@@ -1,2 +0,0 @@
         \\-gone one
         \\-gone two
+        \\diff --git a/src/auth.ts b/src/auth.ts
+        \\index 1111111..2222222 100644
+        \\--- a/src/auth.ts
+        \\+++ b/src/auth.ts
+        \\@@ -3,0 +4,5 @@ export function login(user: string) {
+        \\+export function logout() {
+        \\+
+        \\+  session.clear();
+        \\+}
+        \\\ No newline at end of file
         \\diff --git a/yarn.lock b/yarn.lock
         \\index 4444444..5555555 100644
         \\--- a/yarn.lock
@@ -141,15 +198,12 @@ test "the changes are cut down for the model" {
         \\+lock line
         \\
     ;
-    // The list of files stays. The numbers of git go, the name of the function stays.
+    // The numbers of git go, the name of the function stays. An empty line is left out.
     // The text of a deleted file and of a lock file is left out.
     const want =
-        \\ src/auth.ts | 5 +++++
-        \\ old.txt     | 2 --
-        \\ yarn.lock   | 3 +++
-        \\ 3 files changed, 8 insertions(+), 2 deletions(-)
+        \\3 files changed, 5 insertions(+), 2 deletions(-)
         \\
-        \\File: src/auth.ts
+        \\File: src/auth.ts (+4 -0)
         \\@@ export function login(user: string) {
         \\+export function logout() {
         \\+  session.clear();
@@ -158,7 +212,7 @@ test "the changes are cut down for the model" {
         \\File: old.txt
         \\deleted file
         \\
-        \\File: yarn.lock
+        \\File: yarn.lock (+1 -0)
         \\
     ;
     try testing.expectEqualStrings(want, try commit.trim(arena, raw));
@@ -179,16 +233,73 @@ test "the changes are cut down for the model" {
         \\
     ;
     try testing.expectEqualStrings(
+        \\2 files changed, 1 insertions(+), 0 deletions(-)
+        \\
+        \\File: new.txt (+1 -0)
+        \\new file
+        \\+hello
         \\
         \\File: b.txt
         \\rename from a.txt
         \\rename to b.txt
         \\
-        \\File: new.txt
-        \\new file
-        \\+hello
-        \\
     , try commit.trim(arena, more));
+
+    // Nothing changed: nothing to tell.
+    try testing.expectEqualStrings("", try commit.trim(arena, ""));
+    try testing.expectEqualStrings("", try commit.trim(arena, "warning: not a diff\n"));
+}
+
+/// The diff of one file with `lines` new lines.
+fn addedFile(arena: std.mem.Allocator, raw: *std.ArrayList(u8), name: []const u8, lines: usize) !void {
+    try raw.print(arena, "diff --git a/{s} b/{s}\n--- a/{s}\n+++ b/{s}\n@@ -0,0 +1,{d} @@\n", .{ name, name, name, name, lines });
+    for (0..lines) |l| try raw.print(arena, "+line {d} of {s}\n", .{ l, name });
+}
+
+/// The files in the order the model reads them.
+fn order(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var names: std.ArrayList(u8) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "File: ")) continue;
+        const name = line["File: ".len..];
+        try names.appendSlice(arena, name[0 .. std.mem.indexOfScalar(u8, name, ' ') orelse name.len]);
+        try names.append(arena, ' ');
+    }
+    return names.items;
+}
+
+test "the main file comes first" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // git lists files from A to Z. The docs and a big test would come before the code.
+    var raw: std.ArrayList(u8) = .empty;
+    try addedFile(arena, &raw, "README.md", 2);
+    try addedFile(arena, &raw, "package-lock.json", 500);
+    try addedFile(arena, &raw, "src/app.test.ts", 30);
+    try addedFile(arena, &raw, "src/app.ts", 10);
+    try testing.expectEqualStrings(
+        "src/app.ts src/app.test.ts README.md package-lock.json ",
+        try order(arena, try commit.trim(arena, raw.items)),
+    );
+
+    // The same size of change: code, then docs, then tests. Equal ones stay in the order of git.
+    raw = .empty;
+    for ([_][]const u8{ "FooTest.java", "CHANGELOG", "docs/guide.html", "spec/user_spec.rb", "src/specs_data.zig", "tests/a.py" }) |name| {
+        try addedFile(arena, &raw, name, 1);
+    }
+    try testing.expectEqualStrings(
+        "src/specs_data.zig CHANGELOG docs/guide.html FooTest.java spec/user_spec.rb tests/a.py ",
+        try order(arena, try commit.trim(arena, raw.items)),
+    );
+
+    // Much more docs than code: the change is about the docs.
+    raw = .empty;
+    try addedFile(arena, &raw, "README.md", 200);
+    try addedFile(arena, &raw, "src/version.ts", 1);
+    try testing.expectEqualStrings("README.md src/version.ts ", try order(arena, try commit.trim(arena, raw.items)));
 }
 
 test "a big change stays small" {
@@ -197,22 +308,25 @@ test "a big change stays small" {
     const arena = arena_state.allocator();
 
     var raw: std.ArrayList(u8) = .empty;
-    for (0..20) |n| try raw.print(arena, " file{d}.txt | 300 +++\n", .{n});
-    try raw.appendSlice(arena, " 20 files changed, 6000 insertions(+)\n\n");
-    for (0..20) |n| {
-        try raw.print(arena, "diff --git a/file{d}.txt b/file{d}.txt\n--- a/file{d}.txt\n+++ b/file{d}.txt\n@@ -0,0 +1,300 @@\n", .{ n, n, n, n });
-        for (0..300) |l| try raw.print(arena, "+line {d} of file {d}\n", .{ l, n });
-    }
+    for (0..20) |n| try addedFile(arena, &raw, try std.fmt.allocPrint(arena, "src/file{d}.ts", .{n}), 300);
     const text = try commit.trim(arena, raw.items);
     try testing.expect(text.len <= commit.max_told + 100);
-    // The list of files is cut. Its last line with the totals stays.
-    try testing.expect(std.mem.indexOf(u8, text, "file11.txt | 300") != null);
-    try testing.expect(std.mem.indexOf(u8, text, "file12.txt | 300") == null);
-    try testing.expect(std.mem.indexOf(u8, text, "20 files changed") != null);
-    // One big file does not take all the room.
-    try testing.expect(std.mem.indexOf(u8, text, "File: file0.txt") != null);
-    try testing.expect(std.mem.indexOf(u8, text, "File: file2.txt") != null);
+    try testing.expect(std.mem.startsWith(u8, text, "20 files changed, 6000 insertions(+), 0 deletions(-)\n"));
+    // One big file does not take all the room. The first one gets a third of it.
+    const first = std.mem.indexOf(u8, text, "File: src/file0.ts").?;
+    const second = std.mem.indexOf(u8, text, "File: src/file1.ts").?;
+    try testing.expect(second - first > 1000 and second - first < 1500);
+    try testing.expect(std.mem.indexOf(u8, text, "File: src/file4.ts") != null);
     try testing.expect(std.mem.indexOf(u8, text, "...\n") != null);
+    // The files with no room left are named.
+    try testing.expect(std.mem.indexOf(u8, text, "\nAlso changed: src/file") != null);
+    try testing.expect(std.mem.endsWith(u8, text, " more\n"));
+
+    // One file alone gets all the room.
+    raw = .empty;
+    try addedFile(arena, &raw, "src/big.ts", 1000);
+    const alone = try commit.trim(arena, raw.items);
+    try testing.expect(alone.len > commit.max_told - 100 and alone.len <= commit.max_told + 100);
 
     // A very long line is cut too.
     const long: [5000]u8 = @splat('x');
@@ -307,7 +421,7 @@ test "odd input never breaks the scanner or the quotes" {
         // Any split into a typed part and a grey part: the grey part only gets shorter.
         const at = random.uintAtMost(usize, line.items.len);
         const ghost = line.items[at..];
-        const kept = try commit.cutOldMessage(&apple, arena, line.items[0..at], ghost);
+        const kept = try cut(arena, &apple, line.items[0..at], ghost);
         try testing.expect(std.mem.startsWith(u8, ghost, kept));
 
         // The same text as an answer of the model: it stays inside the quotes.

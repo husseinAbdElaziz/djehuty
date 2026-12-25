@@ -25,6 +25,9 @@ typeset -g _DJ_FD=""            # socket to the daemon, empty when not connected
 typeset -g _DJ_RBUF=""          # start of an answer, until the rest of its line comes
 typeset -gi _DJ_SEQ=0           # id of the newest request
 typeset -g _DJ_GHOST=""         # text shown after the cursor
+typeset -g _DJ_SRC=""           # where that text came from: history, next, ai, ...
+typeset -gA _DJ_SHOWN=()        # for this line: the sources that showed grey text
+typeset -gA _DJ_TOOK=()         # for this line: letters taken, per source
 typeset -g _DJ_SEEN=""          # last buffer we asked about
 typeset -gi _DJ_RETRY_AT=0      # do not try to connect before this time
 typeset -g _DJ_CMD=""           # command that is running now
@@ -290,6 +293,7 @@ _dj_insert() {
   local text=$part[2]
   [[ -z $text ]] && return 1
   BUFFER=${BUFFER[1,$#BUFFER-_DJ_TOK]}$text
+  (( $#text > _DJ_TOK )) && _dj_count list $(( $#text - _DJ_TOK ))
   # A folder or "--flag=" wants more text right after it.
   [[ $text == */ || $text == *= ]] || BUFFER+=" "
   CURSOR=$#BUFFER
@@ -426,7 +430,14 @@ _dj_on_data() {
     # An AI answer must not replace a ghost that is already there.
     [[ $f[1] == a && -n $_DJ_GHOST ]] && continue
     # No new ghost: keep the one the user is typing along with.
-    [[ $f[1] == a || -n $f[3] || -z $_DJ_GHOST ]] && _DJ_GHOST=$f[3]
+    if [[ $f[1] == a || -n $f[3] || -z $_DJ_GHOST ]]; then
+      _DJ_GHOST=$f[3]
+      if [[ -n $f[3] ]]; then
+        # For "djehuty stats": which part of djehuty showed this text.
+        [[ $f[1] == a ]] && _DJ_SRC=ai || _DJ_SRC=$f[4]
+        _DJ_SHOWN[$_DJ_SRC]=1
+      fi
+    fi
     if [[ $f[1] == s ]]; then
       _dj_clear_menu
       # Field 6 is the length of the word. Then come the rows.
@@ -486,7 +497,11 @@ _dj_redraw() {
     _DJ_SEEN=""
     (( _DJ_SEQ++ ))
     [[ -n $_DJ_GHOST ]] || (( $#_DJ_LIST )) && _dj_clear_all
-    [[ -z $BUFFER ]] && _dj_ask_empty
+    if [[ -z $BUFFER ]]; then
+      # The line is empty again: the letters that were taken are gone too.
+      _DJ_TOOK=()
+      _dj_ask_empty
+    fi
     return
   fi
   # The list reacts at once, with what we already have. The daemon's answer replaces it.
@@ -545,11 +560,19 @@ _dj_on_finish() {
   (( _DJ_SEQ++ ))
 }
 
+# The user took $2 letters from the source $1, so did not type them.
+# Only numbers are kept. "djehuty stats" shows them.
+_dj_count() {
+  [[ $1 == (history|reuse|next|spec|smart|menu|list|ai) ]] || return 0
+  _DJ_TOOK[$1]=$(( ${_DJ_TOOK[$1]:-0} + $2 ))
+}
+
 # Take the whole ghost.
 _dj_accept() {
   if [[ -n $_DJ_GHOST ]] && (( CURSOR == $#BUFFER )); then
     BUFFER+=$_DJ_GHOST
     CURSOR=$#BUFFER
+    _dj_count "$_DJ_SRC" $#_DJ_GHOST
     _dj_set_ghost ""
     return 0
   fi
@@ -565,6 +588,7 @@ _dj_accept_word() {
     [[ -z $word ]] && word=$rest
     BUFFER+=$word
     CURSOR=$#BUFFER
+    _dj_count "$_DJ_SRC" $#word
     return 0
   fi
   return 1
@@ -602,6 +626,18 @@ _dj_preexec() {
   _DJ_CMD=$1
   # "cd" changes the folder. We want the one the command was typed in.
   _DJ_CMD_PWD=$PWD
+  # The counts of this line: its length, then per source if it showed text and the letters taken.
+  # They go out now, so the daemon stores them while the command runs.
+  # No socket open: the daemon gave nothing for this line, so there is nothing to count.
+  if [[ -n $_DJ_FD ]]; then
+    local name list=""
+    for name in history reuse next spec smart menu list ai; do
+      (( ${_DJ_SHOWN[$name]:-0} + ${_DJ_TOOK[$name]:-0} )) || continue
+      list+=${list:+,}$name:${_DJ_SHOWN[$name]:-0}:${_DJ_TOOK[$name]:-0}
+    done
+    _dj_send "k"$'\t'"$#1"$'\t'"$list"
+  fi
+  _DJ_SHOWN=() _DJ_TOOK=()
   # Close the socket, so the command that runs now does not inherit it.
   _dj_disconnect
 }
@@ -626,6 +662,7 @@ djehuty() {
 # Ctrl-C leaves the line without telling the hooks. Take our text off the screen first.
 _dj_abort() {
   _DJ_SEEN=""
+  _DJ_SHOWN=() _DJ_TOOK=()
   (( _DJ_SEQ++ ))
   _dj_clear_all
   zle -R

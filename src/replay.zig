@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const Io = std.Io;
+const Allocator = std.mem.Allocator;
 const history = @import("history.zig");
 const History = history.History;
 const redact = @import("redact.zig");
@@ -42,6 +43,7 @@ fn firstWord(ghost: []const u8) []const u8 {
 
 const Typist = struct {
     h: *History,
+    arena: Allocator,
     prev: ?u32,
     old_rule: bool,
     asked: u64 = 0,
@@ -51,7 +53,8 @@ const Typist = struct {
         if (self.old_rule) return if (typed.len == 0) "" else newestMatch(self.h, typed);
         const q: history.Query = .{ .prev = self.prev };
         if (typed.len == 0) return self.h.next(q) orelse "";
-        return self.h.predict(typed, q) orelse "";
+        if (self.h.predict(typed, q)) |rest| return rest;
+        return (self.h.reuse(self.arena, typed, q) catch null) orelse "";
     }
 
     /// How many keys it takes to get `target` on the line.
@@ -119,11 +122,11 @@ pub fn main(init: std.process.Init) !u8 {
         if (i >= start and std.mem.indexOfScalar(u8, cmd, '\n') == null) {
             tested += 1;
             typed += cmd.len;
-            var old: Typist = .{ .h = &h, .prev = prev, .old_rule = true };
+            var old: Typist = .{ .h = &h, .arena = arena, .prev = prev, .old_rule = true };
             before.all += old.keys(cmd, false);
             before.words += old.keys(cmd, true);
 
-            var new: Typist = .{ .h = &h, .prev = prev, .old_rule = false };
+            var new: Typist = .{ .h = &h, .arena = arena, .prev = prev, .old_rule = false };
             const t0 = Io.Clock.awake.now(io);
             now.all += new.keys(cmd, false);
             spent_ns += @intCast(@max(t0.untilNow(io, .awake).toNanoseconds(), 0));

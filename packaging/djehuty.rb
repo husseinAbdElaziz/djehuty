@@ -1,17 +1,17 @@
-# Homebrew formula. Before publishing: set `url`, `sha256` and `homepage` for your repository.
+# Homebrew formula. It installs the ready programs, so nothing is built on the Mac.
+# Made by scripts/release.sh from packaging/djehuty.rb: change it there.
 class Djehuty < Formula
   desc "Fast, private AI help in the terminal"
-  homepage "https://example.com/djehuty" # TODO: repository URL
-  url "https://example.com/djehuty/archive/v0.1.0.tar.gz" # TODO: release archive URL
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000" # TODO
+  homepage "https://github.com/husseinAbdElaziz/djehuty"
+  url "https://github.com/husseinAbdElaziz/djehuty/releases/download/v@VERSION@/djehuty-@VERSION@-macos-universal.tar.gz"
+  sha256 "@SHA256@"
   license "MIT"
 
-  depends_on "zig" => :build
-  depends_on xcode: ["26.0", :build]
   depends_on macos: :tahoe
 
   def install
-    system "zig", "build", "-Doptimize=safe", "-Dversion=#{version}", "--prefix", prefix
+    # The helper for the Apple model must sit next to djehuty.
+    bin.install "djehuty", "djehuty-apple"
   end
 
   def caveats

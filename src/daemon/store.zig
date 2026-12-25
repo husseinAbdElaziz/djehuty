@@ -135,7 +135,7 @@ pub fn loadHistory(d: *Daemon) !void {
 }
 
 /// Put new content in the file in one step. A crash in the middle keeps the old file.
-fn rewrite(io: Io, path: []const u8, data: []const u8) !void {
+pub fn rewrite(io: Io, path: []const u8, data: []const u8) !void {
     var file = try Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true, .permissions = private_file });
     defer file.deinit(io);
     try file.file.writePositionalAll(io, data, 0);

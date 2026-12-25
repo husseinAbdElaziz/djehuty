@@ -9,6 +9,7 @@ const Ctx = @import("cli/ctx.zig").Ctx;
 const ai = @import("cli/ai.zig");
 const daemon_cmd = @import("cli/daemon_cmd.zig");
 const doctor = @import("cli/doctor.zig");
+const stats_cmd = @import("cli/stats.zig");
 const settings = @import("cli/settings.zig");
 const setup = @import("cli/setup.zig");
 
@@ -25,6 +26,7 @@ const help_text =
     \\  djehuty key <action>       set <provider> | delete <provider> | status
     \\  djehuty daemon <action>    start | stop | restart | status
     \\  djehuty doctor             Check the setup. Shows what leaves this machine.
+    \\  djehuty stats [days]       How much it typed for you. 7 days if not given.
     \\  djehuty version
     \\
     \\In the shell:
@@ -55,6 +57,7 @@ const commands = [_]Command{
     .{ .name = "key", .run = settings.keyCmd },
     .{ .name = "daemon", .run = daemon_cmd.daemonCmd },
     .{ .name = "doctor", .run = doctor.run },
+    .{ .name = "stats", .run = stats_cmd.run },
     .{ .name = "suggest", .run = daemon_cmd.suggest },
 };
 

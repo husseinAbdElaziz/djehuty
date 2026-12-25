@@ -17,9 +17,12 @@ const menu = @import("menu.zig");
 const paths_mod = @import("paths.zig");
 const Paths = paths_mod.Paths;
 const plugin = @import("plugin.zig");
+const Stats = @import("stats.zig").Stats;
 const wire = @import("wire.zig");
 const FsCache = @import("fscache.zig").FsCache;
 const Ai = @import("daemon/ai.zig").Ai;
+const commit = @import("daemon/commit.zig");
+const counts = @import("daemon/counts.zig");
 const GitCache = @import("daemon/git_status.zig").Cache;
 const Sessions = @import("daemon/sessions.zig").Sessions;
 const store = @import("daemon/store.zig");
@@ -60,6 +63,11 @@ pub const Daemon = struct {
     git: GitCache = .{},
     /// Small files and folder listings the list needs on every key.
     fs: FsCache,
+    /// Commit messages the model wrote, for the changes they were written for.
+    ready: commit.Ready = .{},
+    /// What the user took from us, per day. Numbers only.
+    stats: Stats = .{},
+    stats_mutex: Io.Mutex = .init,
 
     group: Io.Group = .init,
     started: Io.Timestamp,
@@ -152,9 +160,12 @@ pub fn run(
     defer d.commands.deinit();
     defer d.git.deinit(gpa, io);
     defer d.fs.deinit();
+    defer d.ready.deinit(gpa);
+    defer d.stats.deinit(gpa);
     defer d.engine.deinit();
 
     store.loadHistory(&d) catch {};
+    counts.load(&d);
     defer if (d.history_file) |f| f.close(io);
     // Read PATH now, so the list is there before the first key press.
     {
@@ -308,6 +319,8 @@ fn dispatch(conn: *Conn, line: []const u8) error{ Quit, OutOfMemory }!void {
         try suggest.onSuggest(conn, f.get(1), f.get(2), f.get(3), f.get(4), f.get(5), f.get(6));
     } else if (std.mem.eql(u8, op, "x")) {
         try store.onExecuted(d, f.get(1), f.get(2), f.get(3), f.get(4));
+    } else if (std.mem.eql(u8, op, "k")) {
+        try counts.onCounts(d, f.get(1), f.get(2));
     } else if (std.mem.eql(u8, op, "v")) {
         var buf: [128]u8 = undefined;
         conn.sendLine(std.fmt.bufPrint(&buf, "v\t{s}", .{build_options.version}) catch return);
