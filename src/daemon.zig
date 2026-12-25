@@ -78,6 +78,7 @@ pub const Daemon = struct {
     pub fn aiAllowed(self: *const Daemon) ?*const config.Provider {
         if (!self.cfg.suggest_enabled or !self.cfg.suggest_ai) return null;
         const p = self.cfg.active() orelse return null;
+        if (p.kind == .none) return null;
         // A cloud provider only sees key presses when the user said yes.
         if (!p.isLocal() and !self.cfg.cloud_suggestions) return null;
         return p;

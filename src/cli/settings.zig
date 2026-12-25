@@ -5,6 +5,7 @@ const std = @import("std");
 const config = @import("../config.zig");
 const keychain = @import("../keychain.zig");
 const llm = @import("../llm.zig");
+const platform = @import("../platform.zig");
 const config_file = @import("config_file.zig");
 const Ctx = @import("ctx.zig").Ctx;
 
@@ -41,13 +42,14 @@ pub const KeyStatus = struct {
 
 /// Where the API key of a provider comes from, in words for the user.
 pub fn keyStatus(ctx: *const Ctx, p: *const config.Provider) !KeyStatus {
+    if (p.kind == .cli or p.kind == .none) return .{ .text = "not needed" };
     if (llm.keySourceEnv(ctx.env, p)) {
         return .{ .text = try std.fmt.allocPrint(ctx.arena, "from ${s}", .{p.api_key_env}) };
     }
     if (try inKeychain(ctx, p.name)) return .{ .text = "in the Keychain" };
     if (p.isLocal()) return .{ .text = "not needed (local server)" };
     return .{
-        .text = try std.fmt.allocPrint(ctx.arena, "MISSING. Run: djehuty key set {s}", .{p.name}),
+        .text = try std.fmt.allocPrint(ctx.arena, "MISSING. {s}", .{try llm.keyHint(ctx.arena, p.name, p.api_key_env)}),
         .missing = true,
     };
 }
@@ -78,7 +80,8 @@ pub fn keyCmd(ctx: *const Ctx) !void {
 
     if (eql(u8, action, "status")) {
         for (cfg.providers) |*p| {
-            if (p.kind == .apple) continue;
+            // Only these two kinds use a key.
+            if (p.kind != .anthropic and p.kind != .openai) continue;
             try ctx.print("{s}: {s}\n", .{ p.name, (try keyStatus(ctx, p)).text });
         }
         return;
@@ -87,7 +90,19 @@ pub fn keyCmd(ctx: *const Ctx) !void {
     if (ctx.args.len != 2) return ctx.fail(usage, .{});
     const name = ctx.args[1];
     const provider = cfg.find(name) orelse return ctx.fail("unknown provider '{s}'", .{name});
-    if (provider.kind == .apple) return ctx.fail("the Apple model needs no key", .{});
+    switch (provider.kind) {
+        .apple => return ctx.fail("the Apple model needs no key", .{}),
+        .cli, .none => return ctx.fail("'{s}' needs no key", .{name}),
+        .anthropic, .openai => {},
+    }
+
+    if (!platform.is_mac) {
+        // Linux has no Keychain. The key comes from the environment, nothing is stored.
+        if (eql(u8, action, "set")) {
+            return ctx.fail("keys are not stored on Linux. {s}", .{try llm.keyHint(ctx.arena, name, provider.api_key_env)});
+        }
+        if (eql(u8, action, "delete")) return ctx.fail("keys are not stored on Linux, so there is nothing to delete", .{});
+    }
 
     if (eql(u8, action, "set")) {
         // The key is typed or piped, never an argument: arguments end up in shell history.

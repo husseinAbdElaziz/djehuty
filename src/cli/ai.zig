@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 
 const config = @import("../config.zig");
 const llm = @import("../llm.zig");
+const platform = @import("../platform.zig");
 const prompt = @import("../prompt.zig");
 const sanitize = @import("../sanitize.zig");
 const config_file = @import("config_file.zig");
@@ -63,6 +64,8 @@ const Session = struct {
     fn open(ctx: *const Ctx) !Session {
         const cfg = try config_file.load(ctx);
         const provider = cfg.active() orelse return ctx.fail("provider '{s}' is not defined", .{cfg.provider});
+        // AI is off. Say how to turn it on.
+        if (provider.kind == .none) return ctx.fail("{s}", .{llm.no_model});
         return .{ .ctx = ctx, .provider = provider, .engine = llm.Engine.init(ctx.gpa, ctx.io, ctx.env, cfg) };
     }
 
@@ -188,7 +191,7 @@ pub fn chat(ctx: *const Ctx) !void {
     if (tty) {
         try ctx.print("Chat with {s}{s}. Type /exit to leave, /clear to start over.\n", .{
             provider.name,
-            if (provider.isLocal()) " (stays on this Mac)" else " (cloud)",
+            if (provider.isLocal()) " (stays on " ++ platform.this_machine ++ ")" else " (cloud)",
         });
     }
     var messages: std.ArrayList(llm.Message) = .empty;

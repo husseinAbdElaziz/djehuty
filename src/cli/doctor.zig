@@ -6,6 +6,7 @@ const build_options = @import("build_options");
 const apple = @import("../llm/apple.zig");
 const config = @import("../config.zig");
 const llm = @import("../llm.zig");
+const platform = @import("../platform.zig");
 const config_file = @import("config_file.zig");
 const Ctx = @import("ctx.zig").Ctx;
 const daemon_cmd = @import("daemon_cmd.zig");
@@ -27,9 +28,19 @@ pub fn run(ctx: *const Ctx) !void {
         else => return err,
     };
     const provider = cfg.active() orelse return ctx.fail("provider '{s}' is not defined", .{cfg.provider});
-    try ctx.print("provider   {s} ({s})\n", .{ provider.name, if (provider.isLocal()) "on this Mac" else "cloud" });
+    try ctx.print("provider   {s} ({s})\n", .{ provider.name, switch (provider.kind) {
+        .none => "AI is off",
+        .cli => "a program on " ++ platform.this_machine,
+        else => if (provider.isLocal()) "on " ++ platform.this_machine else "cloud",
+    } });
 
-    problems += if (provider.kind == .apple) try checkApple(ctx, cfg) else try checkKey(ctx, provider);
+    switch (provider.kind) {
+        .apple => problems += try checkApple(ctx, cfg),
+        .anthropic, .openai => problems += try checkKey(ctx, provider),
+        .cli => try ctx.print("command    {s}\n", .{provider.command}),
+        // Not a problem: the tool works without a model.
+        .none => try ctx.print("           Grey text from your history and the list work. Add a model with: djehuty init\n", .{}),
+    }
 
     if (daemon_cmd.stat(ctx)) |s| {
         try ctx.print("daemon     running (pid {s}), {s} commands known, {s} us per suggestion\n", .{ s.pid, s.commands, s.avg_us });
@@ -65,6 +76,10 @@ fn checkKey(ctx: *const Ctx, provider: *const config.Provider) !usize {
 
 /// Returns the number of problems found.
 fn checkApple(ctx: *const Ctx, cfg: *const config.Config) !usize {
+    if (!platform.is_mac) {
+        try ctx.print("model      NOT HERE. The Apple model needs a Mac. Pick another one with: djehuty init\n", .{});
+        return 1;
+    }
     const path = try apple.findHelper(ctx.arena, ctx.io, ctx.env) orelse {
         try ctx.print("helper     MISSING. '{s}' must sit next to djehuty.\n", .{apple.helper_name});
         return 1;
@@ -83,17 +98,24 @@ fn checkApple(ctx: *const Ctx, cfg: *const config.Config) !usize {
 }
 
 fn privacy(ctx: *const Ctx, cfg: *const config.Config, provider: *const config.Provider) !void {
-    try ctx.print("\nWhat leaves this Mac:\n", .{});
-    if (provider.isLocal()) {
+    try ctx.print("\nWhat leaves " ++ platform.this_machine ++ ":\n", .{});
+    if (provider.kind == .none) {
+        try ctx.print("  Nothing. No AI model is set up.\n", .{});
+    } else if (provider.isLocal()) {
         const is_apple = provider.kind == .apple;
-        try ctx.print("  Nothing, as long as {s} is a model on this Mac.\n", .{if (is_apple) "Apple Intelligence" else provider.base_url});
+        try ctx.print("  Nothing, as long as {s} is a model on " ++ platform.this_machine ++ ".\n", .{if (is_apple) "Apple Intelligence" else provider.base_url});
         if (!is_apple) {
             try ctx.print("  A local proxy that forwards to a cloud is NOT covered. Secrets are not hidden for local servers.\n", .{});
             try ctx.print("  The server is told: the line you type, the folder path, file names in it, the git branch, your last 5 commands.\n", .{});
             try ctx.print("  While you write a commit message, it is also told the changes that git is about to commit.\n", .{});
         }
     } else {
-        try ctx.print("  ask, cmd, explain, chat: your text goes to {s}\n", .{provider.base_url});
+        if (provider.kind == .cli) {
+            try ctx.print("  ask, cmd, explain, chat: your text goes to this program: {s}\n", .{provider.command});
+            try ctx.print("  Where the program sends it is up to the program. Djehuty can not see that.\n", .{});
+        } else {
+            try ctx.print("  ask, cmd, explain, chat: your text goes to {s}\n", .{provider.base_url});
+        }
         try ctx.print("  Secrets in that text are hidden first: {s}\n", .{if (cfg.redact) "yes" else "NO (privacy.redact = false)"});
         try ctx.print("  What you type at the prompt: {s}\n", .{
             if (!cfg.suggest_ai or !cfg.suggest_enabled)

@@ -21,7 +21,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     exit 0
 fi
 
-command -v zig >/dev/null 2>&1 || { echo "zig is not installed. Run: brew install zig" >&2; exit 1; }
+command -v zig >/dev/null 2>&1 || { echo "zig is not installed. On a Mac run: brew install zig. On Linux get it from https://ziglang.org/download/" >&2; exit 1; }
 
 # Stop the old daemon, so the new binary is the one that runs.
 if [ -x "$BIN/djehuty" ]; then "$BIN/djehuty" daemon stop >/dev/null 2>&1 || true; fi

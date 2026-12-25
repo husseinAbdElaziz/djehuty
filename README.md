@@ -1,6 +1,6 @@
 # Djehuty
 
-Djehuty finishes your commands while you type. It learns how you work. For zsh on macOS.
+Djehuty finishes your commands while you type. It learns how you work. For zsh on macOS and Linux.
 
 ```
 ~/my-app ❯ git ch│eckout feature/login
@@ -74,6 +74,8 @@ Something is off? `djehuty doctor` checks the setup.
 
 No Homebrew, or you want to build it yourself? See [other ways to install](docs/technical.md#other-ways-to-install).
 
+On Linux? See [Linux](docs/technical.md#linux).
+
 ## Use it
 
 Just type. These keys do the rest:
@@ -137,7 +139,13 @@ djehuty config set provider anthropic
 djehuty key set anthropic
 ```
 
-No model at all? Grey text from your history and the list still work.
+Have [Claude Code](https://claude.com/claude-code)? Djehuty can ask the `claude` program. No API key:
+
+```sh
+djehuty config set provider claude
+```
+
+No model at all? Grey text from your history and the list still work. `djehuty config set provider none` turns AI off. On Linux that is the default.
 
 More: [all providers and models](docs/technical.md#providers).
 

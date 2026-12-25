@@ -1,6 +1,7 @@
 const std = @import("std");
 const testing = std.testing;
 const config = @import("config.zig");
+const platform = @import("platform.zig");
 const getValue = config.getValue;
 const Kind = config.Kind;
 const parse = config.parse;
@@ -14,11 +15,12 @@ test "defaults parse" {
     defer arena_state.deinit();
     var diag: Diag = .{};
     const cfg = try parse(arena_state.allocator(), default_text, &diag);
-    try std.testing.expectEqualStrings("apple", cfg.provider);
+    try std.testing.expectEqualStrings(config.default_provider, cfg.provider);
     try std.testing.expect(cfg.redact);
     try std.testing.expect(!cfg.cloud_suggestions);
     try std.testing.expectEqual(@as(u32, 350), cfg.debounce_ms);
-    try std.testing.expect(cfg.active().?.isLocal());
+    // The Mac starts with the Apple model. Linux starts with no model.
+    try std.testing.expectEqual(platform.is_mac, cfg.active().?.isLocal());
     try std.testing.expectEqualStrings("claude-haiku-5-5", cfg.find("anthropic").?.suggestModel());
 }
 
@@ -27,8 +29,8 @@ test "empty file gives defaults" {
     defer arena_state.deinit();
     var diag: Diag = .{};
     const cfg = try parse(arena_state.allocator(), "", &diag);
-    try std.testing.expectEqualStrings("apple", cfg.provider);
-    try std.testing.expectEqual(@as(usize, 3), cfg.providers.len);
+    try std.testing.expectEqualStrings(config.default_provider, cfg.provider);
+    try std.testing.expectEqual(@as(usize, 5), cfg.providers.len);
     try std.testing.expect(cfg.suggest_next);
 }
 
@@ -199,4 +201,42 @@ fn fuzzOne(_: void, smith: *std.testing.Smith) !void {
     smith.bytes(buf[0..n]);
     var diag: Diag = .{};
     _ = parse(arena_state.allocator(), buf[0..n], &diag) catch {};
+}
+
+test "a program can be the provider" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var diag: Diag = .{};
+    const cfg = try parse(arena,
+        \\provider: mine
+        \\providers:
+        \\  mine:
+        \\    kind: cli
+        \\    command: my-program --flag ""
+    , &diag);
+    const p = cfg.active().?;
+    try std.testing.expectEqual(Kind.cli, p.kind);
+    try std.testing.expectEqualStrings("my-program --flag \"\"", p.command);
+    // Nobody knows where the program sends the text. It counts as cloud.
+    try std.testing.expect(!p.isLocal());
+    // The ready one for Claude Code.
+    try std.testing.expectEqualStrings(config.claude_command, cfg.find("claude").?.command);
+
+    // Without a command there is nothing to run.
+    try std.testing.expectError(error.InvalidConfig, parse(arena,
+        \\provider: mine
+        \\providers:
+        \\  mine:
+        \\    kind: cli
+    , &diag));
+    try std.testing.expectEqualStrings("the active provider has no command", diag.message);
+}
+
+test "provider none turns AI off" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var diag: Diag = .{};
+    const cfg = try parse(arena_state.allocator(), "provider: none\n", &diag);
+    try std.testing.expectEqual(Kind.none, cfg.active().?.kind);
 }

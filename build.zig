@@ -5,7 +5,9 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
     const version = b.option([]const u8, "version", "Version shown by `djehuty version`") orelse "0.1.0";
-    const with_helper = b.option(bool, "apple-helper", "Build the Swift helper for the Apple on-device model") orelse true;
+    // The Apple model only exists on a Mac.
+    const with_helper = b.option(bool, "apple-helper", "Build the Swift helper for the Apple on-device model") orelse
+        (target.result.os.tag == .macos);
 
     const options = b.addOptions();
     options.addOption([]const u8, "version", version);
@@ -15,6 +17,8 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .strip = if (optimize == .debug) null else true,
+        // macOS links libc anyway. Linux must be told.
+        .link_libc = true,
     });
     mod.addOptions("build_options", options);
     mod.addAnonymousImport("djehuty.zsh", .{ .root_source_file = b.path("shell/djehuty.zsh") });
@@ -43,7 +47,7 @@ pub fn build(b: *std.Build) void {
     b.step("run", "Run djehuty").dependOn(&run_cmd.step);
 
     // The unit tests sit next to the code as name.test.zig. src/tests.zig lists them.
-    const test_mod = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = optimize });
+    const test_mod = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = optimize, .link_libc = true });
     test_mod.addOptions("build_options", options);
     test_mod.addAnonymousImport("djehuty.zsh", .{ .root_source_file = b.path("shell/djehuty.zsh") });
     const tests = b.addTest(.{ .root_module = test_mod });

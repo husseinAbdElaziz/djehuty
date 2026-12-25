@@ -4,6 +4,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const config = @import("../config.zig");
 const llm = @import("../llm.zig");
+const platform = @import("../platform.zig");
 const sse = @import("../sse.zig");
 const http = @import("http.zig");
 
@@ -124,11 +125,15 @@ pub fn generate(
     diag: *llm.Diag,
 ) anyerror!void {
     const key = try llm.resolveKey(arena, engine.env, p) orelse {
-        diag.set("{s}: no API key. Run: djehuty key set {s}   (or set {s})", .{
-            p.name,
-            p.name,
-            if (p.api_key_env.len > 0) p.api_key_env else "ANTHROPIC_API_KEY",
-        });
+        if (platform.is_mac) {
+            diag.set("{s}: no API key. Run: djehuty key set {s}   (or set {s})", .{
+                p.name,
+                p.name,
+                if (p.api_key_env.len > 0) p.api_key_env else "ANTHROPIC_API_KEY",
+            });
+        } else {
+            diag.set("{s}: no API key. {s}", .{ p.name, try llm.keyHint(arena, p.name, p.api_key_env) });
+        }
         return error.ProviderFailed;
     };
 

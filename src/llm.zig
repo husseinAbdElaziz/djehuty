@@ -1,4 +1,5 @@
-//! One door to every model: Apple on-device, Anthropic, OpenAI and OpenAI-compatible servers.
+//! One door to every model: Apple on-device, Anthropic, OpenAI, OpenAI-compatible servers
+//! and programs on this machine like `claude -p`.
 
 const std = @import("std");
 const Io = std.Io;
@@ -8,10 +9,15 @@ const EnvMap = std.process.Environ.Map;
 const config = @import("config.zig");
 const redact = @import("redact.zig");
 const keychain = @import("keychain.zig");
+const platform = @import("platform.zig");
 const sanitize = @import("sanitize.zig");
 const apple = @import("llm/apple.zig");
 const anthropic = @import("llm/anthropic.zig");
 const openai = @import("llm/openai.zig");
+const cli = @import("llm/cli.zig");
+
+/// What a user reads when AI is off and a command needs it.
+pub const no_model = "no AI model is set up. Pick one with: djehuty init";
 
 pub const Role = enum { user, assistant };
 
@@ -103,6 +109,21 @@ pub fn keyLooksValid(key: []const u8) bool {
         if (c < 0x21 or c == 0x7f) return false;
     }
     return true;
+}
+
+/// What to tell a user who has no key for a provider.
+/// A Mac keeps the key in the Keychain. Linux has none: the key comes from the environment.
+pub fn keyHint(arena: Allocator, provider: []const u8, env_name: []const u8) Allocator.Error![]const u8 {
+    if (platform.is_mac) return std.fmt.allocPrint(arena, "Run: djehuty key set {s}", .{provider});
+    if (env_name.len > 0) {
+        return std.fmt.allocPrint(arena, "Set it in your shell: export {s}=<your key>   (put the line in ~/.zshenv to keep it)", .{env_name});
+    }
+    // No variable name yet: the provider needs one first.
+    return std.fmt.allocPrint(
+        arena,
+        "Run: djehuty config set providers.{s}.api_key_env MY_API_KEY   then: export MY_API_KEY=<your key>",
+        .{provider},
+    );
 }
 
 /// Find the API key: environment first, then the Keychain. Caller frees.
@@ -211,6 +232,11 @@ pub const Engine = struct {
             .apple => self.apple_helper.generate(arena, req, sink, diag),
             .anthropic => anthropic.generate(self, arena, p, req, sink, diag),
             .openai => openai.generate(self, arena, p, req, sink, diag),
+            .cli => cli.generate(self, arena, p, req, sink, diag),
+            .none => {
+                diag.set("{s}", .{no_model});
+                return error.ProviderFailed;
+            },
         };
         result catch |err| switch (err) {
             error.ProviderFailed => return error.ProviderFailed,

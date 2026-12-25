@@ -12,6 +12,7 @@ The short version is in the [README](../README.md). This page has the rest.
 - [Privacy](#privacy)
 - [Speed](#speed)
 - [Other ways to install](#other-ways-to-install)
+- [Linux](#linux)
 - [Troubleshooting](#troubleshooting)
 - [Limits of this version](#limits-of-this-version)
 - [Development](#development)
@@ -186,7 +187,7 @@ djehuty config set suggest.next false    # change one
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `provider` | `apple` | Who answers: `apple`, `anthropic`, `openai`, or a name you add. |
+| `provider` | `apple` (on Linux: `none`) | Who answers: `apple`, `anthropic`, `openai`, `claude`, or a name you add. `none` turns AI off. |
 | `suggest.enabled` | `true` | Grey text and the list. `false` turns both off. |
 | `suggest.ai` | `true` | Ask the model when your history has no match. |
 | `suggest.debounce_ms` | `350` | Wait this long after the last key before the model is asked. |
@@ -195,12 +196,13 @@ djehuty config set suggest.next false    # change one
 | `suggest.next` | `true` | On an empty line, show the command you usually run after the last one. |
 | `privacy.redact` | `true` | Hide passwords, tokens and keys before a cloud request. |
 | `privacy.cloud_suggestions` | `false` | Let inline suggestions use a cloud provider. |
-| `providers.<name>.kind` | | The API the server speaks: `apple`, `anthropic` or `openai`. |
+| `providers.<name>.kind` | | The API the server speaks: `apple`, `anthropic` or `openai`. Or `cli`: a program on this machine answers. |
 | `providers.<name>.base_url` | | Where the server is. |
 | `providers.<name>.model` | | The model for `ask`, `chat`, `explain` and `cmd`. |
 | `providers.<name>.fast_model` | | The model for inline suggestions. Empty means: use `model`. |
 | `providers.<name>.api_key_env` | | The name of the environment variable that holds the key. |
 | `providers.<name>.effort` | `low` | Anthropic only: `low`, `medium`, `high`, `xhigh`, `max`. `none` leaves it out. |
+| `providers.<name>.command` | | `cli` only: the command line to run. See [a program as the model](#a-program-as-the-model). |
 
 The look and the keys are set with environment variables. Put them before the djehuty line in `~/.zshrc`.
 
@@ -223,7 +225,7 @@ Colors are numbers from the 256 color table.
 
 ## Providers
 
-Apple on-device is the default. To change:
+Apple on-device is the default on a Mac. Linux starts with `none`: no model. To change:
 
 ```sh
 djehuty config set provider anthropic
@@ -235,9 +237,11 @@ djehuty key set anthropic          # paste the key; it goes to the macOS Keychai
 | `apple` | Apple Intelligence turned on | on-device model |
 | `anthropic` | API key (`ANTHROPIC_API_KEY` or Keychain) | `claude-opus-5-6`, and `claude-haiku-5-5` for inline suggestions |
 | `openai` | API key (`OPENAI_API_KEY` or Keychain) | `gpt-5-mini` |
-| your own | a server with the OpenAI API | you choose |
+| `claude` | the `claude` program of Claude Code, logged in. No API key | Haiku |
+| `none` | nothing | no model: AI is off |
+| your own | a server with the OpenAI API, or a program | you choose |
 
-A key in the environment variable wins over the one in the Keychain.
+A key in the environment variable wins over the one in the Keychain. On Linux there is no Keychain, so only the variable works. See [Linux](#linux).
 
 A local server:
 
@@ -247,7 +251,46 @@ djehuty config set providers.lmstudio.model qwen2.5-coder-7b-instruct
 djehuty config set provider lmstudio
 ```
 
-No model at all? Grey text from your history and the list still work. Only Ctrl-G, `ask`, `explain` and `chat` need a model.
+No model at all? Grey text from your history and the list still work. Only Ctrl-G, `ask`, `explain` and `chat` need a model. With `provider: none` they say how to add one, and nothing else changes.
+
+### A program as the model
+
+Djehuty can ask a program on your machine in place of a server. The program does its own login, so djehuty needs no API key.
+
+`claude` is ready to use, when you have Claude Code:
+
+```sh
+djehuty config set provider claude
+```
+
+It runs this command for each question:
+
+```sh
+claude -p --tools "" --no-session-persistence --model haiku --safe-mode
+```
+
+- `--tools ""`: the program only answers. It can not read files or run commands.
+- `--safe-mode`: it skips your `CLAUDE.md`, hooks, plugins and MCP servers. That also makes it start faster.
+- An answer takes about 2 seconds on an Apple Silicon Mac. Without `--safe-mode` it took close to 5.
+
+Another model, or another program:
+
+```sh
+djehuty config set providers.claude.command 'claude -p --tools "" --no-session-persistence --model sonnet --safe-mode'
+
+djehuty config set providers.mine.kind cli
+djehuty config set providers.mine.command 'my-program --some-flag'
+djehuty config set provider mine
+```
+
+The rules for a program:
+
+- It gets one text on its standard input: the instructions, then your question.
+- What it prints on standard output is the answer. What it prints on standard error is dropped.
+- The command runs with `/bin/sh -c`, so quotes and pipes work.
+- Exit code 0 means it worked.
+
+A program counts as a cloud. Djehuty can not know where it sends the text. So secrets are hidden first, inline suggestions do not use it unless `privacy.cloud_suggestions` is on, and it does not write commit messages.
 
 ## Privacy
 
@@ -259,13 +302,14 @@ With the default settings:
 
 With a cloud provider:
 
-- API keys live in the macOS Keychain. Never in a file, never in a command argument.
+- API keys live in the macOS Keychain. Never in a file, never in a command argument. On Linux djehuty stores no key: it reads it from an environment variable.
 - Before a cloud request, passwords, tokens, keys and `user:password@` URLs are replaced with `[REDACTED]`. This is a best effort filter, not a guarantee: do not paste secrets on purpose.
 - **What you type at the prompt is never sent to a cloud provider**, unless you set `privacy.cloud_suggestions` to `true`. Then each suggestion also sends the folder path and your last 5 commands. With the default, inline suggestions with a cloud provider use history and built-in specs only.
 - A cloud model is never told the git branch, the file names of your folder, or your changes.
 
 With a local server:
 
+- A program as the model (`kind: cli`, like `claude`) counts as a cloud: secrets are hidden first. Where the program sends your text is up to the program.
 - A server on `localhost` counts as "on this Mac": nothing is hidden for it. If your local server forwards to a cloud, that promise does not hold.
 - A model on this Mac is also told the git branch and up to 30 file names of the folder you are in.
 - While you write a commit message, a model on this Mac is also told the changes that git is about to commit.
@@ -368,6 +412,37 @@ Does it say that `~/.local/bin` is not on your `PATH`? Add the line it prints to
 - **Without the Apple model** (an older macOS, or no Swift): add `-Dapple-helper=false`. The install script does this by itself when the helper does not build. Pick another provider then.
 - **Into another folder:** `PREFIX=/some/dir scripts/install-local.sh`.
 
+## Linux
+
+Djehuty runs on Linux too. Two things are different from a Mac:
+
+- **No model at the start.** The Apple model needs a Mac, so Linux starts with `provider: none`. Grey text from your history and the list work right away. AI is off until you pick a model: `djehuty init` offers Anthropic, OpenAI, a local server (LM Studio, Ollama, llama.cpp) or the `claude` program of Claude Code.
+- **No Keychain.** Djehuty stores no API key on Linux. It reads the key from an environment variable. Put the line in `~/.zshenv` to keep it:
+
+  ```sh
+  export ANTHROPIC_API_KEY=<your key>
+  ```
+
+  `djehuty key status` shows where each key comes from. `djehuty key set` and `djehuty key delete` only work on a Mac.
+
+You need zsh. With the `claude` program you need no API key at all: see [a program as the model](#a-program-as-the-model).
+
+**The ready program.** It is one file and needs nothing else from the system. The Linux archives come with every release after 0.1.0. Take the newest version number from the [releases page](https://github.com/husseinAbdElaziz/djehuty/releases). On an ARM chip use `A=aarch64`.
+
+```sh
+V=0.2.0
+A=x86_64
+curl -LO https://github.com/husseinAbdElaziz/djehuty/releases/download/v$V/djehuty-$V-linux-$A.tar.gz
+tar -xzf djehuty-$V-linux-$A.tar.gz
+mkdir -p ~/.local/bin
+cp djehuty-$V-linux-$A/djehuty ~/.local/bin/
+djehuty init
+```
+
+**Build it yourself.** You need Zig 0.17.1 from [ziglang.org](https://ziglang.org/download/). The steps are the same as on a Mac: clone the repository, then run `scripts/install-local.sh`.
+
+Tested on Debian 13 with zsh 5.9.
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -391,7 +466,7 @@ Does it say that `~/.local/bin` is not on your `PATH`? Add the line it prints to
 
 ## Limits of this version
 
-- macOS and zsh only.
+- zsh only, on macOS and Linux. The Apple model needs a Mac.
 - The list is drawn by the shell under the cursor line. It is not a floating window. Icons are plain characters, not pictures.
 - Sub-commands and flags come from 27 built-in tool specs. Other tools get files, folders, program names, and the words you typed there before.
 - A commit message from the model is one subject line. Of a very big change the model sees only a part of each file.
@@ -421,7 +496,7 @@ scripts/release.sh 0.1.0          # universal binary in dist/
 
 ### Making a release
 
-A release is one archive with the two programs for Apple Silicon and Intel, plus the Homebrew formula for it. GitHub builds it when you push a tag (`.github/workflows/release.yml`).
+A release is one archive with the two programs for Apple Silicon and Intel, plus the Homebrew formula for it, and one archive for each Linux chip (aarch64 and x86_64). GitHub builds it when you push a tag (`.github/workflows/release.yml`).
 
 1. Put the new version in `build.zig` and `build.zig.zon`, and commit.
 2. Push a tag with a `v` in front:
@@ -431,7 +506,7 @@ A release is one archive with the two programs for Apple Silicon and Intel, plus
    git push origin main v0.2.0
    ```
 
-3. Wait for the `release` run on GitHub, about 5 minutes. The release now has the archive, its checksum and `djehuty.rb`.
+3. Wait for the `release` run on GitHub, about 5 minutes. The release now has the archives, their checksums and `djehuty.rb`.
 4. Put that formula in the repository. This is what `brew` reads:
 
    ```sh

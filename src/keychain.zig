@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const platform = @import("platform.zig");
 
 pub const service = "djehuty";
 
@@ -51,6 +52,9 @@ var api_cache: ?Api = null;
 var api_lock: std.atomic.Mutex = .unlocked;
 
 fn loadApi() Error!*const Api {
+    // Only macOS has a Keychain. On Linux the keys come from environment variables.
+    if (comptime !platform.is_mac) return error.KeychainFailed;
+
     while (!api_lock.tryLock()) std.atomic.spinLoopHint();
     defer api_lock.unlock();
     if (api_cache) |*a| return a;

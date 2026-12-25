@@ -24,12 +24,25 @@ bad()  { (( FAILED++ )); print -r -- "  FAIL  $1"; [[ -n ${2:-} ]] && print -r -
 # has <name> <text> <needle>
 has()  { [[ $2 == *$3* ]] && ok $1 || bad $1 $2 }
 hasnt() { [[ $2 != *$3* ]] && ok $1 || bad $1 $2 }
+# perm <path>: the mode of a file, like 600. The stat program has other flags on Linux.
+zmodload -F zsh/stat b:zstat
+perm() { local -a m; zstat -A m -o +mode $1 && print -r -- ${m[1][-3,-1]} }
+
+# Linux has no Apple model and no Keychain. A few answers differ there.
+# It starts with no model at all, so its first tests also show that djehuty works without AI.
+typeset -i LINUX=0
+DEFAULT_PROVIDER=apple
+if [[ $OSTYPE == linux* ]]; then
+  LINUX=1 DEFAULT_PROVIDER=none
+fi
 
 MOCK_PID=""
 zmodload zsh/system
+# Saved here: inside a zpty fork on Linux, $$ is the pid of the fork.
+SCRIPT_PID=$$
 cleanup() {
   # zpty forks this shell. Only the real script may clean up.
-  (( sysparams[pid] == $$ )) || return
+  (( sysparams[pid] == SCRIPT_PID )) || return
   $DJ daemon stop >/dev/null 2>&1
   [[ -n $MOCK_PID ]] && kill $MOCK_PID 2>/dev/null
   zpty -d sh 2>/dev/null
@@ -61,13 +74,13 @@ zsh -n =($DJ init zsh) && ok "plugin has valid zsh syntax" || bad "plugin has va
 
 # ---------------------------------------------------------------- config
 print "config"
-has "config show gives defaults" "$($DJ config show)" 'provider: apple'
+has "config show gives defaults" "$($DJ config show)" "provider: $DEFAULT_PROVIDER"
 $DJ config set suggest.debounce_ms 50 >/dev/null
 has "config set then get" "$($DJ config get suggest.debounce_ms)" "50"
 out=$($DJ config set suggest.debounce_ms fast 2>&1); (( $? == 1 )) && ok "bad value is refused" || bad "bad value is refused" $out
 has "refused value is not saved" "$($DJ config get suggest.debounce_ms)" "50"
 out=$($DJ config set provider nosuch 2>&1); (( $? == 1 )) && ok "unknown provider is refused" || bad "unknown provider is refused" $out
-[[ $(stat -f %Lp $XDG_CONFIG_HOME/djehuty/config.yaml) == 600 ]] && ok "config file is private (600)" || bad "config file is private (600)"
+[[ $(perm $XDG_CONFIG_HOME/djehuty/config.yaml) == 600 ]] && ok "config file is private (600)" || bad "config file is private (600)"
 # A config that is a link into a dotfiles folder stays a link.
 mv $XDG_CONFIG_HOME/djehuty/config.yaml $T/dotfile.yaml
 ln -s $T/dotfile.yaml $XDG_CONFIG_HOME/djehuty/config.yaml
@@ -86,8 +99,8 @@ $DJ daemon start && ok "second start is a no-op" || bad "second start is a no-op
 $DJ daemon run; (( $? == 0 )) && ok "a second daemon exits" || bad "a second daemon exits"
 pid_after=${${"$($DJ daemon status)"#*pid }%%\)*}
 [[ -n $pid_before && $pid_before == $pid_after ]] && ok "the first daemon keeps running" || bad "the first daemon keeps running" "$pid_before / $pid_after"
-[[ $(stat -f %Lp $XDG_STATE_HOME/djehuty) == 700 ]] && ok "state folder is private (700)" || bad "state folder is private (700)"
-[[ $(stat -f %Lp $XDG_STATE_HOME/djehuty/daemon.sock) == 600 ]] && ok "socket is private (600)" || bad "socket is private (600)"
+[[ $(perm $XDG_STATE_HOME/djehuty) == 700 ]] && ok "state folder is private (700)" || bad "state folder is private (700)"
+[[ $(perm $XDG_STATE_HOME/djehuty/daemon.sock) == 600 ]] && ok "socket is private (600)" || bad "socket is private (600)"
 if (( $+commands[lsof] )); then
   out=$(lsof -a -p $pid_after -d cwd -Fn 2>/dev/null)
   [[ $out == *$'\nn/' ]] && ok "daemon does not stay in the folder it was started in" || bad "daemon does not stay in the folder it was started in" $out
@@ -195,11 +208,19 @@ out=$(MOCK_KEY=wrong $DJ ask hi 2>&1 </dev/null); rc=$?
 has "wrong key shows the server message" $out "invalid x-api-key"
 (( rc == 1 )) && ok "wrong key exits 1" || bad "wrong key exits 1" $rc
 out=$(MOCK_KEY= $DJ ask hi 2>&1 </dev/null)
-has "missing key says how to fix it" $out "djehuty key set mock"
-# This stops before the Keychain is asked.
-out=$(print 'two words' | $DJ key set mock 2>&1); rc=$?
-has "a key with a space in it is refused" $out "does not look like an API key"
-(( rc == 1 )) && ok "a refused key exits 1" || bad "a refused key exits 1" $rc
+if (( LINUX )); then
+  # No Keychain on Linux: the key comes from the environment.
+  has "missing key says how to fix it" $out "export MOCK_KEY="
+  out=$(print 'some-key' | $DJ key set mock 2>&1); rc=$?
+  has "key set says keys are not stored" $out "keys are not stored on Linux"
+  (( rc == 1 )) && ok "key set exits 1" || bad "key set exits 1" $rc
+else
+  has "missing key says how to fix it" $out "djehuty key set mock"
+  # This stops before the Keychain is asked.
+  out=$(print 'two words' | $DJ key set mock 2>&1); rc=$?
+  has "a key with a space in it is refused" $out "does not look like an API key"
+  (( rc == 1 )) && ok "a refused key exits 1" || bad "a refused key exits 1" $rc
+fi
 has "server error is shown" "$($DJ ask FAIL 2>&1 </dev/null)" "overloaded_error"
 out=$($DJ ask CUTOFF 2>&1 </dev/null); rc=$?
 has "an answer that ends early is not taken as whole" $out "stopped before its end"
@@ -219,6 +240,34 @@ has "server error is shown" "$($DJ ask FAIL 2>&1 </dev/null)" "model crashed"
 $DJ config set providers.mock2.base_url http://127.0.0.1:1/v1 >/dev/null
 has "dead server gives a clear message" "$($DJ ask hello 2>&1 </dev/null)" "Is the local model server running"
 $DJ config set providers.mock2.base_url http://127.0.0.1:$PORT/v1 >/dev/null
+
+# ---------------------------------------------------------------- a program as the model
+print "a program as the model"
+# Stands in for a tool like "claude -p": the prompt comes in, the answer goes out.
+print -r -- '#!/bin/sh
+printf "program answer: "; tail -n 1' > $T/fakecli
+chmod +x $T/fakecli
+$DJ config set providers.fake.kind cli >/dev/null
+$DJ config set providers.fake.command "$T/fakecli --flag \"\"" >/dev/null
+$DJ config set provider fake >/dev/null
+has "a program can be the model" "$($DJ ask hello 2>&1 </dev/null)" "program answer: hello"
+has "doctor shows the program" "$($DJ doctor 2>&1)" "fakecli --flag"
+has "a program needs no key" "$($DJ key set fake 2>&1 </dev/null)" "needs no key"
+$DJ config set providers.fake.command "exit 3" >/dev/null
+out=$($DJ ask hello 2>&1 </dev/null); rc=$?
+has "a program that fails is reported" $out "exit code 3"
+(( rc == 1 )) && ok "a program that fails exits 1" || bad "a program that fails exits 1" $rc
+$DJ config set providers.fake.command "$T/no-such-program" >/dev/null
+has "a missing program is reported" "$($DJ ask hello 2>&1 </dev/null)" "was not found"
+
+# ---------------------------------------------------------------- no model
+print "no model"
+$DJ config set provider none >/dev/null
+out=$($DJ ask hello 2>&1 </dev/null); rc=$?
+has "without a model, ask says how to add one" $out "djehuty init"
+(( rc == 1 )) && ok "without a model, ask exits 1" || bad "without a model, ask exits 1" $rc
+has "doctor says AI is off" "$($DJ doctor 2>&1)" "AI is off"
+$DJ config set provider mock2 >/dev/null
 
 # ---------------------------------------------------------------- interactive shell
 print "interactive zsh"
@@ -380,7 +429,7 @@ has "executed command is learned" "$($DJ suggest 'echo e2e-mar')" 'ghost: ker-$(
 has "command with a secret is not learned" "$($DJ suggest 'export API_T')" $'ghost: \n'
 has "command with a leading space is not learned" "$($DJ suggest 'echo priv')" $'ghost: \n'
 hasnt "history file has no secret" "$(<$XDG_STATE_HOME/djehuty/history.tsv)" "abcdef1234567890"
-[[ $(stat -f %Lp $XDG_STATE_HOME/djehuty/history.tsv) == 600 ]] && ok "history file is private (600)" || bad "history file is private (600)"
+[[ $(perm $XDG_STATE_HOME/djehuty/history.tsv) == 600 ]] && ok "history file is private (600)" || bad "history file is private (600)"
 
 # An empty line shows what usually comes after the last command. Right arrow takes it.
 for i in 1 2 3; do

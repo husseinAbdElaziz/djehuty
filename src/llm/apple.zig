@@ -7,6 +7,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const EnvMap = std.process.Environ.Map;
 const llm = @import("../llm.zig");
+const platform = @import("../platform.zig");
 
 pub const helper_name = "djehuty-apple";
 
@@ -72,6 +73,10 @@ pub const Helper = struct {
 
     fn ensure(self: *Helper, arena: Allocator, diag: *llm.Diag) !void {
         if (self.child != null) return;
+        if (!platform.is_mac) {
+            diag.set("apple: this model needs a Mac. Pick another one with: djehuty init", .{});
+            return error.ProviderFailed;
+        }
         const path = try findHelper(arena, self.io, self.env) orelse {
             diag.set("apple: the helper program '{s}' is missing. Reinstall djehuty.", .{helper_name});
             return error.ProviderFailed;

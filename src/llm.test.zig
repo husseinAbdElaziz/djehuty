@@ -23,11 +23,14 @@ test "secrets are hidden for cloud providers only" {
     const cloud: config.Provider = .{ .name = "anthropic", .kind = .anthropic, .base_url = config.anthropic_url };
     const local: config.Provider = .{ .name = "lm", .kind = .openai, .base_url = "http://localhost:1234/v1" };
     const on_device: config.Provider = .{ .name = "apple", .kind = .apple };
+    const program: config.Provider = .{ .name = "claude", .kind = .cli, .command = "claude -p" };
     var cfg: config.Config = .{};
 
     const sent = try prepare(arena, &cfg, &cloud, req);
     try std.testing.expectEqualStrings("why does DB_PASSWORD=[REDACTED] ./run fail", sent.messages[0].content);
     try std.testing.expectEqual(Role.assistant, sent.messages[1].role);
+    // A program may send the text anywhere: it gets the same care as a cloud.
+    try std.testing.expectEqualStrings(sent.messages[0].content, (try prepare(arena, &cfg, &program, req)).messages[0].content);
 
     try std.testing.expectEqualStrings(req.messages[0].content, (try prepare(arena, &cfg, &local, req)).messages[0].content);
     try std.testing.expectEqualStrings(req.messages[0].content, (try prepare(arena, &cfg, &on_device, req)).messages[0].content);

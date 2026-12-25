@@ -3,8 +3,10 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const platform = @import("platform.zig");
 
-pub const Kind = enum { apple, anthropic, openai };
+/// cli: a program on this machine answers. none: no model, AI is off.
+pub const Kind = enum { apple, anthropic, openai, cli, none };
 
 pub const Provider = struct {
     name: []const u8,
@@ -18,6 +20,9 @@ pub const Provider = struct {
     api_key_env: []const u8 = "",
     /// Anthropic only: low, medium, high, xhigh, max. "none" leaves it out.
     effort: []const u8 = "low",
+    /// cli only: the command line to run.
+    /// It gets the prompt on its standard input and prints the answer.
+    command: []const u8 = "",
 
     /// True when requests stay on this machine.
     pub fn isLocal(self: *const Provider) bool {
@@ -46,8 +51,16 @@ pub fn isLocalUrl(url: []const u8) bool {
         std.mem.eql(u8, rest, "::1");
 }
 
+/// The Apple model needs a Mac. Linux starts with no model:
+/// history and the list work, AI waits until the user picks one.
+pub const default_provider = if (platform.is_mac) "apple" else "none";
+
+/// No tools and no saved session: the claude program only answers.
+/// Safe mode skips the user's CLAUDE.md, hooks and plugins. It also starts faster that way.
+pub const claude_command = "claude -p --tools \"\" --no-session-persistence --model haiku --safe-mode";
+
 pub const Config = struct {
-    provider: []const u8 = "apple",
+    provider: []const u8 = default_provider,
 
     suggest_enabled: bool = true,
     /// Ask the model when history has no answer.
@@ -101,14 +114,18 @@ const builtin = [_]Provider{
         .base_url = openai_url,
         .api_key_env = "OPENAI_API_KEY",
     },
+    // Claude Code, for a user who has it and wants no API key.
+    .{ .name = "claude", .kind = .cli, .command = claude_command },
+    .{ .name = "none", .kind = .none },
 };
 
-pub const default_text =
+pub const default_text = std.fmt.comptimePrint(
     \\# Djehuty config. Every line is optional.
     \\# Change a value with:  djehuty config set <key> <value>
     \\
-    \\# Which provider answers: apple, anthropic, openai, or a name you add below.
-    \\provider: apple
+    \\# Which provider answers: {s}anthropic, openai, claude, or a name you add below.
+    \\# "none" turns AI off. Grey text from your history and the list still work.
+    \\provider: {s}
     \\
     \\suggest:
     \\  enabled: true
@@ -140,8 +157,15 @@ pub const default_text =
     \\#     kind: openai
     \\#     base_url: http://localhost:1234/v1
     \\#     model: qwen2.5-coder-7b-instruct
+    \\#   # A program on this machine. It gets the prompt on its input and prints the answer.
+    \\#   # No API key. "claude" is ready to use, this is how to change it or add another:
+    \\#   claude:
+    \\#     command: claude -p --tools "" --no-session-persistence --model sonnet --safe-mode
+    \\#   mine:
+    \\#     kind: cli
+    \\#     command: my-program --some-flag
     \\
-;
+, .{ if (platform.is_mac) "apple, " else "", default_provider });
 
 pub const Diag = struct {
     line: usize = 0,
@@ -380,7 +404,7 @@ pub fn parse(arena: Allocator, text: []const u8, diag: *Diag) ParseError!Config 
                 if (eql(u8, key, "kind")) {
                     const s = try wantString(diag, line_no, value);
                     p.kind = std.meta.stringToEnum(Kind, s) orelse
-                        return fail(diag, line_no, "kind must be apple, anthropic or openai");
+                        return fail(diag, line_no, "kind must be apple, anthropic, openai or cli");
                 } else if (eql(u8, key, "model")) {
                     p.model = try wantString(diag, line_no, value);
                 } else if (eql(u8, key, "fast_model")) {
@@ -392,6 +416,8 @@ pub fn parse(arena: Allocator, text: []const u8, diag: *Diag) ParseError!Config 
                     p.base_url = std.mem.trimEnd(u8, s, "/");
                 } else if (eql(u8, key, "api_key_env")) {
                     p.api_key_env = try wantString(diag, line_no, value);
+                } else if (eql(u8, key, "command")) {
+                    p.command = try wantString(diag, line_no, value);
                 } else if (eql(u8, key, "effort")) {
                     const s = try wantString(diag, line_no, value);
                     const ok = for ([_][]const u8{ "low", "medium", "high", "xhigh", "max", "none" }) |e| {
@@ -407,12 +433,16 @@ pub fn parse(arena: Allocator, text: []const u8, diag: *Diag) ParseError!Config 
     cfg.providers = providers.items;
 
     const act = cfg.active() orelse return fail(diag, 0, "provider is not defined (add it under providers:)");
-    if (act.kind != .apple) {
-        if (act.model.len == 0) return fail(diag, 0, "the active provider has no model");
-        if (act.base_url.len == 0) return fail(diag, 0, "the active provider has no base_url");
-        // A key sent over plain http to another machine can be read on the way.
-        if (std.mem.startsWith(u8, act.base_url, "http://") and !act.isLocal())
-            return fail(diag, 0, "base_url must use https:// unless it points to this machine");
+    switch (act.kind) {
+        .apple, .none => {},
+        .cli => if (act.command.len == 0) return fail(diag, 0, "the active provider has no command"),
+        .anthropic, .openai => {
+            if (act.model.len == 0) return fail(diag, 0, "the active provider has no model");
+            if (act.base_url.len == 0) return fail(diag, 0, "the active provider has no base_url");
+            // A key sent over plain http to another machine can be read on the way.
+            if (std.mem.startsWith(u8, act.base_url, "http://") and !act.isLocal())
+                return fail(diag, 0, "base_url must use https:// unless it points to this machine");
+        },
     }
     return cfg;
 }

@@ -3,6 +3,8 @@
 const std = @import("std");
 const Io = std.Io;
 
+const llm = @import("../llm.zig");
+const platform = @import("../platform.zig");
 const plugin = @import("../plugin.zig");
 const config_file = @import("config_file.zig");
 const Ctx = @import("ctx.zig").Ctx;
@@ -61,42 +63,80 @@ fn askModel(ctx: *const Ctx, pairs: *Pairs) !?[]const u8 {
         \\Djehuty setup. 3 questions.
         \\
         \\1/3  Which model?
-        \\  1) Apple on-device  - private, free, works offline (default)
-        \\  2) Anthropic Claude - needs an API key
-        \\  3) OpenAI           - needs an API key
-        \\  4) Local server     - LM Studio, Ollama, llama.cpp
+        \\{s}
         \\
-    , .{});
+    , .{menu});
     const choice = try ctx.ask("Choice [1]: ", .{}) orelse return null;
     const arena = ctx.arena;
 
-    if (choice.len == 0 or eql(u8, choice, "1")) {
-        try pairs.append(arena, .{ "provider", "apple" });
-        return "";
+    // Enter takes the first line. Any other answer is one digit.
+    const n: usize = if (choice.len == 0) 1 else if (choice.len == 1 and choice[0] >= '1') choice[0] - '0' else 0;
+    if (n < 1 or n > models.len) return ctx.fail("please answer " ++ numbers, .{});
+
+    switch (models[n - 1]) {
+        .apple => {
+            try pairs.append(arena, .{ "provider", "apple" });
+            return "";
+        },
+        .anthropic, .openai => |model| {
+            try pairs.append(arena, .{ "provider", @tagName(model) });
+            return @tagName(model);
+        },
+        .cli => {
+            try pairs.append(arena, .{ "provider", "claude" });
+            return "";
+        },
+        .none => {
+            try pairs.append(arena, .{ "provider", "none" });
+            return "";
+        },
+        .local => {
+            const default_url = "http://localhost:1234/v1";
+            const url = try ctx.ask("Server URL [" ++ default_url ++ "]: ", .{}) orelse return null;
+            const model = try ctx.ask("Model name: ", .{}) orelse return null;
+            if (model.len == 0) return ctx.fail("a model name is needed", .{});
+            try pairs.append(arena, .{ "providers.local.kind", "openai" });
+            try pairs.append(arena, .{ "providers.local.base_url", if (url.len > 0) url else default_url });
+            try pairs.append(arena, .{ "providers.local.model", model });
+            try pairs.append(arena, .{ "provider", "local" });
+            return "";
+        },
     }
-    if (eql(u8, choice, "2") or eql(u8, choice, "3")) {
-        const name = if (eql(u8, choice, "2")) "anthropic" else "openai";
-        try pairs.append(arena, .{ "provider", name });
-        return name;
-    }
-    if (eql(u8, choice, "4")) {
-        const default_url = "http://localhost:1234/v1";
-        const url = try ctx.ask("Server URL [" ++ default_url ++ "]: ", .{}) orelse return null;
-        const model = try ctx.ask("Model name: ", .{}) orelse return null;
-        if (model.len == 0) return ctx.fail("a model name is needed", .{});
-        try pairs.append(arena, .{ "providers.local.kind", "openai" });
-        try pairs.append(arena, .{ "providers.local.base_url", if (url.len > 0) url else default_url });
-        try pairs.append(arena, .{ "providers.local.model", model });
-        try pairs.append(arena, .{ "provider", "local" });
-        return "";
-    }
-    return ctx.fail("please answer 1, 2, 3 or 4", .{});
 }
+
+const Model = enum { apple, anthropic, openai, local, cli, none };
+
+// The lines of question 1, in the order they are shown. The first one is the default.
+// The Apple model needs a Mac. Linux starts with no model instead.
+const models: []const Model = if (platform.is_mac)
+    &.{ .apple, .anthropic, .openai, .local, .cli, .none }
+else
+    &.{ .none, .anthropic, .openai, .local, .cli };
+const numbers = if (platform.is_mac) "1, 2, 3, 4, 5 or 6" else "1, 2, 3, 4 or 5";
+const menu: []const u8 = if (platform.is_mac)
+    \\  1) Apple on-device  - private, free, works offline (default)
+    \\  2) Anthropic Claude - needs an API key
+    \\  3) OpenAI           - needs an API key
+    \\  4) Local server     - LM Studio, Ollama, llama.cpp
+    \\  5) Claude Code      - the claude program on this Mac, no API key
+    \\  6) No AI            - grey text from your history and the list still work
+else
+    \\  1) No AI            - grey text from your history and the list still work (default)
+    \\  2) Anthropic Claude - needs an API key
+    \\  3) OpenAI           - needs an API key
+    \\  4) Local server     - LM Studio, Ollama, llama.cpp
+    \\  5) Claude Code      - the claude program on this computer, no API key
+;
 
 /// Question 2: the API key for `name`.
 fn askKey(ctx: *const Ctx, name: []const u8) !void {
     const env_name: []const u8 = if (eql(u8, name, "anthropic")) "ANTHROPIC_API_KEY" else "OPENAI_API_KEY";
     const has_env = if (ctx.env.get(env_name)) |v| v.len > 0 else false;
+    if (!platform.is_mac) {
+        // Linux has no Keychain: the key comes from the environment.
+        if (has_env) return ctx.print("\n2/3  API key. Found in ${s}.\n", .{env_name});
+        return ctx.print("\n2/3  API key. {s}\n", .{try llm.keyHint(ctx.arena, name, env_name)});
+    }
     try ctx.print("\n2/3  API key. It is stored in the macOS Keychain, not in a file.\n", .{});
     const label = if (has_env)
         try std.fmt.allocPrint(ctx.arena, "Paste the key, or press Enter to use ${s}: ", .{env_name})

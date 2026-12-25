@@ -2,23 +2,26 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const platform = @import("platform.zig");
 const sanitize = @import("sanitize.zig");
 
-pub const system_cmd =
-    \\You turn a request into one shell command for zsh on macOS.
+// The prompts name the system: a command for a Mac can fail on Linux.
+
+pub const system_cmd = std.fmt.comptimePrint(
+    \\You turn a request into one shell command for zsh on {s}.
     \\Reply with the command only. One line. No explanation, no markdown, no backticks.
-    \\Use the tools that ship with macOS (BSD ls, sed, find, grep) unless the request names another tool.
+    \\Use the tools that ship with {s} ({s} ls, sed, find, grep) unless the request names another tool.
     \\Never invent flags. If you are not sure a flag exists, pick a simpler command.
     \\Write "." for the current folder, not its full path.
     \\If the request can not be done with a command, reply with one line that starts with "# " and says why.
-;
+, .{ platform.name, platform.name, platform.tools });
 
-pub const system_suggest =
-    \\You complete a zsh command line on macOS.
+pub const system_suggest = std.fmt.comptimePrint(
+    \\You complete a zsh command line on {s}.
     \\Reply with the full finished command line. One line. Nothing else.
     \\It must start with exactly the text the user typed.
     \\Keep it short and likely. Never invent flags.
-;
+, .{platform.name});
 
 pub const system_commit =
     \\You write the subject line of a git commit message.
@@ -40,18 +43,18 @@ pub const commit_order =
     \\Write it as an order: "add", not "added" or "adds".
 ;
 
-pub const system_ask =
-    \\You are Djehuty, a terminal assistant on macOS with zsh.
+pub const system_ask = std.fmt.comptimePrint(
+    \\You are Djehuty, a terminal assistant on {s} with zsh.
     \\Answer in a few short lines. Lead with the answer.
     \\Put commands on their own lines. Plain text only, no markdown headers.
-;
+, .{platform.name});
 
-pub const system_explain =
-    \\A shell command failed on macOS with zsh.
+pub const system_explain = std.fmt.comptimePrint(
+    \\A shell command failed on {s} with zsh.
     \\Line 1: the cause, in simple words.
     \\Then: the fixed command on its own line, if there is one.
     \\Be brief. Plain text only.
-;
+, .{platform.name});
 
 /// Build the user message for a "cmd" request.
 pub fn userCmd(gpa: Allocator, request: []const u8, cwd: []const u8) Allocator.Error![]u8 {

@@ -1,8 +1,9 @@
 #!/bin/sh
-# Build a universal (Apple Silicon + Intel) release archive.
+# Build the release archives: one for macOS (Apple Silicon + Intel), two for Linux.
 # Usage: scripts/release.sh <version>      example: scripts/release.sh 0.1.0
 # Result: dist/djehuty-<version>-macos-universal.tar.gz, its sha256,
 # and dist/djehuty.rb: the Homebrew formula for that archive.
+# Also dist/djehuty-<version>-linux-aarch64.tar.gz and -linux-x86_64.tar.gz, each with its sha256.
 set -eu
 
 version=${1:?usage: scripts/release.sh <version>}
@@ -34,6 +35,18 @@ cp docs/technical.md "$out/docs/"
 tar -czf "$out.tar.gz" -C dist "$(basename "$out")"
 shasum -a 256 "$out.tar.gz" | tee "$out.tar.gz.sha256"
 
-# The formula needs the version and the checksum of this archive.
+# Linux: one program for each chip. It needs no other file from the system.
+# There is no Apple helper and nothing to sign.
+for arch in aarch64 x86_64; do
+  linux=dist/djehuty-$version-linux-$arch
+  zig build -Doptimize=safe -Dtarget=$arch-linux-musl -Dversion="$version" --prefix "dist/build-linux-$arch"
+  mkdir -p "$linux/docs"
+  cp "dist/build-linux-$arch/bin/djehuty" README.md LICENSE "$linux/"
+  cp docs/technical.md "$linux/docs/"
+  tar -czf "$linux.tar.gz" -C dist "$(basename "$linux")"
+  shasum -a 256 "$linux.tar.gz" | tee "$linux.tar.gz.sha256"
+done
+
+# The formula needs the version and the checksum of the macOS archive.
 sum=$(cut -d' ' -f1 "$out.tar.gz.sha256")
 sed -e "s/@VERSION@/$version/g" -e "s/@SHA256@/$sum/" packaging/djehuty.rb > dist/djehuty.rb
