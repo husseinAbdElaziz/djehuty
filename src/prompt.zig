@@ -39,11 +39,13 @@ pub fn userCmd(gpa: Allocator, request: []const u8, cwd: []const u8) Allocator.E
 }
 
 /// Build the user message for an inline suggestion.
+/// `around` is more about the folder, as ready-made lines. It may be empty.
 pub fn userSuggest(
     gpa: Allocator,
     buffer: []const u8,
     cwd: []const u8,
     recent: []const []const u8,
+    around: []const u8,
 ) Allocator.Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
@@ -58,7 +60,9 @@ pub fn userSuggest(
     }
     try out.appendSlice(gpa, "Folder: ");
     try out.appendSlice(gpa, cwd);
-    try out.appendSlice(gpa, "\nTyped: ");
+    try out.append(gpa, '\n');
+    try out.appendSlice(gpa, around);
+    try out.appendSlice(gpa, "Typed: ");
     try out.appendSlice(gpa, buffer);
     return out.toOwnedSlice(gpa);
 }

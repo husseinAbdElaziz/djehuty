@@ -121,6 +121,48 @@ has "menu lists package.json scripts" "$(cd $T/proj && $DJ suggest 'npm run ')" 
 has "flag suggestion" "$($DJ suggest 'git commit --am')" "ghost: end"
 has "no suggestion for nonsense" "$($DJ suggest 'qqqq')" $'ghost: \n'
 
+# ---------------------------------------------------------------- context
+# A guess must fit the place the user is in. The history has lines from other places.
+print "context"
+print -r -- ': 1700000010:0;cd gone-folder
+: 1700000011:0;cd src
+: 1700000012:0;git checkout old-branch
+: 1700000013:0;git push origin old-branch
+: 1700000014:0;npm run deploy
+: 1700000015:0;mytool alpha --fast
+: 1700000016:0;mytool alpha --slow
+: 1700000017:0;mytool beta' >> $HISTFILE
+# Commands that were run in other folders, as the daemon stores them.
+# "make deep" is what is run in one folder. "make other" was run more lately, somewhere else.
+mkdir -p $HOME/work/deep-project
+for i in 1 2 3; do
+  print -r -- "$HOME/work/deep-project"$'\t'"make deep"$'\t'"77" >> $XDG_STATE_HOME/djehuty/history.tsv
+done
+for i in 1 2 3 4 5; do
+  print -r -- "$HOME/work/other"$'\t'"make other"$'\t'"78" >> $XDG_STATE_HOME/djehuty/history.tsv
+done
+$DJ daemon restart >/dev/null
+out=$(cd $T/proj && $DJ suggest 'cd ')
+has "cd suggests a folder that is here" "$out" "ghost: src"
+hasnt "cd never suggests a folder that is not here" "$out" "gone-folder"
+out=$(cd $T/proj && $DJ suggest 'git checkout ')
+hasnt "a branch that is gone is not suggested" "$out" "old-branch"
+out=$(cd $T/proj && $DJ suggest 'git pu')
+has "git push stops before the branch" "$out" $'ghost: sh origin\n'
+out=$(cd $T/proj && $DJ suggest 'git push origin ')
+has "git push origin suggests the branch you are on, not an old one" "$out" "ghost: main"
+out=$(cd $T/proj && $DJ suggest 'npm run ')
+has "the only script is the grey text" "$out" $'ghost: build\nsource: menu'
+hasnt "a script from another project is not suggested" "$out" "deploy"
+has "the only file that fits is the grey text" "$(cd $T/proj && $DJ suggest 'cat my')" 'ghost: \ notes.md'
+out=$($DJ suggest 'mytool ')
+has "a word typed before is a row" "$out" "menu: alpha  |  history"
+has "the grey text stops where past commands differ" "$out" $'ghost: alpha\n'
+out=$(cd $T/proj && $DJ suggest 'cd deep')
+has "cd offers a folder from somewhere else" "$out" 'menu: ~/work/deep-project/  |  ~/work'
+has "what was used last comes first" "$(cd $T/proj && $DJ suggest 'ma')" $'ghost: ke other\n'
+has "but in its own folder the usual command wins" "$(cd $HOME/work/deep-project && $DJ suggest 'ma')" $'ghost: ke deep\n'
+
 # ---------------------------------------------------------------- anthropic (fake)
 print "anthropic provider"
 $DJ config set providers.mock.kind anthropic >/dev/null
@@ -260,6 +302,7 @@ wait_for "tab-42-works" 3 && ok "Tab falls back when there is no list" || bad "T
 PTY_OUT=""
 send 'zzcmd arg'
 wait_for "--from-mock" 5 && ok "model suggestion appears after a pause" || bad "model suggestion appears after a pause" $PTY_OUT
+has "a model on this Mac is told what is in the folder" "$(grep 'zzcmd arg' $T/requests.log | tail -1)" "Files here: "
 send $'\x15'
 
 PTY_OUT=""
@@ -286,6 +329,27 @@ has "command with a secret is not learned" "$($DJ suggest 'export API_T')" $'gho
 has "command with a leading space is not learned" "$($DJ suggest 'echo priv')" $'ghost: \n'
 hasnt "history file has no secret" "$(<$XDG_STATE_HOME/djehuty/history.tsv)" "abcdef1234567890"
 [[ $(stat -f %Lp $XDG_STATE_HOME/djehuty/history.tsv) == 600 ]] && ok "history file is private (600)" || bad "history file is private (600)"
+
+# An empty line shows what usually comes after the last command. Right arrow takes it.
+for i in 1 2 3; do
+  send $'print step-one\n'
+  send $'print step-$((6*7))-two\n'
+done
+send $'print sync-$((3+3))\n'
+wait_for "sync-6" 3
+PTY_OUT=""
+send $'print step-one\n'
+wait_for 'print step-$((6*7))-two' 3 && ok "an empty line shows the usual next command" || bad "an empty line shows the usual next command" $PTY_OUT
+PTY_OUT=""
+send $'\e[C\n'
+wait_for "step-42-two" 3 && ok "Right arrow takes the next command" || bad "Right arrow takes the next command" $PTY_OUT
+# A command is stored with the folder it was typed in, not the one it ended in.
+send "cd $T/proj"$'\n'
+send $'print sync-$((4+4))\n'
+wait_for "sync-8" 3
+sleep 0.2
+has "a command is stored with the folder it was typed in" "$(<$XDG_STATE_HOME/djehuty/history.tsv)" "$PWD"$'\t'"cd $T/proj"$'\t'
+send $'cd -\n'
 
 # The daemon dies while the shell is open. The shell must not care.
 $DJ daemon stop >/dev/null
@@ -378,7 +442,30 @@ check() {
   _DJ_SEQ=7; BUFFER='git st'; CURSOR=$#BUFFER; _DJ_GHOST=""
   exec {fd}<<<$'s\t6\told\thistory\t\ns\t7\tatus\thistory\t\t2\ts\tstatus\t\ta\\\\b\\tc'
   _dj_on_data $fd
-  print -r -- "two:[$_DJ_GHOST][$_DJ_ITEMS][$_DJ_DESCS[1]]"
+  print -r -- "two:[$_DJ_GHOST][${_DJ_LIST[1]//$'\x02'/|}]"
+  # The answer of today: one field for each row.
+  _DJ_SEQ=11; BUFFER='git st'; CURSOR=$#BUFFER; _DJ_GHOST=""
+  exec {fd}<<<$'s\t11\tatus\thistory\tp\t2\ts\x02status\x02\x02a\\\\b\\tc\ts\x02stash\x02\x02'
+  _dj_on_data $fd
+  print -r -- "rows:[$_DJ_GHOST][$#_DJ_LIST][${_DJ_LIST[1]//$'\x02'/|}]"
+  # One more letter: the rows that do not fit any more go away at once.
+  _dj_filter "stat"; print -r -- "kept:[$#_DJ_LIST][${${_DJ_LIST[1]#*$'\x02'}%%$'\x02'*}]"
+  # A folder somewhere else stays when the letters are anywhere in its name.
+  _DJ_LIST=($'d\x02work-here/\x02\x02folder' $'j\x02~/far/Work-a/\x02Work-a/\x02~/far' $'j\x02~/x/other/\x02other/\x02~/work' $'F\x02wor\x02\x02file')
+  _dj_filter "wor"; print -r -- "jump:[${(j:,:)${(@)${(@)_DJ_LIST#*$'\x02'}%%$'\x02'*}}]"
+  # Letters that mean something in a pattern are just letters here.
+  _DJ_LIST=($'F\x02a\\ b.txt\x02a b.txt\x02file' $'F\x02a*c\x02\x02file' $'F\x02abc\x02\x02file')
+  _dj_filter 'a\ '; print -r -- "odd1:[$#_DJ_LIST]"
+  _DJ_LIST=($'F\x02a[1].txt\x02\x02file' $'F\x02a*c\x02\x02file' $'F\x02abc\x02\x02file')
+  _dj_filter 'a*'; print -r -- "odd2:[$#_DJ_LIST]"
+  # What the plugin asks: the last two fields are the shell and the flags.
+  functions[_dj_send_real]=$functions[_dj_send]
+  _dj_send() { print -r -- "asks:[${1##*$'\t'}]" }
+  _dj_clear_all; BUFFER='cd pro'; CURSOR=$#BUFFER
+  _dj_on_init; _DJ_SEEN=""; _dj_redraw
+  cdpath=(/tmp); _dj_on_init; _DJ_SEEN=""; _dj_redraw; cdpath=()
+  _dj_on_init
+  functions[_dj_send]=$functions[_dj_send_real]
   # A line that comes in two parts must not make the shell wait.
   _dj_clear_all; _DJ_SEQ=8; BUFFER=ls; CURSOR=2
   # The second part is sent only after the first one was read. No timing is involved.
@@ -404,7 +491,13 @@ EOS
 out=$(LC_ALL=en_US.UTF-8 zsh -f -i $T/plug.zsh ${PLUGIN:-$ROOT/shell/djehuty.zsh} $T 2>&1 </dev/null)
 has "the word length from the socket is never run as code" "$out" "safe2"
 has "a row with non-ASCII letters replaces the right word" "$out" "insert:[cat résumé.txt ]"
-has "two answers in one read: the new one wins" "$out" $'two:[atus][status][a\\b\tc]'
+has "two answers in one read: the new one wins" "$out" $'two:[atus][s|status||a\\b\tc]'
+has "an answer with one field for each row is read" "$out" $'rows:[atus][2][s|status||a\\b\tc]'
+has "typing on narrows the list at once" "$out" "kept:[1][status]"
+has "a folder somewhere else stays in the list by its name" "$out" "jump:[work-here/,~/far/Work-a/]"
+has "odd letters do not confuse the list" "$out" "odd1:[1]"$'\n'"odd2:[1]"
+has "the plugin asks for the list in the new format" "$out" "asks:[p]"
+has "the plugin says when cd can go anywhere" "$out" "asks:[pc]"
 has "half an answer does not block the shell" "$out" "part1:[]"
 has "the rest of the answer completes it" "$out" "part2:[ -la]"
 has "a late answer does not show after Ctrl-G" "$out" "late:[ls -la][]"

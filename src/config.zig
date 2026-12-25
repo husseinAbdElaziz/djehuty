@@ -58,6 +58,8 @@ pub const Config = struct {
     min_chars: u32 = 4,
     /// Show sub-commands and flags under the prompt.
     hints: bool = true,
+    /// On an empty line, show the command that usually comes after the last one.
+    suggest_next: bool = true,
 
     /// Hide secrets before a cloud request.
     redact: bool = true,
@@ -116,6 +118,8 @@ pub const default_text =
     \\  min_chars: 4
     \\  # Show the drop-down list under the cursor (sub-commands, flags, files, branches).
     \\  hints: true
+    \\  # On an empty line, show the command you usually run after the last one.
+    \\  next: true
     \\
     \\privacy:
     \\  # Hide passwords, tokens and keys before a cloud request.
@@ -355,6 +359,8 @@ pub fn parse(arena: Allocator, text: []const u8, diag: *Diag) ParseError!Config 
                     cfg.suggest_ai = try wantBool(diag, line_no, value);
                 } else if (eql(u8, key, "hints")) {
                     cfg.hints = try wantBool(diag, line_no, value);
+                } else if (eql(u8, key, "next")) {
+                    cfg.suggest_next = try wantBool(diag, line_no, value);
                 } else if (eql(u8, key, "debounce_ms")) {
                     cfg.debounce_ms = try wantInt(diag, line_no, value, 0, 10_000);
                 } else if (eql(u8, key, "min_chars")) {

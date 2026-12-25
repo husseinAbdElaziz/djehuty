@@ -1,0 +1,307 @@
+# Djehuty: technical details
+
+The short version is in the [README](../README.md). This page has the rest.
+
+- [How it works](#how-it-works)
+- [What it suggests](#what-it-suggests)
+- [How it picks](#how-it-picks)
+- [Commands](#commands)
+- [Settings](#settings)
+- [Providers](#providers)
+- [Privacy](#privacy)
+- [Speed](#speed)
+- [Other ways to install](#other-ways-to-install)
+- [Troubleshooting](#troubleshooting)
+- [Limits of this version](#limits-of-this-version)
+- [Development](#development)
+
+## How it works
+
+```
+zsh plugin  --unix socket-->  djehuty daemon  -->  history + specs   (about 0.1 ms)
+                                              -->  model, after you pause typing
+djehuty ask / cmd / explain / chat  -->  provider (Apple helper, or HTTPS)
+```
+
+- One small daemon per user. It starts by itself and holds history and the model session.
+- The plugin talks to it over a socket. No process is started per key press.
+- A message is one line of text, with tabs between its parts. The code is in `src/wire.zig`.
+- The Apple model is reached through `djehuty-apple`, a small Swift program (the model has no C API).
+- When the daemon starts, it also reads your zsh history file. So it knows your habits from the first minute.
+
+Where it keeps things:
+
+| Place | What is there |
+| --- | --- |
+| `~/.config/djehuty/config.yaml` | your settings |
+| `~/.local/state/djehuty/history.tsv` | the commands it learned from, each with the folder it was typed in |
+| `~/.local/state/djehuty/daemon.sock` | the socket between the shell and the daemon |
+| `~/.local/state/djehuty/plugin.zsh` | the zsh plugin that `~/.zshrc` loads |
+| macOS Keychain | API keys |
+
+`XDG_CONFIG_HOME` and `XDG_STATE_HOME` move the two folders, when they are set.
+
+## What it suggests
+
+The keys are in the [README](../README.md#use-it).
+
+| You type | You get |
+| --- | --- |
+| `git ch` | grey `eckout`, and a list under the cursor: `checkout`, `cherry-pick`, ... |
+| `git checkout `, `cd `, `cat src/`, `npm run ` | branches, folders, files, scripts |
+| `git push ` | grey `origin`. After it, grey name of the branch you are on. |
+| `git add ` | the files git sees as changed |
+| `gco `, `gp ` or any other alias | the list of the real command (`git checkout`, `git push`) |
+| `ssh `, `make ` | hosts from `~/.ssh/config`, targets from the `Makefile` |
+| `cd dje` | also folders in other places that you work in a lot |
+| A tool djehuty has no spec for, then a space | the words you typed there before |
+| Nothing, right after a command | grey text: the command you usually run after it. Shown only when it is a sure guess. |
+| `find files bigger than 1 GB`, then Ctrl-G | the line becomes a real command. You review it, then press Enter. |
+| `djehuty ask how do I undo the last commit` | a short answer |
+| `git diff \| djehuty ask review this` | piped text becomes part of the question |
+| `djehuty explain` | why the last command failed, and the fix |
+| `make 2>&1 \| djehuty explain` | the same, with the real error output |
+| `djehuty chat` | a chat in the terminal |
+
+Sub-commands and flags come from built-in specs of 27 tools: git, docker, docker-compose, kubectl, npm, pnpm, yarn, brew, cargo, zig, gh, go, make, ssh, curl, tar, terraform, aws, python, python3, pip, pip3, node, launchctl, defaults, open and djehuty itself.
+
+Each row of the list has an icon for what it is:
+
+| Icon | The row is |
+| --- | --- |
+| `$` | a program |
+| `›` | a sub-command |
+| `-` | a flag |
+| `·` | a file |
+| `▸` | a folder |
+| `*` | a git branch |
+| `●` | the branch you are on |
+| `@` | a git remote, or an ssh host |
+| `▶` | a script (`npm run`, `make`) |
+| `↺` | a line or a word from your history |
+| `↗` | a folder somewhere else |
+
+- The part you already typed is colored.
+- The picked row is marked.
+- A bar on the right shows where you are in a long list.
+- The list filters at once as you type.
+- What you use most comes first: whole lines from your history on top, then the other rows by how much you use them here.
+- A key does what it did before when no list is open. Up and Down walk the shell history, Tab is the normal completion.
+
+## How it picks
+
+Every command in your history gets a weight. The heaviest one wins.
+
+1. **Lately and often.** What you ran a minute ago counts most. Old habits still count a little.
+2. **This folder, this project.** A command you run in this folder, or in this git project, goes up here.
+3. **What you just ran.** After `git add .` you mostly run `git commit`. Each open shell is tracked on its own.
+4. **Only as far as it is likely right.** The grey text stops where your past commands start to differ. `git checkout ` stays short when you switch between many branches.
+5. **Only what can work here.** No `cd` to a folder that is not here, no `cat` of a file from another project, no branch that this repo does not have, no `npm run` script that this `package.json` does not have, no `git push origin` of a branch you are not on.
+
+The model is asked last: only when your history and the specs have no answer, and only after you stop typing for a moment.
+
+Where the code is: `src/history.zig` (the weights), `src/daemon/check.zig` (what can work here), `src/menu.zig` (the list).
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `djehuty init` | sets djehuty up (3 questions) |
+| `djehuty ask <question>` | answers a question |
+| `djehuty cmd <request>` | turns plain English into a command (in the shell: Ctrl-G) |
+| `djehuty explain` | explains why the last command failed. `--rerun` runs it again to read its output. |
+| `djehuty chat` | a chat in the terminal |
+| `djehuty config show \| get <key> \| set <key> <value> \| path` | reads and changes the settings |
+| `djehuty key set <provider> \| delete <provider> \| status` | API keys in the Keychain |
+| `djehuty daemon start \| stop \| restart \| status` | the background process |
+| `djehuty doctor` | checks the setup. Shows what leaves this Mac. |
+| `djehuty version` | prints the version |
+
+## Settings
+
+The file is `~/.config/djehuty/config.yaml`. Every line in it is optional.
+
+```sh
+djehuty config show                      # all settings, with comments
+djehuty config set suggest.next false    # change one
+```
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `provider` | `apple` | Who answers: `apple`, `anthropic`, `openai`, or a name you add. |
+| `suggest.enabled` | `true` | Grey text and the list. `false` turns both off. |
+| `suggest.ai` | `true` | Ask the model when your history has no match. |
+| `suggest.debounce_ms` | `350` | Wait this long after the last key before the model is asked. |
+| `suggest.min_chars` | `4` | Do not ask the model for shorter lines. |
+| `suggest.hints` | `true` | Show the list under the cursor. |
+| `suggest.next` | `true` | On an empty line, show the command you usually run after the last one. |
+| `privacy.redact` | `true` | Hide passwords, tokens and keys before a cloud request. |
+| `privacy.cloud_suggestions` | `false` | Let inline suggestions use a cloud provider. |
+| `providers.<name>.kind` | | The API the server speaks: `apple`, `anthropic` or `openai`. |
+| `providers.<name>.base_url` | | Where the server is. |
+| `providers.<name>.model` | | The model for `ask`, `chat`, `explain` and `cmd`. |
+| `providers.<name>.fast_model` | | The model for inline suggestions. Empty means: use `model`. |
+| `providers.<name>.api_key_env` | | The name of the environment variable that holds the key. |
+| `providers.<name>.effort` | `low` | Anthropic only: `low`, `medium`, `high`, `xhigh`, `max`. `none` leaves it out. |
+
+The look and the keys are set with environment variables. Put them before the djehuty line in `~/.zshrc`.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `DJEHUTY_TRANSLATE_KEY` | `^G` | The key that turns English into a command. |
+| `DJEHUTY_MENU` | `1` | `0` turns the list off. |
+| `DJEHUTY_MENU_ROWS` | `8` | How many rows the list shows. |
+| `DJEHUTY_GHOST_STYLE` | `fg=8` | The style of the grey text. |
+| `DJEHUTY_MENU_BG` | `236` | The color of the list. |
+| `DJEHUTY_MENU_FG` | `252` | The color of the names. |
+| `DJEHUTY_MENU_DIM` | `245` | The color of the descriptions. |
+| `DJEHUTY_MENU_MATCH` | `222` | The color of the part you typed. |
+| `DJEHUTY_MENU_SELECTED_BG` | `61` | The color of the picked row. |
+| `DJEHUTY_MENU_SELECTED_FG` | `255` | The color of the text in the picked row. |
+| `DJEHUTY_SOCKET` | | Another place for the socket. |
+| `DJEHUTY_APPLE_HELPER` | | Another place for the `djehuty-apple` program. |
+
+Colors are numbers from the 256 color table.
+
+## Providers
+
+Apple on-device is the default. To change:
+
+```sh
+djehuty config set provider anthropic
+djehuty key set anthropic          # paste the key; it goes to the macOS Keychain
+```
+
+| Provider | Needs | Default model |
+| --- | --- | --- |
+| `apple` | Apple Intelligence turned on | on-device model |
+| `anthropic` | API key (`ANTHROPIC_API_KEY` or Keychain) | `claude-opus-5-6`, and `claude-haiku-5-5` for inline suggestions |
+| `openai` | API key (`OPENAI_API_KEY` or Keychain) | `gpt-5-mini` |
+| your own | a server with the OpenAI API | you choose |
+
+A key in the environment variable wins over the one in the Keychain.
+
+A local server:
+
+```sh
+djehuty config set providers.lmstudio.base_url http://localhost:1234/v1
+djehuty config set providers.lmstudio.model qwen2.5-coder-7b-instruct
+djehuty config set provider lmstudio
+```
+
+No model at all? Grey text from your history and the list still work. Only Ctrl-G, `ask`, `explain` and `chat` need a model.
+
+## Privacy
+
+With the default settings:
+
+- The default model runs on your Mac. No account. No telemetry. No network.
+- `djehuty doctor` prints exactly what leaves your Mac with the current settings.
+
+With a cloud provider:
+
+- API keys live in the macOS Keychain. Never in a file, never in a command argument.
+- Before a cloud request, passwords, tokens, keys and `user:password@` URLs are replaced with `[REDACTED]`. This is a best effort filter, not a guarantee: do not paste secrets on purpose.
+- **What you type at the prompt is never sent to a cloud provider**, unless you set `privacy.cloud_suggestions` to `true`. Then each suggestion also sends the folder path and your last 5 commands. With the default, inline suggestions with a cloud provider use history and built-in specs only.
+- A cloud model is never told the git branch or the file names of your folder.
+
+With a local server:
+
+- A server on `localhost` counts as "on this Mac": nothing is hidden for it. If your local server forwards to a cloud, that promise does not hold.
+- A model on this Mac is also told the git branch and up to 30 file names of the folder you are in.
+
+What is stored:
+
+- Commands that contain a secret, and commands that start with a space, are not remembered.
+- A remembered command is stored with the folder it was typed in. That is how "this folder" works. The file stays on your Mac.
+- The socket, history and config are readable only by you (modes 600 / 700).
+- Model output can not send escape codes to your terminal: control bytes are removed.
+
+## Speed
+
+Measured on an Apple Silicon Mac.
+
+| What | Result | Measured with |
+| --- | --- | --- |
+| Suggestion round trip, 20,000 commands in history | about 0.08 ms average, 0.2 ms p99 | `zig build bench -Doptimize=fast` |
+| The shell shows an answer with a 40 row list | about 0.6 ms | a timer inside a real zsh line editor |
+| Loading the plugin in a new shell | about 4 ms | `zig build bench -Doptimize=fast` |
+
+- The test types lines of all kinds: commands, flags, files, git names.
+- It fails when p99 goes over 10 ms, or the plugin load goes over 5 ms. CI runs it too.
+
+Why it is fast:
+
+- One daemon holds everything in memory. No process is started per key press.
+- Files and folders the list needs are kept in memory and checked with one cheap look at the disk.
+- `PATH` and `git status` are read in the background.
+- The model is asked only after you stop typing for 350 ms. Nothing else waits for it.
+
+### How much typing it saves
+
+`zig build replay -- ~/.zsh_history` plays your own history back. It types each of the last commands letter by letter, takes the grey text whenever it is right, and counts the key presses. It prints numbers only, never a command.
+
+On one real history of about 22,000 commands, with the last 2,500 played back:
+
+- 47% fewer key presses with Right arrow only.
+- 52% fewer with Alt-F too.
+
+## Other ways to install
+
+The [README](../README.md#install) uses `scripts/install-local.sh`. It needs Zig 0.17.1 and the Xcode command line tools.
+
+- **By hand:** `zig build -Doptimize=safe --prefix ~/.local`, then `djehuty init`.
+- **Without the Apple model** (an older macOS, or no Swift): add `-Dapple-helper=false`. The install script does this by itself when the helper does not build. Pick another provider then.
+- **Into another folder:** `PREFIX=/some/dir scripts/install-local.sh`.
+- **One binary for Apple Silicon and Intel:** `scripts/release.sh 0.1.0` writes `dist/djehuty-0.1.0-macos-universal.tar.gz`.
+- **Homebrew:** `packaging/djehuty.rb` is a formula. It is not published yet.
+
+## Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| No grey text | `djehuty doctor`, then `djehuty daemon restart` |
+| "the model is not available" | Turn on Apple Intelligence in System Settings, or pick another provider |
+| Clash with zsh-autosuggestions | Use one of the two. Both draw grey text after the cursor. |
+| Ctrl-G is taken | `export DJEHUTY_TRANSLATE_KEY='^X^G'` before the djehuty line in `~/.zshrc` |
+| Tab or the arrow keys act strange with another plugin (fzf-tab ...) | Put the djehuty line last in `~/.zshrc`. Each key falls back to what it did before when no list is open. |
+| No list wanted | `export DJEHUTY_MENU=0` before the djehuty line, or `djehuty config set suggest.hints false` |
+| No grey text on an empty line wanted | `djehuty config set suggest.next false` |
+| List colors | See the variables in [Settings](#settings). Set them before the djehuty line. |
+| Grey text is hard to see | `export DJEHUTY_GHOST_STYLE='fg=244'` |
+
+### Remove everything
+
+1. Delete the saved keys: `djehuty key delete <provider>`.
+2. Run `scripts/install-local.sh --uninstall`. It stops the daemon and removes the two programs.
+3. Delete the djehuty line from `~/.zshrc`.
+4. Delete `~/.config/djehuty` and `~/.local/state/djehuty`.
+
+## Limits of this version
+
+- macOS and zsh only.
+- The list is drawn by the shell under the cursor line. It is not a floating window. Icons are plain characters, not pictures.
+- Sub-commands and flags come from 27 built-in tool specs. Other tools get files, folders, program names, and the words you typed there before.
+- `explain` sees the output of a failed command only when you pipe it in, or with `explain --rerun` (which runs the command again).
+
+## Development
+
+Where things are:
+
+| Folder | What is in it |
+|---|---|
+| `src/cli/` | one file per group of commands (`ask`, `config`, `doctor`, ...) |
+| `src/daemon/` | the background process: suggestions, history on disk, git status |
+| `src/menu/` | the drop-down list: one file per kind of row (files, git, ...) |
+| `src/llm/` | the model providers and the HTTP code they share |
+| `src/**/name.test.zig` | unit tests, next to the code they test |
+| `shell/djehuty.zsh` | the zsh plugin |
+
+```sh
+zig build test                    # unit tests
+zig build e2e                     # real daemon + real interactive zsh + fake cloud server
+zig build bench -Doptimize=fast   # speed limits
+zig build replay -- ~/.zsh_history   # how many key presses the grey text saves on your own history (prints numbers only)
+zig build test --fuzz             # fuzz the parsers
+scripts/release.sh 0.1.0          # universal binary in dist/
+```

@@ -9,7 +9,6 @@ const List = base.List;
 const Sources = base.Sources;
 const extends = base.extends;
 const inList = base.inList;
-const readSmall = base.readSmall;
 const words = @import("shell_words.zig");
 
 /// Sub-commands that work on changed files.
@@ -17,8 +16,24 @@ pub fn showsChanged(sub: []const u8) bool {
     return inList(&.{ "add", "restore", "diff" }, sub);
 }
 
-/// The folder that holds refs/ for the repo around `cwd`. Null outside a repo.
-fn findGitDir(arena: Allocator, io: Io, cwd: []const u8) Allocator.Error!?Repo {
+/// Top folder of the git project around `cwd`: the first folder upwards with a ".git" in it.
+/// A piece of `cwd`. Empty when there is none.
+pub fn projectRoot(io: Io, cwd: []const u8) []const u8 {
+    if (cwd.len == 0 or cwd[0] != '/') return "";
+    var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    var at: []const u8 = cwd;
+    var depth: usize = 0;
+    while (depth < 40) : (depth += 1) {
+        const dot_git = std.fmt.bufPrint(&buf, "{s}/.git", .{at}) catch return "";
+        if (Io.Dir.cwd().statFile(io, dot_git, .{})) |_| return at else |_| {}
+        at = std.fs.path.dirname(at) orelse return "";
+    }
+    return "";
+}
+
+/// The repo around `cwd`. Null outside a repo.
+pub fn findRepo(arena: Allocator, src: Sources, cwd: []const u8) Allocator.Error!?Repo {
+    const io = src.io;
     if (cwd.len == 0 or cwd[0] != '/') return null;
     var at: []const u8 = cwd;
     var depth: usize = 0;
@@ -28,14 +43,14 @@ fn findGitDir(arena: Allocator, io: Io, cwd: []const u8) Allocator.Error!?Repo {
             var git_dir: []const u8 = dot_git;
             if (st.kind != .directory) {
                 // A worktree or submodule: the file points to the real folder.
-                const text = readSmall(arena, io, dot_git) orelse return null;
+                const text = src.read(arena, dot_git) orelse return null;
                 const line = std.mem.trim(u8, text, " \t\r\n");
                 if (!std.mem.startsWith(u8, line, "gitdir: ")) return null;
                 git_dir = try std.fs.path.resolve(arena, &.{ at, line["gitdir: ".len..] });
             }
             var common = git_dir;
             const common_file = try std.fs.path.join(arena, &.{ git_dir, "commondir" });
-            if (readSmall(arena, io, common_file)) |text| {
+            if (src.read(arena, common_file)) |text| {
                 common = try std.fs.path.resolve(arena, &.{ git_dir, std.mem.trim(u8, text, " \t\r\n") });
             }
             return .{ .root = at, .git = git_dir, .common = common };
@@ -45,17 +60,15 @@ fn findGitDir(arena: Allocator, io: Io, cwd: []const u8) Allocator.Error!?Repo {
     return null;
 }
 
-fn collectRefs(arena: Allocator, io: Io, refs_dir: []const u8, sub: []const u8, depth: usize, out: *std.ArrayList([]const u8)) Allocator.Error!void {
+fn collectRefs(arena: Allocator, src: Sources, refs_dir: []const u8, sub: []const u8, depth: usize, out: *std.ArrayList([]const u8)) Allocator.Error!void {
     if (depth > 6 or out.items.len > 2000) return;
     const path = try std.fs.path.join(arena, &.{ refs_dir, sub });
-    var dir = Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return;
-    defer dir.close(io);
-    var it = dir.iterate();
-    while (it.next(io) catch null) |entry| {
-        if (entry.name.len == 0 or entry.name[0] == '.') continue;
-        const name = if (sub.len > 0) try std.fmt.allocPrint(arena, "{s}/{s}", .{ sub, entry.name }) else try arena.dupe(u8, entry.name);
-        if (entry.kind == .directory) {
-            try collectRefs(arena, io, refs_dir, name, depth + 1, out);
+    const entries = src.list(arena, path) orelse return;
+    for (entries) |entry| {
+        if (entry.name[0] == '.') continue;
+        const name = if (sub.len > 0) try std.fmt.allocPrint(arena, "{s}/{s}", .{ sub, entry.name }) else entry.name;
+        if (entry.is_dir) {
+            try collectRefs(arena, src, refs_dir, name, depth + 1, out);
         } else if (!std.mem.endsWith(u8, name, ".lock")) {
             try out.append(arena, name);
         }
@@ -65,7 +78,7 @@ fn collectRefs(arena: Allocator, io: Io, refs_dir: []const u8, sub: []const u8, 
 /// What comes after a git sub-command. Returns true when a file name makes no sense here.
 pub fn addGit(list: *List, src: Sources, sub: []const u8, args: usize, partial: []const u8, strong: *bool) Allocator.Error!bool {
     const arena = list.arena;
-    const repo = try findGitDir(arena, src.io, src.cwd) orelse return false;
+    const repo = try findRepo(arena, src, src.cwd) orelse return false;
 
     if (inList(&.{ "push", "pull", "fetch" }, sub)) {
         const sure = !std.mem.eql(u8, sub, "fetch");
@@ -101,7 +114,7 @@ pub fn addGit(list: *List, src: Sources, sub: []const u8, args: usize, partial: 
 
 fn addRemotes(list: *List, src: Sources, common: []const u8, partial: []const u8) Allocator.Error!void {
     const arena = list.arena;
-    const text = readSmall(arena, src.io, try std.fs.path.join(arena, &.{ common, "config" })) orelse return;
+    const text = src.read(arena, try std.fs.path.join(arena, &.{ common, "config" })) orelse return;
     var names: std.ArrayList([]const u8) = .empty;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
@@ -153,25 +166,28 @@ fn addChanged(list: *List, src: Sources, root: []const u8, sub: []const u8, part
 
 const CurrentPlace = enum { first, last, keep };
 
-const Repo = struct {
+pub const Repo = struct {
     /// Top folder of the working tree.
     root: []const u8,
     git: []const u8,
     common: []const u8,
 };
 
+/// The branch the repo is on. Empty when it is on no branch.
+pub fn currentBranch(arena: Allocator, src: Sources, dirs: Repo) Allocator.Error![]const u8 {
+    const head = src.read(arena, try std.fs.path.join(arena, &.{ dirs.git, "HEAD" })) orelse return "";
+    const line = std.mem.trim(u8, head, " \t\r\n");
+    const marker = "ref: refs/heads/";
+    return if (std.mem.startsWith(u8, line, marker)) line[marker.len..] else "";
+}
+
 fn addBranches(list: *List, src: Sources, dirs: Repo, partial: []const u8, place: CurrentPlace) Allocator.Error!void {
     const arena = list.arena;
-
-    var current: []const u8 = "";
-    if (readSmall(arena, src.io, try std.fs.path.join(arena, &.{ dirs.git, "HEAD" }))) |head| {
-        const line = std.mem.trim(u8, head, " \t\r\n");
-        if (std.mem.startsWith(u8, line, "ref: refs/heads/")) current = line["ref: refs/heads/".len..];
-    }
+    const current = try currentBranch(arena, src, dirs);
 
     var names: std.ArrayList([]const u8) = .empty;
-    try collectRefs(arena, src.io, try std.fs.path.join(arena, &.{ dirs.common, "refs", "heads" }), "", 0, &names);
-    if (readSmall(arena, src.io, try std.fs.path.join(arena, &.{ dirs.common, "packed-refs" }))) |text| {
+    try collectRefs(arena, src, try std.fs.path.join(arena, &.{ dirs.common, "refs", "heads" }), "", 0, &names);
+    if (src.read(arena, try std.fs.path.join(arena, &.{ dirs.common, "packed-refs" }))) |text| {
         var lines = std.mem.splitScalar(u8, text, '\n');
         while (lines.next()) |line| {
             const marker = " refs/heads/";

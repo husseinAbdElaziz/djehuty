@@ -3,135 +3,273 @@ const testing = std.testing;
 const history = @import("history.zig");
 const max_entries = history.max_entries;
 const History = history.History;
+const Query = history.Query;
 
-test "newest and lastUse" {
-    var h = History.init(std.testing.allocator);
+/// The grey text for `prefix`, or "" when there is none.
+fn guess(h: *History, prefix: []const u8, q: Query) []const u8 {
+    return h.predict(prefix, q) orelse "";
+}
+
+fn run(h: *History, cmd: []const u8, cwd: []const u8) !?u32 {
+    return h.record(.{ .cmd = cmd, .cwd = cwd });
+}
+
+/// Run the commands one after the other in one shell.
+fn runAll(h: *History, cmds: []const []const u8) !?u32 {
+    var prev: ?u32 = null;
+    for (cmds) |cmd| prev = try h.record(.{ .cmd = cmd, .prev = prev });
+    return prev;
+}
+
+test "the command used last wins" {
+    var h = History.init(testing.allocator);
     defer h.deinit();
-    try h.add("git status", "/a");
-    try h.add("git push origin main", "/a");
-    try h.add("git stash", "/a");
-    try h.add("ls -la", "/a");
-    try h.add("git status", "/a");
+    _ = try run(&h, "git status", "/a");
+    _ = try run(&h, "git stash pop", "/a");
+    _ = try run(&h, "ls -la", "/a");
+    try testing.expectEqualStrings("ash pop", guess(&h, "git st", .{}));
+    _ = try run(&h, "git status", "/a");
+    try testing.expectEqualStrings("atus", guess(&h, "git st", .{}));
+    try testing.expect(h.predict("zzz", .{}) == null);
+    // The full command is not a suggestion for itself.
+    try testing.expect(h.predict("ls -la", .{}) == null);
+    try testing.expect(h.predict("", .{}) == null);
+}
 
-    var out: [2][]const u8 = undefined;
-    try std.testing.expectEqual(@as(usize, 2), h.newest("git ", &out));
-    try std.testing.expectEqualStrings("git status", out[0]);
-    try std.testing.expectEqualStrings("git stash", out[1]);
-    try std.testing.expectEqual(@as(usize, 0), h.newest("zz", &out));
-    try std.testing.expectEqual(@as(usize, 2), h.newest("", &out));
-    try std.testing.expectEqualStrings("ls -la", out[1]);
+test "a habit wins over one old use, a fresh use wins over the habit" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    _ = try run(&h, "docker compose down", "");
+    for (0..20) |_| {
+        _ = try run(&h, "docker compose up -d", "");
+        _ = try run(&h, "ls", "");
+    }
+    _ = try run(&h, "docker compose logs -f", "");
+    // 30 other commands later the one-time "logs" has faded, the habit has not.
+    var buf: [16]u8 = undefined;
+    for (0..30) |i| _ = try run(&h, try std.fmt.bufPrint(&buf, "echo {d}", .{i}), "");
+    try testing.expectEqualStrings("up -d", guess(&h, "docker compose ", .{}));
+    _ = try run(&h, "docker compose down", "");
+    try testing.expectEqualStrings("down", guess(&h, "docker compose ", .{}));
+}
 
-    var scores = [_]u64{ 0, 0, 0, 0 };
-    h.lastUse("git ", &.{ "push", "stash", "status", "rebase" }, &scores);
-    try std.testing.expect(scores[2] > scores[1] and scores[1] > scores[0]);
-    try std.testing.expectEqual(@as(u64, 0), scores[3]);
+test "the grey text stops where past commands differ" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    _ = try run(&h, "git commit -m \"fix the list\"", "");
+    _ = try run(&h, "git commit -m \"add a test\"", "");
+    _ = try run(&h, "git commit -m \"speed up typing\"", "");
+    // All three agree up to the quote. No message is likely enough to be shown after it.
+    try testing.expectEqualStrings("ommit -m \"", guess(&h, "git c", .{}));
+    // At the point where they differ, the first piece of the likeliest one is still shown.
+    try testing.expectEqualStrings("speed", guess(&h, "git commit -m \"", .{}));
+    // One command alone is shown whole.
+    _ = try run(&h, "kubectl get pods -n prod", "");
+    try testing.expectEqualStrings("ctl get pods -n prod", guess(&h, "kube", .{}));
+    // A folder is a piece of its own: the sure part of a path comes first.
+    _ = try run(&h, "cat src/menu.zig", "");
+    _ = try run(&h, "cat src/main.zig", "");
+    _ = try run(&h, "cat src/wire.zig", "");
+    try testing.expectEqualStrings("rc/", guess(&h, "cat s", .{}));
+}
 
-    // A folder counts with or without its last slash. The first word works too.
-    try h.add("cd src/", "/a");
-    var folder = [_]u64{ 0, 0 };
-    h.lastUse("cd ", &.{ "src", "docs" }, &folder);
-    try std.testing.expect(folder[0] > 0 and folder[1] == 0);
-    var first = [_]u64{ 0, 0, 0 };
-    h.lastUse("", &.{ "git", "ls", "gzip" }, &first);
-    try std.testing.expect(first[0] > first[1] and first[1] > 0 and first[2] == 0);
+test "what came after the last command comes first" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    for (0..3) |_| _ = try runAll(&h, &.{ "git add .", "git commit", "make test", "git checkout main" });
+    const add = try h.record(.{ .cmd = "git add ." });
+    // "git checkout main" is newer, but "git commit" is what follows "git add .".
+    try testing.expectEqualStrings("ommit", guess(&h, "git c", .{ .prev = add }));
+    try testing.expectEqualStrings("heckout main", guess(&h, "git c", .{}));
+}
+
+test "the same folder wins over newer" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    _ = try run(&h, "npm run dev", "/web");
+    _ = try run(&h, "npm run build:ios", "/app");
+    try testing.expectEqualStrings(" dev", guess(&h, "npm run", .{ .cwd = "/web" }));
+    try testing.expectEqualStrings(" build:ios", guess(&h, "npm run", .{ .cwd = "/other" }));
+    // A command run in the project counts in all its folders.
+    _ = try h.record(.{ .cmd = "zig build e2e", .cwd = "/repo/src", .root = "/repo" });
+    _ = try h.record(.{ .cmd = "zig build bench", .cwd = "/elsewhere" });
+    try testing.expectEqualStrings("e2e", guess(&h, "zig build ", .{ .cwd = "/repo/test", .root = "/repo" }));
+    try testing.expectEqualStrings("bench", guess(&h, "zig build ", .{ .cwd = "/tmp" }));
+}
+
+const OnlySrc = struct {
+    fn ok(_: *anyopaque, line: []const u8) bool {
+        return std.mem.indexOf(u8, line, "docs") == null;
+    }
+};
+
+test "a guess that can not work here is skipped" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    _ = try run(&h, "cd src", "");
+    _ = try run(&h, "cd docs", "");
+    var unused: u8 = 0;
+    const check: history.Check = .{ .ctx = &unused, .func = OnlySrc.ok };
+    try testing.expectEqualStrings("docs", guess(&h, "cd ", .{}));
+    try testing.expectEqualStrings("src", guess(&h, "cd ", .{ .check = check }));
+    try testing.expect(h.predict("cd d", .{ .check = check }) == null);
+}
+
+test "next: a sure guess for an empty line" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    var last = try runAll(&h, &.{ "git add .", "git commit", "git add .", "git commit" });
+    // Two times is not enough to be sure.
+    const add = try h.record(.{ .cmd = "git add .", .prev = last });
+    try testing.expect(h.next(.{ .prev = add }) == null);
+    last = try h.record(.{ .cmd = "git commit", .prev = add });
+    const again = try h.record(.{ .cmd = "git add .", .prev = last });
+    try testing.expectEqualStrings("git commit", h.next(.{ .prev = again }).?);
+    // Nothing is known about what comes after a new command, or without a last command.
+    const new = try h.record(.{ .cmd = "make test" });
+    try testing.expect(h.next(.{ .prev = new }) == null);
+    try testing.expect(h.next(.{}) == null);
+    // It must come at least every second time.
+    for (0..2) |_| _ = try runAll(&h, &.{ "git add .", "git status" });
+    for (0..2) |_| _ = try runAll(&h, &.{ "git add .", "git diff" });
+    try testing.expect(h.next(.{ .prev = again }) == null);
+}
+
+test "words, and the heaviest lines on the way" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    _ = try run(&h, "git status", "");
+    _ = try run(&h, "git push origin main", "");
+    _ = try run(&h, "git stash", "");
+    _ = try run(&h, "git stash pop", "");
+    _ = try run(&h, "ls -la", "");
+    _ = try run(&h, "git status", "");
+
+    var out: [history.WordIter.max_lines][]const u8 = undefined;
+    var all = h.words("git ", 4, .{});
+    while (all.next()) |_| {}
+    const lines = all.lines(&out);
+    try testing.expectEqual(@as(usize, 3), lines.len);
+    try testing.expectEqualStrings("git status", lines[0]);
+    try testing.expectEqualStrings("git stash pop", lines[1]);
+    var none = h.words("zz", 0, .{});
+    while (none.next()) |_| {}
+    try testing.expectEqual(@as(usize, 0), none.lines(&out).len);
+
+    // "stash" and "stash pop" are the same next word.
+    var it = h.words("git s", 4, .{});
+    const stash = it.next().?;
+    try testing.expectEqualStrings("stash", stash.text);
+    const status = it.next().?;
+    try testing.expectEqualStrings("status", status.text);
+    try testing.expect(it.next() == null);
+    try testing.expect(status.w > stash.w);
+    // The first word works too.
+    var first = h.words("l", 0, .{});
+    try testing.expectEqualStrings("ls", first.next().?.text);
+}
+
+test "jump finds the folders used most" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    for (0..3) |_| _ = try run(&h, "ls", "/work/tools/Djehuty");
+    _ = try run(&h, "ls", "/old/djehuty-backup");
+    _ = try run(&h, "ls", "/work/other");
+    var spots: [4]history.Spot = undefined;
+    try testing.expectEqual(@as(usize, 2), h.jump("dje", &spots));
+    try testing.expectEqualStrings("/work/tools/Djehuty", spots[0].path);
+    try testing.expectEqualStrings("/old/djehuty-backup", spots[1].path);
+    try testing.expectEqual(@as(usize, 0), h.jump("nothing", &spots));
 }
 
 test "import skips commands with a secret" {
-    var h = History.init(std.testing.allocator);
+    var h = History.init(testing.allocator);
     defer h.deinit();
-    try h.importZsh(": 1:0;docker login -u bob -p hunter2 reg.io\n: 2:0;docker ps -a\nexport DB_PASSWORD=hunter2\n");
-    try std.testing.expectEqual(@as(usize, 1), h.entries.items.len);
-    try std.testing.expectEqualStrings("docker ps -a", h.suggest("docker", "").?);
+    try h.importZsh(": 1:0;docker login -u bob -p hunter2 reg.io\n: 2:0;docker ps -a\nexport DB_PASSWORD=hunter2\n", null);
+    try testing.expectEqual(@as(usize, 1), h.entries.items.len);
+    try testing.expectEqualStrings(" ps -a", guess(&h, "docker", .{}));
 }
 
 test "history stays bounded and keeps the newest" {
-    var h = History.init(std.testing.allocator);
+    var h = History.init(testing.allocator);
     defer h.deinit();
     var buf: [32]u8 = undefined;
+    var prev: ?u32 = null;
     for (0..max_entries + 10) |i| {
-        try h.add(try std.fmt.bufPrint(&buf, "cmd-{d} run", .{i}), "/tmp");
+        prev = try h.record(.{ .cmd = try std.fmt.bufPrint(&buf, "cmd-{d} run", .{i}), .cwd = "/tmp", .prev = prev });
     }
-    try std.testing.expect(h.entries.items.len <= max_entries);
-    try std.testing.expect(h.suggest("cmd-0 ", "") == null);
+    try testing.expect(h.entries.items.len <= max_entries);
+    try testing.expectEqual(h.entries.items.len, h.order.items.len);
+    try testing.expect(h.predict("cmd-0 ", .{}) == null);
     const newest = try std.fmt.bufPrint(&buf, "cmd-{d} run", .{max_entries + 9});
-    try std.testing.expectEqualStrings(newest, h.suggest(newest[0 .. newest.len - 2], "").?);
+    try testing.expectEqualStrings("un", guess(&h, newest[0 .. newest.len - 2], .{}));
     // The index still points at the right entries.
-    try h.add(newest, "/tmp");
-    try std.testing.expectEqual(@as(u32, 2), h.entries.items[h.index.get(newest).?].count);
-}
-
-test "suggest picks the newest match" {
-    var h = History.init(std.testing.allocator);
-    defer h.deinit();
-    try h.add("git status", "/a");
-    try h.add("git stash pop", "/a");
-    try h.add("ls -la", "/a");
-    try std.testing.expectEqualStrings("git stash pop", h.suggest("git st", "/x").?);
-    try h.add("git status", "/a");
-    try std.testing.expectEqualStrings("git status", h.suggest("git st", "/x").?);
-    try std.testing.expect(h.suggest("zzz", "/x") == null);
-    // The full command is not a suggestion for itself.
-    try std.testing.expect(h.suggest("ls -la", "/x") == null);
-    try std.testing.expect(h.suggest("", "/x") == null);
-}
-
-test "same folder wins over newer" {
-    var h = History.init(std.testing.allocator);
-    defer h.deinit();
-    try h.add("npm run dev", "/web");
-    try h.add("npm run build:ios", "/app");
-    try std.testing.expectEqualStrings("npm run dev", h.suggest("npm run", "/web").?);
-    try std.testing.expectEqualStrings("npm run build:ios", h.suggest("npm run", "/other").?);
+    const id = (try h.record(.{ .cmd = newest, .cwd = "/tmp" })).?;
+    try testing.expectEqual(@as(u32, 2), h.entries.items[id].count);
+    // So do the records of what follows what, and of what runs where.
+    var follows = h.follows.iterator();
+    while (follows.next()) |kv| {
+        try testing.expect(kv.key_ptr.* < h.entries.items.len);
+        for (kv.value_ptr.list.items) |f| try testing.expect(f.next < h.entries.items.len);
+    }
+    for (h.places.list.items) |p| {
+        for (p.uses.items) |u| try testing.expect(u.id < h.entries.items.len);
+    }
+    _ = guess(&h, "cmd-", .{ .cwd = "/tmp", .prev = id });
 }
 
 test "private and tiny commands are skipped" {
-    var h = History.init(std.testing.allocator);
+    var h = History.init(testing.allocator);
     defer h.deinit();
-    try h.add(" export SECRET=1", "/a");
-    try h.add("l", "/a");
-    try std.testing.expectEqual(@as(usize, 0), h.entries.items.len);
+    try testing.expect(try run(&h, " export SECRET=1", "/a") == null);
+    try testing.expect(try run(&h, "l", "/a") == null);
+    try testing.expectEqual(@as(usize, 0), h.entries.items.len);
 }
 
 test "import zsh history" {
-    var h = History.init(std.testing.allocator);
+    var h = History.init(testing.allocator);
     defer h.deinit();
     try h.importZsh(": 1700000000:0;git status\n" ++
         ": 1700000001:2;echo one \\\n" ++
         "two\n" ++
         "plain command\n" ++
         ": > old.log; date\n" ++
-        ": 1700000002:0;caf\x83\xe3\x83\x89\n");
-    try std.testing.expectEqualStrings("git status", h.suggest("git", "").?);
-    try std.testing.expectEqualStrings("echo one \ntwo", h.suggest("echo", "").?);
-    try std.testing.expectEqualStrings("plain command", h.suggest("plain", "").?);
+        ": 1700000002:0;caf\x83\xe3\x83\x89\n", null);
+    try testing.expectEqualStrings(" status", guess(&h, "git", .{}));
+    // Only the first line of a command with many lines is shown.
+    try testing.expectEqualStrings(" one", guess(&h, "echo", .{}));
+    try testing.expectEqualStrings(" command", guess(&h, "plain", .{}));
     // A plain line that starts like a time stamp is kept whole.
-    try std.testing.expectEqualStrings(": > old.log; date", h.suggest(": >", "").?);
-    try std.testing.expectEqualStrings("café", h.suggest("caf", "").?);
+    try testing.expectEqualStrings(" old.log; date", guess(&h, ": >", .{}));
+    try testing.expectEqualStrings("é", guess(&h, "caf", .{}));
 }
 
 test "recent returns newest first" {
-    var h = History.init(std.testing.allocator);
+    var h = History.init(testing.allocator);
     defer h.deinit();
-    try h.add("aa", "");
-    try h.add("bb", "");
-    try h.add("cc", "");
-    try h.add("aa", "");
+    _ = try run(&h, "aa", "");
+    _ = try run(&h, "bb", "");
+    _ = try run(&h, "cc", "");
+    _ = try run(&h, "aa", "");
     var out: [2][]const u8 = undefined;
-    try std.testing.expectEqual(@as(usize, 2), h.recent(&out));
-    try std.testing.expectEqualStrings("aa", out[0]);
-    try std.testing.expectEqualStrings("cc", out[1]);
+    try testing.expectEqual(@as(usize, 2), h.recent(&out));
+    try testing.expectEqualStrings("aa", out[0]);
+    try testing.expectEqualStrings("cc", out[1]);
 }
 
 test "fuzz import" {
-    try std.testing.fuzz({}, fuzzOne, .{});
+    try testing.fuzz({}, fuzzOne, .{});
 }
 
-fn fuzzOne(_: void, smith: *std.testing.Smith) !void {
-    var h = History.init(std.testing.allocator);
+fn fuzzOne(_: void, smith: *testing.Smith) !void {
+    var h = History.init(testing.allocator);
     defer h.deinit();
     var buf: [512]u8 = undefined;
     const n = smith.valueRangeAtMost(u16, 0, buf.len);
     smith.bytes(buf[0..n]);
-    try h.importZsh(buf[0..n]);
-    _ = h.suggest(buf[0..@min(n, 3)], "/x");
+    try h.importZsh(buf[0..n], null);
+    const prefix = buf[0..@min(n, 3)];
+    if (h.predict(prefix, .{ .cwd = "/x" })) |text| try testing.expect(text.len > 0);
+    var it = h.words(prefix, 0, .{});
+    while (it.next()) |word| try testing.expect(word.text.len > 0);
 }

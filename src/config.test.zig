@@ -29,6 +29,15 @@ test "empty file gives defaults" {
     const cfg = try parse(arena_state.allocator(), "", &diag);
     try std.testing.expectEqualStrings("apple", cfg.provider);
     try std.testing.expectEqual(@as(usize, 3), cfg.providers.len);
+    try std.testing.expect(cfg.suggest_next);
+}
+
+test "the guess for an empty line can be turned off" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var diag: Diag = .{};
+    const cfg = try parse(arena_state.allocator(), "suggest:\n  next: false\n", &diag);
+    try std.testing.expect(!cfg.suggest_next);
 }
 
 test "custom provider" {

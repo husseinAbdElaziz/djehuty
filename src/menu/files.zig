@@ -30,28 +30,17 @@ pub fn addPaths(list: *List, src: Sources, partial: []const u8, folders_only: bo
         return;
     if (real_dir.len == 0 or real_dir[0] != '/') return;
 
-    var dir = Io.Dir.cwd().openDir(src.io, real_dir, .{ .iterate = true }) catch return;
-    defer dir.close(src.io);
-
-    const Found = struct { name: []const u8, is_dir: bool };
+    const entries = src.list(arena, real_dir) orelse return;
+    const Found = base.DirItem;
     var found: std.ArrayList(Found) = .empty;
-    var it = dir.iterate();
-    var count: usize = 0;
-    while (it.next(src.io) catch null) |entry| {
-        count += 1;
-        if (count > base.max_dir_entries) break;
+    for (entries) |entry| {
         const name = entry.name;
         // Hidden files show only when the user asks for them with a dot.
-        if (name.len == 0 or (name[0] == '.' and (prefix.len == 0 or prefix[0] != '.'))) continue;
+        if (name[0] == '.' and (prefix.len == 0 or prefix[0] != '.')) continue;
         if (!std.ascii.startsWithIgnoreCase(name, prefix)) continue;
         if (words.hasControl(name)) continue;
-        var is_dir = entry.kind == .directory;
-        if (entry.kind == .sym_link) {
-            // A link to a folder acts like a folder.
-            if (dir.statFile(src.io, name, .{})) |st| is_dir = st.kind == .directory else |_| {}
-        }
-        if (folders_only and !is_dir) continue;
-        try found.append(arena, .{ .name = try arena.dupe(u8, name), .is_dir = is_dir });
+        if (folders_only and !entry.is_dir) continue;
+        try found.append(arena, entry);
     }
     std.mem.sort(Found, found.items, {}, struct {
         fn lt(_: void, a: Found, b: Found) bool {

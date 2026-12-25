@@ -60,4 +60,10 @@ pub fn build(b: *std.Build) void {
     bench.addArtifactArg(exe);
     bench.has_side_effects = true;
     b.step("bench", "Measure suggestion and startup speed").dependOn(&bench.step);
+
+    // How good is the grey text? Plays a real history back: zig build replay -- ~/.zsh_history
+    const replay_mod = b.createModule(.{ .root_source_file = b.path("src/replay.zig"), .target = target, .optimize = .fast });
+    const replay = b.addRunArtifact(b.addExecutable(.{ .name = "djehuty-replay", .root_module = replay_mod }));
+    replay.addPassthruArgs();
+    b.step("replay", "Measure how many key presses the grey text saves on a real history").dependOn(&replay.step);
 }

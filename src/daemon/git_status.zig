@@ -1,15 +1,20 @@
 //! "git status" for the drop-down list, without slowing typing down.
-//! git runs in the background. A key press waits for it only a short time,
-//! and an answer is used again for two seconds.
+//! git runs in the background. A key press waits for it only a short time.
+//! An answer is used again for two seconds. After that git runs again,
+//! and the old answer is shown when git is not done in time.
 
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
-/// A key press waits this long for git.
+/// A key press waits this long for git when there is nothing to show yet.
 const max_wait_ms = 250;
+/// With an old answer to fall back on, it waits only this long. Nobody feels that.
+const short_wait_ms = 40;
 /// An answer is used again for this long.
 const keep_ms = 2000;
+/// An answer older than this is not shown any more.
+const too_old_ms = 60_000;
 /// A git that runs longer than this is stopped. A huge repo can take seconds.
 const give_up_s = 10;
 
@@ -22,6 +27,8 @@ pub const Cache = struct {
     at: ?Io.Timestamp = null,
     /// The folder git is running for right now. Null when no git runs.
     asked: ?[]const u8 = null,
+    /// True when a key press already waited for the git that runs now. One wait is enough.
+    waited: bool = false,
     done: Io.Condition = .init,
     tasks: Io.Group = .init,
     /// Asks git. A test puts its own function here.
@@ -40,9 +47,13 @@ pub const Cache = struct {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
 
-        if (!self.fresh(io, cwd) and !self.runsFor(cwd) and self.start(gpa, io, cwd)) {
-            // We started git, so we wait for it. But not for long.
-            const deadline: Io.Timeout = .{ .deadline = .fromNow(io, .{ .raw = .fromMilliseconds(max_wait_ms), .clock = .awake }) };
+        const age = self.ageOf(io, cwd);
+        if (age >= keep_ms and !self.runsFor(cwd)) _ = self.start(gpa, io, cwd);
+        // Wait for git. But not for long, and only once per run.
+        if (self.runsFor(cwd) and !self.waited) {
+            self.waited = true;
+            const wait_ms: i64 = if (age >= too_old_ms) max_wait_ms else short_wait_ms;
+            const deadline: Io.Timeout = .{ .deadline = .fromNow(io, .{ .raw = .fromMilliseconds(wait_ms), .clock = .awake }) };
             while (self.runsFor(cwd)) {
                 self.done.waitTimeout(io, &self.mutex, deadline) catch |err| {
                     // A stop request is given only once. Hand it back to our caller.
@@ -52,13 +63,23 @@ pub const Cache = struct {
             }
         }
         // git may still be at work in a slow repo. Then the last answer has to do.
-        if (!std.mem.eql(u8, self.cwd, cwd)) return null;
+        if (self.ageOf(io, cwd) >= too_old_ms) return null;
         return arena.dupe(u8, self.text orelse return null) catch null;
     }
 
-    fn fresh(self: *const Cache, io: Io, cwd: []const u8) bool {
-        const at = self.at orelse return false;
-        return std.mem.eql(u8, self.cwd, cwd) and at.untilNow(io, .awake).toMilliseconds() < keep_ms;
+    /// Start git now, so the answer is there when the user gets to "git add ".
+    pub fn warm(self: *Cache, gpa: Allocator, io: Io, cwd: []const u8) void {
+        if (cwd.len == 0 or cwd[0] != '/') return;
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        if (self.ageOf(io, cwd) >= keep_ms and !self.runsFor(cwd)) _ = self.start(gpa, io, cwd);
+    }
+
+    /// How old the answer for `cwd` is, in milliseconds. Very big when there is none.
+    fn ageOf(self: *const Cache, io: Io, cwd: []const u8) i64 {
+        const at = self.at orelse return std.math.maxInt(i64);
+        if (!std.mem.eql(u8, self.cwd, cwd)) return std.math.maxInt(i64);
+        return at.untilNow(io, .awake).toMilliseconds();
     }
 
     fn runsFor(self: *const Cache, cwd: []const u8) bool {
@@ -74,6 +95,7 @@ pub const Cache = struct {
         };
         // A git that still runs for another folder is not stopped. Its answer is dropped.
         self.asked = copy;
+        self.waited = false;
         return true;
     }
 

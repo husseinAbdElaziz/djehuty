@@ -247,12 +247,12 @@ test "history puts the last used on top" {
     defer f.deinit();
     var h = History.init(testing.allocator);
     defer h.deinit();
-    try h.add("git commit -m wip", "/x");
-    try h.add("git stash", "/x");
-    try h.add("git push origin main", "/x");
+    _ = try h.record(.{ .cmd = "git commit -m wip", .cwd = "/x" });
+    _ = try h.record(.{ .cmd = "git stash", .cwd = "/x" });
+    _ = try h.record(.{ .cmd = "git push origin main", .cwd = "/x" });
 
     var m = try f.menu("git ");
-    try applyHistory(f.arena.allocator(), &m, &h, "git ");
+    try applyHistory(f.arena.allocator(), &m, &h, "git ", .{});
     // Whole lines first (newest first), then sub-commands by last use.
     try expectTexts(m, &.{ "push origin main", "commit -m wip", "push", "stash", "commit", "status", "checkout", "add" });
     try testing.expectEqualStrings("git push origin main", m.items[0].display);
@@ -263,7 +263,7 @@ test "history puts the last used on top" {
 
     // The word being typed is replaced, so the text starts at that word.
     m = try f.menu("git pu");
-    try applyHistory(f.arena.allocator(), &m, &h, "git pu");
+    try applyHistory(f.arena.allocator(), &m, &h, "git pu", .{});
     try expectTexts(m, &.{ "push origin main", "push" });
     try testing.expectEqual(@as(usize, 2), m.token_len);
 }
@@ -277,11 +277,137 @@ test "a sure guess stays above the history" {
     try f.write(".git/refs/heads/feat/test123", "abc\n");
     var h = History.init(testing.allocator);
     defer h.deinit();
-    try h.add("git push origin main", "/x");
+    _ = try h.record(.{ .cmd = "git push origin main", .cwd = "/x" });
 
     var m = try f.menu("git push origin ");
-    try applyHistory(f.arena.allocator(), &m, &h, "git push origin ");
+    try applyHistory(f.arena.allocator(), &m, &h, "git push origin ", .{});
     try expectTexts(m, &.{ "feat/test123", "main" });
+}
+
+test "words typed before become rows" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    for ([_][]const u8{ "mytool alpha --fast", "mytool alpha --slow", "mytool beta", "mytool a;b", "mytool a;b" }) |cmd| {
+        _ = try h.record(.{ .cmd = cmd, .cwd = "/x" });
+    }
+
+    // We know nothing about "mytool". The history does.
+    var m = try f.menu("mytool ");
+    try testing.expect(m.open);
+    try applyHistory(f.arena.allocator(), &m, &h, "mytool ", .{});
+    var learned: usize = 0;
+    for (m.items) |it| {
+        if (it.kind != .learned) continue;
+        learned += 1;
+        // Typed twice. "beta" was typed once: that can be a typo.
+        // "a;b" would change the command: it is never a row.
+        try testing.expectEqualStrings("alpha", it.text);
+    }
+    try testing.expectEqual(@as(usize, 1), learned);
+}
+
+test "no rows from the history where the names come from the project" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.write(".git/HEAD", "ref: refs/heads/main\n");
+    try f.write(".git/refs/heads/main", "abc\n");
+    try f.write(".git/refs/heads/dev", "abc\n");
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    // A branch of another repo.
+    for (0..3) |_| _ = try h.record(.{ .cmd = "git checkout elsewhere", .cwd = "/x" });
+
+    var m = try f.menu("git checkout ");
+    try testing.expect(!m.open);
+    try testing.expect(m.exact);
+    try applyHistory(f.arena.allocator(), &m, &h, "git checkout ", .{});
+    for (m.items) |it| try testing.expect(it.kind != .learned);
+}
+
+/// Says no to every line with "gone" in it.
+fn noGone(_: *anyopaque, line: []const u8) bool {
+    return std.mem.indexOf(u8, line, "gone") == null;
+}
+
+test "a line that can not work here is not a row" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.write("src/main.zig", "x");
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    _ = try h.record(.{ .cmd = "cd gone/deep", .cwd = "/x" });
+    _ = try h.record(.{ .cmd = "cd src/menu", .cwd = "/x" });
+
+    var unused: u8 = 0;
+    var m = try f.menu("cd ");
+    try applyHistory(f.arena.allocator(), &m, &h, "cd ", .{ .check = .{ .ctx = &unused, .func = noGone } });
+    try expectTexts(m, &.{ "src/menu", "src/" });
+}
+
+test "cd offers folders from somewhere else" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.write("work-here/x", "x");
+    try f.write("far/work-a/x", "x");
+    try f.write("far/my work/x", "x");
+    const arena = f.arena.allocator();
+
+    // Two letters are needed. And only "cd" can jump.
+    try testing.expectEqualStrings("", (try f.menu("cd w")).jump);
+    try testing.expectEqualStrings("", (try f.menu("cat wo")).jump);
+    try testing.expectEqualStrings("", (try f.menu("cd ./wo")).jump);
+    var m = try f.menu("cd wo");
+    try testing.expectEqualStrings("wo", m.jump);
+
+    const src: menu.Sources = .{ .io = testing.io, .cwd = f.root, .home = f.root };
+    try menu.addJumps(arena, &m, src, &.{
+        .{ .path = try std.fs.path.join(arena, &.{ f.root, "far", "work-a" }), .w = 3 },
+        .{ .path = try std.fs.path.join(arena, &.{ f.root, "far", "my work" }), .w = 2 },
+        // Gone by now.
+        .{ .path = try std.fs.path.join(arena, &.{ f.root, "far", "work-gone" }), .w = 2 },
+        // The folder we are in.
+        .{ .path = f.root, .w = 1 },
+        // Right below us: it is a row already.
+        .{ .path = try std.fs.path.join(arena, &.{ f.root, "work-here" }), .w = 1 },
+    });
+    try expectTexts(m, &.{ "work-here/", "~/far/work-a/", "~/far/my\\ work/" });
+    try testing.expectEqual(menu.Kind.jump, m.items[1].kind);
+    try testing.expectEqualStrings("work-a/", m.items[1].display);
+    try testing.expectEqualStrings("~/far", m.items[1].desc);
+}
+
+test "the part all rows share" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.write("README.md", "x");
+    try f.write("notes.md", "x");
+    try f.write("notes.txt", "x");
+
+    var m = try f.menu("cat REA");
+    try testing.expectEqualStrings("DME.md", menu.commonRest(&m, "REA").?);
+    m = try f.menu("cat no");
+    try testing.expectEqualStrings("tes.", menu.commonRest(&m, "no").?);
+    // Nothing more is shared.
+    m = try f.menu("cat notes.");
+    try testing.expect(menu.commonRest(&m, "notes.") == null);
+    // The file is found without looking at big and small letters. The grey text can not fix them.
+    m = try f.menu("cat rea");
+    try testing.expectEqual(@as(usize, 1), m.items.len);
+    try testing.expect(menu.commonRest(&m, "rea") == null);
+    // No rows.
+    m = try f.menu("cat zz");
+    try testing.expect(menu.commonRest(&m, "zz") == null);
+
+    // A dot alone is a whole word: the folder here. "git add ." must stay as it is.
+    try f.write(".gitignore", "x");
+    try f.write(".gitattributes", "x");
+    m = try f.menu("cat .");
+    try testing.expectEqual(@as(usize, 2), m.items.len);
+    try testing.expect(menu.commonRest(&m, ".") == null);
+    m = try f.menu("cat .g");
+    try testing.expectEqualStrings("it", menu.commonRest(&m, ".g").?);
 }
 
 test "package.json scripts" {
@@ -293,6 +419,11 @@ test "package.json scripts" {
     try testing.expectEqualStrings("tsc -p .", m.items[0].desc);
     try testing.expectEqualStrings("test", m.items[1].text);
     for (m.items) |it| try testing.expect(!std.mem.eql(u8, it.text, "bad name"));
+    // After "run" only a script fits.
+    try testing.expect(m.exact and !m.open);
+    // "yarn build" runs a script too, but "yarn add" is yarn's own. We do not know all of those.
+    const short = try f.menu("yarn ");
+    try testing.expect(!short.exact and short.open);
 }
 
 test "nothing for an empty line or an open quote" {

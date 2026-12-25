@@ -18,9 +18,15 @@ const paths_mod = @import("paths.zig");
 const Paths = paths_mod.Paths;
 const plugin = @import("plugin.zig");
 const wire = @import("wire.zig");
+const FsCache = @import("fscache.zig").FsCache;
+const Ai = @import("daemon/ai.zig").Ai;
 const GitCache = @import("daemon/git_status.zig").Cache;
+const Sessions = @import("daemon/sessions.zig").Sessions;
 const store = @import("daemon/store.zig");
 const suggest = @import("daemon/suggest.zig");
+
+/// The PATH list is read again after this many seconds.
+const commands_keep_s = 60;
 
 var stop_flag: std.atomic.Value(bool) = .init(false);
 
@@ -39,14 +45,21 @@ pub const Daemon = struct {
     history: History,
     history_mutex: Io.Mutex = .init,
     history_file: ?Io.File = null,
+    /// What each open shell ran last. Guarded by `history_mutex`.
+    sessions: Sessions = .{},
 
     /// Program names from PATH, for the drop-down list.
     commands: menu.CommandIndex = .{},
     commands_mutex: Io.Mutex = .init,
     commands_loaded: ?Io.Timestamp = null,
+    /// True while PATH is read in the background.
+    commands_busy: bool = false,
+    commands_ready: Io.Condition = .init,
 
     /// Last "git status" answer. Typing a file name asks for it on every key.
     git: GitCache = .{},
+    /// Small files and folder listings the list needs on every key.
+    fs: FsCache,
 
     group: Io.Group = .init,
     started: Io.Timestamp,
@@ -60,6 +73,36 @@ pub const Daemon = struct {
         // A cloud provider only sees key presses when the user said yes.
         if (!p.isLocal() and !self.cfg.cloud_suggestions) return null;
         return p;
+    }
+
+    /// The program names for the list. Call with `commands_mutex` held.
+    /// An old list is still given out, while PATH is read again in the background:
+    /// reading it takes too long for a key press. Only the very first list is waited for.
+    pub fn commandNames(self: *Daemon) []const []const u8 {
+        const io = self.io;
+        const old = if (self.commands_loaded) |t| t.untilNow(io, .awake).toSeconds() > commands_keep_s else true;
+        if (old and !self.commands_busy) {
+            self.commands_busy = true;
+            self.group.concurrent(io, readCommands, .{self}) catch {
+                self.commands_busy = false;
+            };
+        }
+        while (self.commands_loaded == null and self.commands_busy) self.commands_ready.waitUncancelable(io, &self.commands_mutex);
+        return self.commands.names;
+    }
+
+    fn readCommands(self: *Daemon) void {
+        const io = self.io;
+        const fresh = menu.CommandIndex.scan(self.gpa, io, self.env.get("PATH") orelse "") catch null;
+        self.commands_mutex.lockUncancelable(io);
+        defer self.commands_mutex.unlock(io);
+        if (fresh) |index| {
+            self.commands.deinit();
+            self.commands = index;
+        }
+        self.commands_loaded = Io.Clock.awake.now(io);
+        self.commands_busy = false;
+        self.commands_ready.broadcast(io);
     }
 };
 
@@ -101,15 +144,27 @@ pub fn run(
         .cfg = cfg,
         .engine = llm.Engine.init(gpa, io, env, cfg),
         .history = History.init(gpa),
+        .fs = .{ .gpa = gpa },
         .started = Io.Clock.awake.now(io),
     };
     defer d.history.deinit();
+    defer d.sessions.deinit(gpa);
     defer d.commands.deinit();
     defer d.git.deinit(gpa, io);
+    defer d.fs.deinit();
     defer d.engine.deinit();
 
     store.loadHistory(&d) catch {};
     defer if (d.history_file) |f| f.close(io);
+    // Read PATH now, so the list is there before the first key press.
+    {
+        d.commands_mutex.lockUncancelable(io);
+        defer d.commands_mutex.unlock(io);
+        d.commands_busy = true;
+        d.group.concurrent(io, Daemon.readCommands, .{&d}) catch {
+            d.commands_busy = false;
+        };
+    }
 
     // Let go of the folder the first shell was in. Its disk could not be ejected otherwise.
     // All our paths are full paths, and HISTFILE was read above.
@@ -160,9 +215,12 @@ pub const Conn = struct {
     stream: net.Stream,
     writer: net.Stream.Writer,
     write_mutex: Io.Mutex = .init,
-    ai: ?Io.Future(void) = null,
+    ai: Ai = .{},
     /// Tasks that wait for a stopped model request to really end.
     reapers: Io.Group = .init,
+    /// The folder the last line came from, and how much of it is the path of its project.
+    root_cwd: []u8 = &.{},
+    root_len: usize = 0,
 
     pub fn sendLine(self: *Conn, line: []const u8) void {
         const io = self.d.io;
@@ -184,26 +242,38 @@ pub const Conn = struct {
         try w.flush();
     }
 
-    /// Stop the model request, without waiting for it.
+    /// Stop a model request, without waiting for it.
     /// A slow DNS lookup can not be interrupted, and typing must not wait for it.
-    pub fn dropAi(self: *Conn) void {
+    pub fn reap(self: *Conn, fut: Io.Future(void)) void {
         const io = self.d.io;
-        const fut = self.ai orelse return;
-        self.ai = null;
-        self.reapers.concurrent(io, reap, .{ io, fut }) catch {
+        self.reapers.concurrent(io, stopTask, .{ io, fut }) catch {
             var f = fut;
             f.cancel(io);
         };
     }
 
-    fn reap(io: Io, fut: Io.Future(void)) void {
+    fn stopTask(io: Io, fut: Io.Future(void)) void {
         var f = fut;
         f.cancel(io);
     }
 
-    fn cancelAi(self: *Conn) void {
-        if (self.ai) |*task| task.cancel(self.d.io);
-        self.ai = null;
+    /// Top folder of the git project around `cwd`. Empty when there is none.
+    /// A shell stays in one folder while a line is typed, so the answer is kept.
+    /// The plugin opens a new connection after every command: nothing here gets old.
+    pub fn rootFor(self: *Conn, cwd: []const u8) []const u8 {
+        if (self.root_cwd.len == 0 or !std.mem.eql(u8, self.root_cwd, cwd)) {
+            const len = menu.projectRoot(self.d.io, cwd).len;
+            const copy = self.d.gpa.dupe(u8, cwd) catch return cwd[0..len];
+            self.d.gpa.free(self.root_cwd);
+            self.root_cwd = copy;
+            self.root_len = len;
+        }
+        return cwd[0..self.root_len];
+    }
+
+    fn close(self: *Conn) void {
+        self.ai.close(self);
+        self.d.gpa.free(self.root_cwd);
     }
 };
 
@@ -216,8 +286,7 @@ fn handle(d: *Daemon, stream: net.Stream) void {
     var wbuf: [8192]u8 = undefined;
     var reader = stream.reader(io, rbuf);
     var conn: Conn = .{ .d = d, .stream = stream, .writer = stream.writer(io, &wbuf) };
-    defer conn.reapers.cancel(io);
-    defer conn.cancelAi();
+    defer conn.close();
 
     while (true) {
         // A line that does not fit ends the connection.
@@ -236,9 +305,9 @@ fn dispatch(conn: *Conn, line: []const u8) error{ Quit, OutOfMemory }!void {
     const f = wire.split(line);
     const op = f.get(0);
     if (std.mem.eql(u8, op, "s")) {
-        try suggest.onSuggest(conn, f.get(1), f.get(2), f.get(3), f.get(4));
+        try suggest.onSuggest(conn, f.get(1), f.get(2), f.get(3), f.get(4), f.get(5), f.get(6));
     } else if (std.mem.eql(u8, op, "x")) {
-        try store.onExecuted(d, f.get(1), f.get(2), f.get(3));
+        try store.onExecuted(d, f.get(1), f.get(2), f.get(3), f.get(4));
     } else if (std.mem.eql(u8, op, "v")) {
         var buf: [128]u8 = undefined;
         conn.sendLine(std.fmt.bufPrint(&buf, "v\t{s}", .{build_options.version}) catch return);

@@ -7,13 +7,12 @@ const base = @import("base.zig");
 const List = base.List;
 const Sources = base.Sources;
 const extends = base.extends;
-const readSmall = base.readSmall;
 const isSafe = @import("shell_words.zig").isSafe;
 const sanitize = @import("../sanitize.zig");
 
 pub fn addSshHosts(list: *List, src: Sources, partial: []const u8) Allocator.Error!void {
     const arena = list.arena;
-    const text = readSmall(arena, src.io, try std.fs.path.join(arena, &.{ src.home, ".ssh", "config" })) orelse return;
+    const text = src.read(arena, try std.fs.path.join(arena, &.{ src.home, ".ssh", "config" })) orelse return;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
         var words = std.mem.tokenizeAny(u8, raw, " \t\r=");
@@ -30,8 +29,8 @@ pub fn addSshHosts(list: *List, src: Sources, partial: []const u8) Allocator.Err
 pub fn addMakeTargets(list: *List, src: Sources, partial: []const u8) Allocator.Error!void {
     const arena = list.arena;
     if (src.cwd.len == 0) return;
-    const text = readSmall(arena, src.io, try std.fs.path.join(arena, &.{ src.cwd, "Makefile" })) orelse
-        readSmall(arena, src.io, try std.fs.path.join(arena, &.{ src.cwd, "makefile" })) orelse return;
+    const text = src.read(arena, try std.fs.path.join(arena, &.{ src.cwd, "Makefile" })) orelse
+        src.read(arena, try std.fs.path.join(arena, &.{ src.cwd, "makefile" })) orelse return;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
         if (line.len == 0 or !std.ascii.isAlphanumeric(line[0])) continue;
@@ -47,7 +46,7 @@ pub fn addMakeTargets(list: *List, src: Sources, partial: []const u8) Allocator.
 pub fn addScripts(list: *List, src: Sources, partial: []const u8) Allocator.Error!void {
     const arena = list.arena;
     if (src.cwd.len == 0) return;
-    const text = readSmall(arena, src.io, try std.fs.path.join(arena, &.{ src.cwd, "package.json" })) orelse return;
+    const text = src.read(arena, try std.fs.path.join(arena, &.{ src.cwd, "package.json" })) orelse return;
     const value = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch return;
     if (value != .object) return;
     const scripts = value.object.get("scripts") orelse return;

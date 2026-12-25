@@ -40,7 +40,15 @@ pub const CommandIndex = struct {
         self.* = .{};
     }
 
+    /// Read PATH again, in place.
     pub fn load(self: *CommandIndex, gpa: Allocator, io: Io, path_env: []const u8) Allocator.Error!void {
+        const fresh = try scan(gpa, io, path_env);
+        self.deinit();
+        self.* = fresh;
+    }
+
+    /// Read PATH into a new index. This is the slow part: it looks into every folder.
+    pub fn scan(gpa: Allocator, io: Io, path_env: []const u8) Allocator.Error!CommandIndex {
         var arena_state = std.heap.ArenaAllocator.init(gpa);
         errdefer arena_state.deinit();
         const arena = arena_state.allocator();
@@ -81,9 +89,7 @@ pub const CommandIndex = struct {
             }
         }.lt);
 
-        if (self.arena) |old| old.deinit();
-        self.arena = arena_state;
-        self.names = names.items;
+        return .{ .arena = arena_state, .names = names.items };
     }
 };
 

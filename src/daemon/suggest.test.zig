@@ -1,0 +1,31 @@
+const std = @import("std");
+const testing = std.testing;
+const menu = @import("../menu.zig");
+const suggest = @import("suggest.zig");
+
+test "the answer line, for a plugin of today and one from before" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var items = [_]menu.Item{
+        .{ .kind = .file, .text = "my\\ file", .display = "my file" },
+        // A control character in a name must not break the row apart.
+        .{ .kind = .folder, .text = "src/", .desc = "fol\x02der" },
+    };
+    const list: menu.Menu = .{ .items = &items, .token_len = 2 };
+    const ghost: suggest.Ghost = .{ .text = " file", .source = "menu" };
+
+    // Before: four fields for each row.
+    try testing.expectEqualStrings(
+        "s\t7\t file\tmenu\t\t2\tF\tmy\\\\ file\tmy file\t\td\tsrc/\t\tfolder",
+        try suggest.reply(arena, 7, ghost, list, false),
+    );
+    // Today: one field for each row.
+    try testing.expectEqualStrings(
+        "s\t7\t file\tmenu\tp\t2\tF\x02my\\\\ file\x02my file\x02\td\x02src/\x02\x02folder",
+        try suggest.reply(arena, 7, ghost, list, true),
+    );
+    // No rows: the line ends after the format.
+    try testing.expectEqualStrings("s\t7\t file\tmenu\tp", try suggest.reply(arena, 7, ghost, .{}, true));
+    try testing.expectEqualStrings("s\t7\t\t\t", try suggest.reply(arena, 7, .{}, .{}, false));
+}

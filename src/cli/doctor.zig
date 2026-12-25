@@ -87,8 +87,10 @@ fn privacy(ctx: *const Ctx, cfg: *const config.Config, provider: *const config.P
     if (provider.isLocal()) {
         const is_apple = provider.kind == .apple;
         try ctx.print("  Nothing, as long as {s} is a model on this Mac.\n", .{if (is_apple) "Apple Intelligence" else provider.base_url});
-        if (!is_apple)
+        if (!is_apple) {
             try ctx.print("  A local proxy that forwards to a cloud is NOT covered. Secrets are not hidden for local servers.\n", .{});
+            try ctx.print("  The server is told: the line you type, the folder path, file names in it, the git branch, your last 5 commands.\n", .{});
+        }
     } else {
         try ctx.print("  ask, cmd, explain, chat: your text goes to {s}\n", .{provider.base_url});
         try ctx.print("  Secrets in that text are hidden first: {s}\n", .{if (cfg.redact) "yes" else "NO (privacy.redact = false)"});

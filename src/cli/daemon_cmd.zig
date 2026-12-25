@@ -87,7 +87,9 @@ pub fn suggest(ctx: *const Ctx) !void {
     const arena = ctx.arena;
     var line: std.ArrayList(u8) = .empty;
     try line.appendSlice(arena, "s\t1");
-    try wire.field(arena, &line, ctx.currentDir());
+    // The folder as the shell names it: that is what the plugin sends too.
+    const pwd = ctx.env.get("PWD") orelse "";
+    try wire.field(arena, &line, if (pwd.len > 0 and pwd[0] == '/') pwd else ctx.currentDir());
     try wire.field(arena, &line, try ctx.joinArgs());
     const reply = client.request(arena, ctx.io, ctx.paths.socket, line.items, 2000) catch
         return ctx.fail(not_running, .{});
@@ -118,23 +120,48 @@ fn bench(ctx: *const Ctx) !void {
     var w = stream.writer(ctx.io, &wbuf);
     var r = stream.reader(ctx.io, rbuf);
 
-    const samples = try ctx.arena.alloc(u64, rounds);
-    const lines = [_][]const u8{ "git st", "docker ru", "ls -", "npm run ", "kubectl get po", "zzzz" };
+    // Lines as people type them: short and long, with and without a list.
+    // They are asked in the folder the bench is started in.
+    const lines = [_][]const u8{
+        "g",        "git ",    "git st",    "git checkout ", "git commit -m \"", "cd ",
+        "cat src/", "ls -",    "docker ru", "npm run ",      "kubectl get po",   "zzzz",
+        "c",        "command", "vim R",     "git push ",
+    };
+    var cwd: std.ArrayList(u8) = .empty;
+    try wire.escape(ctx.arena, &cwd, ctx.currentDir());
+    const per_line = @max(rounds / lines.len, 1);
+    const samples = try ctx.arena.alloc(u64, per_line * lines.len);
     for (samples, 0..) |*sample, i| {
         const t0 = Io.Clock.awake.now(ctx.io);
-        try w.interface.print("s\t{d}\t/tmp\t{s}\n", .{ i, lines[i % lines.len] });
+        try w.interface.print("s\t{d}\t{s}\t{s}\n", .{ i, cwd.items, lines[i % lines.len] });
         try w.interface.flush();
         _ = (try r.interface.takeDelimiter('\n')) orelse return ctx.fail("the daemon closed the connection", .{});
         sample.* = @intCast(@max(t0.untilNow(ctx.io, .awake).toNanoseconds(), 0));
     }
+
+    // One row per line first, so the slow ones are easy to find.
+    const one = try ctx.arena.alloc(u64, per_line);
+    var rows: std.ArrayList(u8) = .empty;
+    for (lines, 0..) |line, l| {
+        for (one, 0..) |*o, k| o.* = samples[k * lines.len + l];
+        std.mem.sort(u64, one, {}, std.sort.asc(u64));
+        var line_sum: u64 = 0;
+        for (one) |s| line_sum += s;
+        try rows.print(ctx.arena, "  {s:<18} avg {d:>5} us   p99 {d:>5} us\n", .{
+            line, line_sum / per_line / 1000, one[per_line * 99 / 100] / 1000,
+        });
+    }
+
     std.mem.sort(u64, samples, {}, std.sort.asc(u64));
     var sum: u64 = 0;
     for (samples) |s| sum += s;
-    try ctx.print("rounds={d} avg_us={d} p50_us={d} p99_us={d} max_us={d}\n", .{
-        rounds,
-        sum / rounds / 1000,
-        samples[rounds / 2] / 1000,
-        samples[rounds * 99 / 100] / 1000,
-        samples[rounds - 1] / 1000,
+    const n = samples.len;
+    try ctx.print("rounds={d} avg_us={d} p50_us={d} p99_us={d} max_us={d}\n{s}", .{
+        n,
+        sum / n / 1000,
+        samples[n / 2] / 1000,
+        samples[n * 99 / 100] / 1000,
+        samples[n - 1] / 1000,
+        rows.items,
     });
 }

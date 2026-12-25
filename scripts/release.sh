@@ -22,6 +22,9 @@ for bin in djehuty djehuty-apple; do
   codesign --force --sign "${CODESIGN_IDENTITY:--}" "$out/$bin"
 done
 cp README.md LICENSE "$out/"
+# The README links to this file.
+mkdir -p "$out/docs"
+cp docs/technical.md "$out/docs/"
 
 tar -czf "$out.tar.gz" -C dist "$(basename "$out")"
 shasum -a 256 "$out.tar.gz" | tee "$out.tar.gz.sha256"

@@ -17,9 +17,18 @@ unset DJEHUTY_SOCKET
 mkdir -p $HOME
 trap '$DJ daemon stop >/dev/null 2>&1' EXIT
 
-# A big history: 20000 different commands.
+# A big history: 20000 different commands. Most start like many others, as in real life.
 for i in {1..20000}; do
-  print -r -- ": 17000$i:0;command-$i --flag value-$i /some/path/$i"
+  case $(( i % 8 )) in
+    0) print -r -- ": 17000$i:0;git commit -m \"change number $i\"" ;;
+    1) print -r -- ": 17000$i:0;git checkout feature/branch-$i" ;;
+    2) print -r -- ": 17000$i:0;docker run --rm -it image-$i sh" ;;
+    3) print -r -- ": 17000$i:0;kubectl get pods -n namespace-$i" ;;
+    4) print -r -- ": 17000$i:0;npm run script-$i" ;;
+    5) print -r -- ": 17000$i:0;cd /some/path/$i" ;;
+    6) print -r -- ": 17000$i:0;cat src/file-$i.txt" ;;
+    7) print -r -- ": 17000$i:0;command-$i --flag value-$i /some/path/$i" ;;
+  esac
 done > $HISTFILE
 print -r -- ": 1800000000:0;git status" >> $HISTFILE
 

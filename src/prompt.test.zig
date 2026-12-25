@@ -27,9 +27,9 @@ test "suffixFor" {
 
 test "userSuggest keeps recent commands on one line each" {
     const gpa = std.testing.allocator;
-    const text = try userSuggest(gpa, "git ", "/tmp", &.{ "ls", "echo a\nb" });
+    const text = try userSuggest(gpa, "git ", "/tmp", &.{ "ls", "echo a\nb" }, "Git branch: main\n");
     defer gpa.free(text);
-    try std.testing.expectEqualStrings("Recent commands:\nls\necho a\nFolder: /tmp\nTyped: git ", text);
+    try std.testing.expectEqualStrings("Recent commands:\nls\necho a\nFolder: /tmp\nGit branch: main\nTyped: git ", text);
 }
 
 test "userExplain keeps the end of long output" {
