@@ -15,7 +15,9 @@ ROOT=${0:A:h:h}
 T=$(mktemp -d /tmp/dj-e2e.XXXXXX)
 export HOME=$T/home XDG_CONFIG_HOME=$T/cfg XDG_STATE_HOME=$T/st HISTFILE=$T/hist ZDOTDIR=$T/home
 export PATH=${DJ:h}:$PATH
-unset DJEHUTY_SOCKET ANTHROPIC_API_KEY OPENAI_API_KEY DJEHUTY_LAST_CMD DJEHUTY_LAST_EXIT
+unset DJEHUTY_SOCKET ANTHROPIC_API_KEY OPENAI_API_KEY DJEHUTY_LAST_CMD DJEHUTY_LAST_EXIT DJEHUTY_SHELL
+# The test user has a zsh login. On CI the login shell is bash, and init would set up bash.
+export SHELL=${commands[zsh]}
 mkdir -p $HOME
 
 typeset -i PASSED=0 FAILED=0
