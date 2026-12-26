@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Djehuty is a shell assistant for zsh and bash, on macOS and Linux. zsh gets everything, bash gets a small plugin. The zsh plugin talks to a per-user daemon over a unix socket. bash has no sockets: its plugin runs `djehuty record` and `djehuty fill`. Zig 0.17.1, no third-party packages.
+Djehuty is a shell assistant for zsh and bash, on macOS and Linux. zsh gets everything, bash gets a small plugin. The zsh plugin talks to a per-user daemon over a unix socket. bash has no sockets: on Linux it loads `src/live.zig`, a small library, for that. Without it, the plugin runs `djehuty record` and `djehuty fill`. Zig 0.17.1, no third-party packages.
 
 ## Commands
 
@@ -35,7 +35,8 @@ Run e2e, bench or the Linux tests only when asked, or use `/linux-test`.
 
 - A new `name.test.zig` must be added to `src/tests.zig`. If not, it never runs and nothing fails.
 - Tests live in a `name.test.zig` file next to the code, not inside the code file.
-- The socket path is built in two places that must match: `Paths.init` in `src/paths.zig` and `_DJ_SOCK` in `shell/djehuty.zsh`.
+- The socket path is built in three places that must match: `Paths.init` in `src/paths.zig`, `_DJ_SOCK` in `shell/djehuty.zsh` and `_dj_live_start` in `shell/djehuty.bash`.
+- `src/live/` runs inside the user's bash. No libc, no allocation, and never wait for the daemon there.
 - The plugins are embedded in the binary. Edit `shell/djehuty.zsh` or `shell/djehuty.bash`, then rebuild.
 - `shell/djehuty.bash` must still parse in bash 3.2 (the one on a Mac), and must not use `return` at the top: with `eval` that would end the user's start file.
 - A shell is zsh when `DJEHUTY_SHELL` is not set. The zsh plugin does not set it. Keep it so.

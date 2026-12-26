@@ -80,14 +80,14 @@ A commit message, written by a model on your machine from the staged changes:
 | Feature | zsh | bash 4.4+ |
 | --- | :---: | :---: |
 | Learns from your history | ✓ | ✓ |
-| Inline suggestions while you type | ✓ | |
-| Completion menu | ✓ | |
+| Inline suggestions while you type | ✓ | Linux |
+| Completion menu | ✓ | Linux |
 | Suggestion on a key press | Right arrow | Alt-G |
 | Natural language to command (Ctrl-G) | ✓ | ✓ |
-| Commit messages | ✓ | |
+| Commit messages | ✓ | Linux |
 | `ask`, `explain`, `chat` | ✓ | ✓ |
 
-zsh and bash share one history. bash cannot draw inline suggestions or a menu, so it gets a smaller feature set. Details: [bash](docs/technical.md#bash).
+zsh and bash share one history. On a Mac, bash has no inline suggestions and no menu: press Alt-G there. Details: [bash](docs/technical.md#bash).
 
 | System | Default AI model | API keys |
 | --- | --- | --- |
@@ -157,7 +157,7 @@ Just type. Djehuty suggests as you go.
 
 ### Key bindings
 
-**zsh**
+**zsh, and bash on Linux**
 
 | Key | Action |
 | --- | --- |
@@ -169,7 +169,7 @@ Just type. Djehuty suggests as you go.
 | Esc | Close the menu for this command line |
 | Ctrl-G | Turn the text you typed into a command |
 
-**bash**
+**bash on a Mac**
 
 | Key | Action |
 | --- | --- |

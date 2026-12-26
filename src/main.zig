@@ -34,7 +34,7 @@ const help_text =
     \\  Alt-F                accept one word
     \\  Ctrl-G               turn the line you typed into a command
     \\
-    \\In bash:
+    \\In bash (on Linux the keys above work too):
     \\  Alt-G                put the best suggestion on the line
     \\  Ctrl-G               turn the line you typed into a command
     \\

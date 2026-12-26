@@ -15,6 +15,7 @@ comptime {
     _ = @import("fscache.test.zig");
     _ = @import("history.test.zig");
     _ = @import("keychain.test.zig");
+    _ = @import("live/state.test.zig");
     _ = @import("llm.test.zig");
     _ = @import("menu.test.zig");
     _ = @import("llm/http.test.zig");

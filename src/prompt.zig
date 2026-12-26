@@ -23,12 +23,16 @@ pub fn systemCmd(shell: Shell) []const u8 {
     };
 }
 
-pub const system_suggest = std.fmt.comptimePrint(
-    \\You complete a zsh command line on {s}.
-    \\Reply with the full finished command line. One line. Nothing else.
-    \\It must start with exactly the text the user typed.
-    \\Keep it short and likely. Never invent flags.
-, .{platform.name});
+pub fn systemSuggest(shell: Shell) []const u8 {
+    return switch (shell) {
+        inline else => |s| comptime std.fmt.comptimePrint(
+            \\You complete a {s} command line on {s}.
+            \\Reply with the full finished command line. One line. Nothing else.
+            \\It must start with exactly the text the user typed.
+            \\Keep it short and likely. Never invent flags.
+        , .{ @tagName(s), platform.name }),
+    };
+}
 
 pub const system_commit =
     \\You write the subject line of a git commit message.

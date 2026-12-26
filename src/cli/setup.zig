@@ -103,7 +103,11 @@ fn quotePath(ctx: *const Ctx, path: []const u8) ![]const u8 {
 
 pub fn run(ctx: *const Ctx) !void {
     if (ctx.args.len > 0) {
-        if (Shell.parse(ctx.args[0])) |shell| return ctx.out.writeAll(plugin.script(shell));
+        if (Shell.parse(ctx.args[0])) |shell| {
+            // The bash plugin loads a library from the state folder. It must be there first.
+            if (shell == .bash) plugin.write(ctx.io, &ctx.paths, ctx.gpa) catch {};
+            return ctx.out.writeAll(plugin.script(shell));
+        }
         return ctx.fail("only zsh and bash are supported. Usage: djehuty init   or   eval \"$(djehuty init zsh)\"", .{});
     }
     const shell = try targetShell(ctx) orelse return ctx.fail(
@@ -140,8 +144,8 @@ pub fn run(ctx: *const Ctx) !void {
         \\Next: open a new terminal (or run: exec {s}), then run: djehuty doctor
         \\
     , .{ ctx.paths.config_file, name });
-    // bash shows nothing while you type, so say how to use it.
-    if (shell == .bash) try ctx.print("In bash: type a few letters, then press Alt-G to get a suggestion.\n", .{});
+    // Without the library bash shows nothing while you type, so say how to use it.
+    if (shell == .bash and !plugin.has_live) try ctx.print("In bash: type a few letters, then press Alt-G to get a suggestion.\n", .{});
 }
 
 /// Question 1. Fills `pairs` with the config to save.

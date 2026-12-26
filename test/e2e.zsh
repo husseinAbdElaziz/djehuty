@@ -847,6 +847,41 @@ else
   wait_for "model crashed" 5 && [[ $PTY_OUT != *"djehuty: djehuty:"* ]] && ok "bash: Ctrl-G shows an error once" || bad "bash: Ctrl-G shows an error once" $PTY_OUT
   send $'\x15'
 
+  if (( LINUX )); then
+    [[ $(perm $XDG_STATE_HOME/djehuty/live.so) == 600 ]] && ok "bash: the library is private to the user" || bad "bash: the library is private to the user"
+    PTY_OUT=""
+    send 'echo bash-r'
+    wait_for 'an-$((1+1))' 3 && ok "bash: grey text while typing" || bad "bash: grey text while typing" $PTY_OUT
+    PTY_OUT=""
+    send $'\n'
+    wait_for $'\rbash-r\r' 3 && ok "bash: Enter runs the line as typed" || bad "bash: Enter runs the line as typed" $PTY_OUT
+    PTY_OUT=""
+    send 'echo bash-r'
+    wait_for 'an-$((1+1))' 3
+    send $'\e[C'
+    send $'\n'
+    wait_for "bash-ran-2" 3 && ok "bash: Right arrow takes the grey text" || bad "bash: Right arrow takes the grey text" $PTY_OUT
+    PTY_OUT=""
+    send 'git statu'
+    wait_for "Show the working tree status" 3 && ok "bash: the list shows while typing" || bad "bash: the list shows while typing" $PTY_OUT
+    send $'\t'
+    send $'--short\n'
+    wait_for "not a git repository" 3 && ok "bash: Tab takes the first row" || bad "bash: Tab takes the first row" $PTY_OUT
+    PTY_OUT=""
+    send 'mybash-never-typed'
+    wait_for " --from-mock" 5 && ok "bash: a late answer of the model shows up" || bad "bash: a late answer of the model shows up" $PTY_OUT
+    has "bash: the model is told which shell it is" "$(grep 'You complete a' $T/requests.log | tail -1)" "complete a bash command line"
+    send $'\x15'
+    print 'line-staged-for-bash' >> $T/repo/notes.txt
+    git -C $T/repo add .
+    send "cd $T/repo"$'\n'
+    PTY_OUT=""
+    send 'git commit -m "'
+    wait_for 'Subject from the mock"' 5 && ok "bash: a commit message is written" || bad "bash: a commit message is written" $PTY_OUT
+    send $'\x03'
+    send "cd $T/bhome"$'\n'
+  fi
+
   # The daemon dies while the shell is open. The next command brings it back.
   $DJ daemon stop >/dev/null
   PTY_OUT=""
@@ -858,6 +893,19 @@ else
   has "and that command is stored" "$(<$XDG_STATE_HOME/djehuty/history.tsv)" 'echo alive-$((3+3))'
   send $'exit\n'
   zpty -d sh
+
+  if (( LINUX )); then
+    PTY_OUT=""
+    zpty -e -b sh "TERM=xterm-256color HOME=$T/bhome DJEHUTY_LIVE=0 HISTFILE=$T/bash_hist bash --noprofile --rcfile $T/bhome/$BASH_RC -i"
+    send $'PS1="B> "; echo loaded-${_DJ_LOADED-no}\n'
+    wait_for "loaded-1" 5
+    PTY_OUT=""
+    send 'echo bash-r'
+    wait_for 'an-$((1+1))' 1 && bad "bash: DJEHUTY_LIVE=0 turns the grey text off" $PTY_OUT || ok "bash: DJEHUTY_LIVE=0 turns the grey text off"
+    send $'\eg'
+    wait_for 'an-$((1+1))' 3 && ok "bash: and Alt-G still works" || bad "bash: and Alt-G still works" $PTY_OUT
+    zpty -d sh
+  fi
 fi
 # The next part needs a daemon.
 $DJ daemon start

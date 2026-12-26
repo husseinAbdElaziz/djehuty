@@ -1,8 +1,8 @@
 # Djehuty for bash. Load it with:  eval "$(djehuty init bash)"
 #
-# bash can't show grey text or a list, so this is the small version:
+#   Grey text and a list while you type, from a small library that bash loads (Linux).
 #   Ctrl-G  turn what you typed into a command
-#   Alt-G   put the best suggestion on the line
+#   Alt-G   put the best suggestion on the line. Also works without the library.
 #
 # Everything is inside one "if". A "return" here would also stop your own start file.
 # Needs bash 4.4. An older bash does nothing.
@@ -18,6 +18,7 @@ _DJ_PWD=$PWD        # folder the next command runs in
 _DJ_LAST_CMD=''
 _DJ_LAST_EXIT=0
 _DJ_SURE=1          # 0 = _DJ_LAST_CMD is a guess
+_DJ_LIVE=0          # 1 = the library is loaded
 
 # Newest line of the bash history: its number and its text.
 _dj_newest() {
@@ -41,10 +42,12 @@ _dj_precmd() {
     if [[ $_DJ_NEW_NUM != "$_DJ_NUM" || $_DJ_NEW_TEXT != "$_DJ_TEXT" ]]; then
       _DJ_NUM=$_DJ_NEW_NUM _DJ_TEXT=$_DJ_NEW_TEXT
       _DJ_LAST_CMD=$_DJ_NEW_TEXT _DJ_SURE=1
-      # In the background, so the prompt doesn't wait. The ( ) hides the job number.
-      # The text goes through a pipe. Other users can see the arguments of a program.
-      # HISTFILE='' so a new daemon doesn't read the bash file as a zsh file.
-      ( builtin printf '%s' "$_DJ_NEW_TEXT" | DJEHUTY_BASH_HISTFILE=${HISTFILE-} HISTFILE='' command djehuty record "$code" "$_DJ_PWD" "$$" >/dev/null 2>&1 & )
+      if (( ! _DJ_LIVE )) || ! _dj_live record "$code" "$_DJ_PWD" "$_DJ_NEW_TEXT"; then
+        # In the background, so the prompt doesn't wait. The ( ) hides the job number.
+        # The text goes through a pipe. Other users can see the arguments of a program.
+        # HISTFILE='' so a new daemon doesn't read the bash file as a zsh file.
+        ( builtin printf '%s' "$_DJ_NEW_TEXT" | DJEHUTY_BASH_HISTFILE=${HISTFILE-} HISTFILE='' command djehuty record "$code" "$_DJ_PWD" "$$" >/dev/null 2>&1 & )
+      fi
     else
       # bash didn't keep this line (leading space, a repeat, or HISTIGNORE).
       # So we don't learn it, and the last command is only a guess.
@@ -57,6 +60,12 @@ _dj_precmd() {
     _DJ_NUM=$_DJ_NEW_NUM _DJ_TEXT=$_DJ_NEW_TEXT
   fi
   _DJ_PWD=$PWD
+  if (( _DJ_LIVE )); then
+    # "c": "cd name" can go to a folder that is not here (CDPATH, or zoxide in place of "cd").
+    local letters=''
+    if [[ -n ${CDPATH-} ]] || shopt -q cdable_vars || declare -F cd >/dev/null; then letters=c; fi
+    _dj_live prompt "$PWD" "$letters" || _DJ_LIVE=0
+  fi
   # Keep $? for the user's own prompt code.
   return "$code"
 }
@@ -116,10 +125,43 @@ _dj_bind() {
   [[ $key == \\e* || $key == \\M-* ]] || bind -m vi-insert -x "\"$key\": $3"
 }
 
+# Grey text and the list. When the library can't load, all the rest still works.
+_dj_live_start() {
+  # Keep the paths the same as in src/paths.zig.
+  local dir=$HOME/.local/state sock
+  [[ ${XDG_STATE_HOME-} == /* ]] && dir=$XDG_STATE_HOME
+  dir+=/djehuty
+  sock=$dir/daemon.sock
+  [[ ${DJEHUTY_SOCKET-} == /* ]] && sock=$DJEHUTY_SOCKET
+  # No check of the output here: the start file hides it with "2>/dev/null". The library looks at each prompt.
+  [[ ${DJEHUTY_LIVE:-1} == 1 && -t 0 && ${TERM:-dumb} != dumb ]] || return 0
+  # ble.sh has its own editor. And never load a file of another user.
+  [[ -z ${BLE_VERSION-} && -s $dir/live.so && -O $dir/live.so ]] || return 0
+  # A broken file can stop bash right here, and then no terminal would open any more.
+  # So note each try. After 2 tries that never came back, wait for a new file.
+  local tries='' pid='' then='' now note=$dir/live.tries
+  printf -v now '%(%s)T' -1
+  [[ -s $note && ! $dir/live.so -nt $note ]] && read -r tries pid then < "$note"
+  [[ $tries == [0-9] && -n $pid && -n $then && $pid$then != *[!0-9]* ]] || tries=0
+  # Another shell can be loading it right now. That takes far less than 5 seconds.
+  (( tries && now - then < 5 )) && kill -0 "$pid" 2>/dev/null && tries=0
+  (( tries < 2 )) || return 0
+  { echo "$((tries + 1)) $$ $now" >| "$note"; } 2>/dev/null || return 0
+  enable -f "$dir/live.so" _dj_live 2>/dev/null
+  local failed=$?
+  : >| "$note"
+  (( failed )) && return 0
+  _dj_live setup "$sock" "${DJEHUTY_MENU:-1}" "${DJEHUTY_MENU_ROWS:-8}" "${DJEHUTY_GHOST_STYLE:-fg=8}" \
+    "${DJEHUTY_MENU_BG:-236}" "${DJEHUTY_MENU_FG:-252}" "${DJEHUTY_MENU_DIM:-245}" "${DJEHUTY_MENU_MATCH:-222}" \
+    "${DJEHUTY_MENU_SELECTED_BG:-61}" "${DJEHUTY_MENU_SELECTED_FG:-255}" && _DJ_LIVE=1
+  return 0
+}
+
 # Without a line editor "bind" prints a warning.
 if [[ :$SHELLOPTS: == *:emacs:* || :$SHELLOPTS: == *:vi:* ]]; then
   _dj_bind "${DJEHUTY_TRANSLATE_KEY-}" '\C-g' _dj_translate
   _dj_bind "${DJEHUTY_SUGGEST_KEY-}" '\eg' _dj_fill
+  _dj_live_start
 fi
 
 # bash has no "before a command" hook, but it prints PS0 there.

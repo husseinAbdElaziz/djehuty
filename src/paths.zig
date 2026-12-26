@@ -24,6 +24,8 @@ pub const Paths = struct {
     plugin_file: []const u8,
     /// The same for bash.
     bash_plugin_file: []const u8,
+    /// The library that bash loads for live suggestions.
+    live_file: []const u8,
 
     /// Work out all paths from the environment. Nothing is created here.
     /// Every path starts with "/": the daemon does not stay in the folder it was started in.
@@ -58,6 +60,7 @@ pub const Paths = struct {
             .lock_file = try join(arena, &.{ state_dir, "daemon.lock" }),
             .plugin_file = try join(arena, &.{ state_dir, "plugin.zsh" }),
             .bash_plugin_file = try join(arena, &.{ state_dir, "plugin.bash" }),
+            .live_file = try join(arena, &.{ state_dir, "live.so" }),
         };
     }
 

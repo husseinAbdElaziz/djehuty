@@ -23,6 +23,8 @@ pub fn build(b: *std.Build) void {
     mod.addOptions("build_options", options);
     mod.addAnonymousImport("djehuty.zsh", .{ .root_source_file = b.path("shell/djehuty.zsh") });
     mod.addAnonymousImport("djehuty.bash", .{ .root_source_file = b.path("shell/djehuty.bash") });
+    const live = liveModule(b, target);
+    mod.addAnonymousImport("live.so", .{ .root_source_file = live });
     const exe = b.addExecutable(.{ .name = "djehuty", .root_module = mod });
     b.installArtifact(exe);
 
@@ -52,6 +54,7 @@ pub fn build(b: *std.Build) void {
     test_mod.addOptions("build_options", options);
     test_mod.addAnonymousImport("djehuty.zsh", .{ .root_source_file = b.path("shell/djehuty.zsh") });
     test_mod.addAnonymousImport("djehuty.bash", .{ .root_source_file = b.path("shell/djehuty.bash") });
+    test_mod.addAnonymousImport("live.so", .{ .root_source_file = live });
     const tests = b.addTest(.{ .root_module = test_mod });
     const run_tests = b.addRunArtifact(tests);
     b.step("test", "Run unit tests").dependOn(&run_tests.step);
@@ -72,4 +75,30 @@ pub fn build(b: *std.Build) void {
     const replay = b.addRunArtifact(b.addExecutable(.{ .name = "djehuty-replay", .root_module = replay_mod }));
     replay.addPassthruArgs();
     b.step("replay", "Measure how many key presses the grey text saves on a real history").dependOn(&replay.step);
+}
+
+/// The library that bash loads for the grey text and the list. Linux only: elsewhere the file is empty.
+fn liveModule(b: *std.Build, target: std.Build.ResolvedTarget) std.Build.LazyPath {
+    if (target.result.os.tag != .linux) return b.addWriteFiles().add("live.so", "");
+    var query = target.query;
+    // No C library: bash brings its own, and that can be glibc or musl.
+    query.os_tag = .linux;
+    query.cpu_arch = target.result.cpu.arch;
+    query.abi = .none;
+    query.glibc_version = null;
+    const lib = b.addLibrary(.{
+        .name = "djehuty-live",
+        .linkage = .dynamic,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/live.zig"),
+            .target = b.resolveTargetQuery(query),
+            // Always with checks. A bug then stops the suggestions and not the shell.
+            .optimize = .safe,
+            .strip = true,
+            .pic = true,
+        }),
+    });
+    // The missing names are in bash.
+    lib.linker_allow_shlib_undefined = true;
+    return lib.getEmittedBin();
 }

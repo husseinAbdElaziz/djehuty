@@ -15,7 +15,7 @@ LOG = sys.argv[2]
 
 def answer_for(system, user):
     """Pick a fixed answer from the kind of prompt."""
-    if "complete a zsh command line" in system:
+    if "You complete a" in system:
         typed = user.split("Typed: ", 1)[-1]
         return typed + " --from-mock"
     if "subject line of a git commit" in system:

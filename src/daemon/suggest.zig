@@ -37,7 +37,8 @@ pub const Ghost = struct {
 /// `flags` are letters from the plugin:
 ///   p: it wants each row of the list as one field,
 ///   c: "cd name" can go to a folder that is not here (cdpath, or zoxide as "cd"),
-///   b: the shell reads one answer only (bash). So the model is not asked.
+///   b: the shell reads one answer only (Alt-G in bash). So the model is not asked,
+///   s: the shell is bash.
 pub fn onSuggest(
     conn: *Conn,
     seq_text: []const u8,
@@ -154,6 +155,7 @@ pub fn onSuggest(
             const around = if (p.isLocal() and commit_spot == null) try aroundText(arena, src) else "";
             job = try ai.Job.create(conn, p, seq, buffer, cwd, around);
             job.?.commit = commit_spot;
+            if (std.mem.indexOfScalar(u8, flags, 's') != null) job.?.shell = .bash;
             if (commit_spot) |spot| job.?.now = d.ready.soon(io, cwd, spot.all, buffer[buffer.len - spot.typed_len ..]);
         }
     }

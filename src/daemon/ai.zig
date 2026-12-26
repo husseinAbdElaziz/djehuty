@@ -11,6 +11,7 @@ const config = @import("../config.zig");
 const daemon = @import("../daemon.zig");
 const llm = @import("../llm.zig");
 const prompt = @import("../prompt.zig");
+const Shell = @import("../shell.zig").Shell;
 const wire = @import("../wire.zig");
 const commit = @import("commit.zig");
 const Conn = daemon.Conn;
@@ -27,6 +28,7 @@ pub const Job = struct {
     around: []u8,
     /// Set when the line is a commit message. Then the model reads the changes.
     commit: ?commit.Spot = null,
+    shell: Shell = .zsh,
     /// The answer is kept already, or on its way. Do not wait for a pause in typing.
     now: bool = false,
 
@@ -195,7 +197,7 @@ fn lineRest(job: *Job, arena: Allocator) ?[]const u8 {
     };
 
     const user = prompt.userSuggest(arena, job.buffer, job.cwd, recent[0..n], job.around) catch return null;
-    const answer = ask(d, job.provider, arena, prompt.system_suggest, user) orelse return null;
+    const answer = ask(d, job.provider, arena, prompt.systemSuggest(job.shell), user) orelse return null;
     return prompt.suffixFor(job.buffer, answer);
 }
 

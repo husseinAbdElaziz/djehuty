@@ -29,8 +29,9 @@ Two terms are used on this page:
 ## How it works
 
 ```
-zsh plugin   --unix socket-->            djehuty daemon  -->  history + tool specs   (about 0.1 ms)
-bash plugin  --djehuty record / fill-->                  -->  AI model, after you pause typing
+zsh plugin           --unix socket-->            djehuty daemon  -->  history + tool specs   (about 0.1 ms)
+bash plugin (Linux)  --unix socket-->                            -->  AI model, after you pause typing
+bash plugin (Mac)    --djehuty record / fill-->
 
 djehuty ask / cmd / explain / chat  -->  AI provider (Apple helper, HTTPS, or a local program)
 ```
@@ -39,7 +40,7 @@ djehuty ask / cmd / explain / chat  -->  AI provider (Apple helper, HTTPS, or a 
 | --- | --- |
 | Daemon | One per user. It starts on demand and keeps the history, the tool specs and the model session in memory. |
 | zsh plugin | Talks to the daemon over a Unix socket on every key press. No process is started. |
-| bash plugin | bash has no sockets. The plugin runs `djehuty record` after each command, and `djehuty fill` when you press Alt-G. The text goes through a pipe, so other users do not see it in `ps`. Ctrl-G does the same in both shells. |
+| bash plugin | bash has no sockets. On Linux the plugin loads a small library that has one, see [bash](#bash). Without the library it runs `djehuty record` after each command. Alt-G runs `djehuty fill`. The text goes through a pipe, so other users do not see it in `ps`. Ctrl-G does the same in both shells. |
 | `djehuty-apple` | macOS only. A small Swift helper that talks to the Apple on-device model. |
 
 When the daemon starts, it imports your zsh history file. When bash starts it, it also imports the bash history file. So suggestions work from the first minute.
@@ -54,13 +55,15 @@ When the daemon starts, it imports your zsh history file. When bash starts it, i
 | `~/.local/state/djehuty/daemon.sock` | The socket between the shell and the daemon |
 | `~/.local/state/djehuty/plugin.zsh` | The zsh plugin |
 | `~/.local/state/djehuty/plugin.bash` | The bash plugin |
+| `~/.local/state/djehuty/live.so` | The library for live suggestions in bash (Linux only) |
+| `~/.local/state/djehuty/live.tries` | Notes when bash starts to load the library, so a broken file is not loaded again and again |
 | macOS Keychain | API keys (macOS only) |
 
 `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are respected.
 
 ## What it suggests
 
-This section describes zsh. For bash, see [bash](#bash).
+This section describes zsh. bash on Linux does the same. The differences are in [bash](#bash).
 
 | You type | You get |
 | --- | --- |
@@ -236,6 +239,9 @@ Colors are numbers from the 256-color table.
 | --- | --- | --- |
 | `DJEHUTY_SUGGEST_KEY` | `\eg` (Alt-G) | The key that inserts the best suggestion. |
 | `DJEHUTY_TRANSLATE_KEY` | `\C-g` (Ctrl-G) | The key for natural language to command. |
+| `DJEHUTY_LIVE` | `1` | `0` turns off suggestions while you type. Alt-G still works. |
+
+On Linux, bash also uses the menu and color variables of zsh above.
 
 **Both shells**
 
@@ -505,14 +511,13 @@ Tested on Debian 13 with zsh 5.9 and bash 5.2.
 
 ## bash
 
-bash cannot draw inline suggestions or a menu. So it gets a smaller feature set:
-
-| Feature | Behavior |
-| --- | --- |
-| Learning | After each command. zsh and bash share one history. |
-| Alt-G | Inserts the best suggestion. |
-| Ctrl-G | Turns the text you typed into a command, as in zsh. |
-| `djehuty explain`, `ask`, `cmd`, `chat` | Work as in zsh. |
+| Feature | Linux | macOS |
+| --- | --- | --- |
+| Inline suggestions and the menu while you type | Yes, with the same keys as zsh | No |
+| Alt-G inserts the best suggestion | Yes | Yes |
+| Ctrl-G turns the text you typed into a command | Yes | Yes |
+| Learning after each command. zsh and bash share one history. | Yes | Yes |
+| `djehuty explain`, `ask`, `cmd`, `chat` | Yes | Yes |
 
 Set it up with `djehuty init`. Or add this as the last line of `~/.bashrc` (on macOS: `~/.bash_profile`):
 
@@ -526,9 +531,25 @@ Notes:
 
 - **bash 4.4 or newer is required.** The bash 3.2 that ships with macOS is too old. The plugin does nothing there, and `djehuty init` stops and says so. It checks your login shell. To set up another bash: `SHELL=/path/to/bash djehuty init`.
 - **Alt-G does not use AI.** It uses your history and the tool specs, and it works when the cursor is at the end of the line. For AI, use Ctrl-G.
+- **ble.sh has its own line editor.** With ble.sh, only Alt-G and Ctrl-G work.
 - **Djehuty learns only what bash keeps in its history.** With common settings, bash skips a line that starts with a space, and a command repeated twice in a row.
 - **Keep the Djehuty line last.** A later line that sets `PROMPT_COMMAND` or `PS0` turns learning off.
 - **In vi mode, Alt-G is not bound.** Choose another key with `DJEHUTY_SUGGEST_KEY`.
+
+### Live suggestions in bash (Linux)
+
+bash can not draw while you type. So Djehuty loads a small library into bash with `enable -f`. It is inside the `djehuty` program and is copied to `~/.local/state/djehuty/live.so`.
+
+The library runs inside your shell, so it is made to never harm it:
+
+- It has one hook: the place where bash waits for the next key. No key is bound again, so your own key bindings stay.
+- It never waits for the daemon. When the daemon is slow or gone, bash works as without Djehuty.
+- It works only at the prompt. `read -e`, passwords and running programs do not see it.
+- A bug in the library stops the suggestions in that shell and prints one line. The shell goes on.
+- If bash can not load the library, Alt-G still works. After two starts that never came back, it is not loaded again until the file changes.
+- It loads the file only when it is yours.
+
+To turn it off: `export DJEHUTY_LIVE=0` before the Djehuty line.
 
 ## Troubleshooting
 
@@ -538,6 +559,8 @@ Start with `djehuty doctor`. It checks the setup and names the problem.
 | --- | --- |
 | No suggestions | `djehuty doctor`, then `djehuty daemon restart` |
 | Nothing happens in bash | `bash --version` must report 4.4 or newer. See [bash](#bash). |
+| bash on Linux: Alt-G works, but nothing shows while you type | Your home folder may not allow programs (`noexec`). Or an old try failed: `rm ~/.local/state/djehuty/live.tries`, then open a new terminal. |
+| bash: a problem with live suggestions | `export DJEHUTY_LIVE=0` before the Djehuty line |
 | "the model is not available" | Turn on Apple Intelligence in System Settings, or pick another provider |
 | Conflict with zsh-autosuggestions | Use one of the two. Both draw text after the cursor. |
 | Ctrl-G is already in use | `export DJEHUTY_TRANSLATE_KEY='^X^G'` before the Djehuty line |
@@ -559,7 +582,7 @@ Start with `djehuty doctor`. It checks the setup and names the problem.
 
 ## Limitations
 
-- Inline suggestions and the menu need zsh. [bash](#bash) gets a smaller feature set. Other shells are not supported.
+- Inline suggestions and the menu need zsh, or [bash](#bash) on Linux. Other shells are not supported.
 - The Apple on-device model needs macOS 26 or newer.
 - The menu is drawn by the shell under the cursor line. It is not a floating window.
 - Subcommands and flags come from 27 built-in tool specs. Other tools get files, folders, program names, and the words you typed there before.
@@ -579,6 +602,7 @@ Djehuty is written in [Zig](https://ziglang.org) 0.17.1 and has no third-party d
 | `src/**/name.test.zig` | Unit tests, next to the code they test |
 | `shell/djehuty.zsh` | The zsh plugin |
 | `shell/djehuty.bash` | The bash plugin |
+| `src/live.zig`, `src/live/` | The library for live suggestions in bash |
 
 ```sh
 zig build                            # build
