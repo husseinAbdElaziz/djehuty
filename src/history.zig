@@ -782,13 +782,13 @@ pub const ZshReader = struct {
     }
 };
 
-/// Reads the commands out of a bash history file, one by one.
-/// With HISTTIMEFORMAT set, bash writes a line like "#1700000000" before each command.
-/// Then a command is all the lines up to the next such line. Without it, each line is a command.
+/// Reads a bash history file, one command at a time.
+/// With HISTTIMEFORMAT, bash writes a line like "#1700000000" before each command,
+/// and a command can be many lines. Without it, one line is one command.
 pub const BashReader = struct {
     lines: std.mem.SplitIterator(u8, .scalar),
     cmd: std.ArrayList(u8) = .empty,
-    /// True once a line with a time was seen.
+    /// True when the file has time lines.
     timed: bool = false,
 
     pub fn init(text: []const u8) BashReader {
@@ -812,7 +812,7 @@ pub const BashReader = struct {
             if (self.cmd.items.len > 0) try self.cmd.append(gpa, '\n');
             try self.cmd.appendSlice(gpa, line);
         }
-        // The file ends with a line break. That is not a part of the last command.
+        // Drop the line break at the end of the file.
         const last = std.mem.trimEnd(u8, self.cmd.items, "\n");
         return if (last.len > 0) last else null;
     }

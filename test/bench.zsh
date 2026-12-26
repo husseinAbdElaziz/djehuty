@@ -61,11 +61,11 @@ fail=0
 (( p99 < 10000 )) || { print "FAIL: p99 is over 10 ms"; fail=1 }
 (( load_ms < 5.0 )) || { print "FAIL: plugin load is over 5 ms"; fail=1 }
 
-# bash starts a program after each command, zsh does not. So bash has its own limits.
-# The clock is new in bash 5.0. An older bash is not timed.
+# bash has its own limits: it starts a program after each command.
+# The clock needs bash 5.0. An older bash is not timed.
 if bash -c '(( BASH_VERSINFO[0] >= 5 ))' 2>/dev/null; then
   print "bash: plugin load, and the work before each prompt:"
-  # Both in microseconds. Each prompt comes after a new command, so each one tells the daemon.
+  # Both in microseconds. Each prompt follows a new command, so each one calls the daemon.
   bash_us=($(HISTFILE=$T/bash_hist bash --noprofile --norc -i -c '
     best=999999
     for n in 1 2 3 4 5; do

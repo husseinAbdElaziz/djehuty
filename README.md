@@ -1,6 +1,9 @@
 # Djehuty
 
-Djehuty finishes your commands while you type. It learns how you work. For zsh on macOS and Linux. bash gets a small version with no grey text: [what works in bash](docs/technical.md#bash).
+**Shell autocomplete that learns how you work.** Inline suggestions, a completion menu and AI help for zsh and bash. Fast, private, and it runs on your machine.
+
+[![CI](https://github.com/husseinAbdElaziz/djehuty/actions/workflows/ci.yml/badge.svg)](https://github.com/husseinAbdElaziz/djehuty/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 ```
 ~/my-app ❯ git ch│eckout feature/login
@@ -10,19 +13,36 @@ Djehuty finishes your commands while you type. It learns how you work. For zsh o
              › cherry-pick                 Apply commits from another branch
 ```
 
-`│` is the cursor. The text after it is grey. Press Right arrow and it is on the line.
+`│` is the cursor. The text after it is the suggestion. Press Right arrow to accept it.
 
 Named after Djehuty (Thoth), the ancient Egyptian god of writing and knowledge.
 
-## Why you will like it
+## Contents
 
-- **You type less.** Grey text finishes the command for you. One key takes it. On a real shell history it saved about half of the key presses.
-- **You do not have to remember.** A list under the cursor shows what can come next: sub-commands, flags, files, folders, git branches, scripts. Like Fig / Amazon Q, but drawn inside the terminal. So it works in every terminal app and needs no macOS permission.
-- **It knows where you are.** The folder, the git project and the command you just ran change what it shows. A command that can not work here is not shown.
-- **It speaks English.** Type what you want, press Ctrl-G, and get the command. It never runs it for you.
-- **It is fast and private.** A suggestion is ready in under 1 ms. The default AI model runs on your Mac. Nothing leaves it.
+- [Features](#features)
+- [Supported shells and systems](#supported-shells-and-systems)
+- [Installation](#installation)
+- [Usage](#usage)
+- [AI models](#ai-models)
+- [Privacy](#privacy)
+- [Performance](#performance)
+- [Troubleshooting](#troubleshooting)
+- [Updating and uninstalling](#updating-and-uninstalling)
+- [Documentation](#documentation)
+- [Contributing](#contributing)
 
-It knows the branches of this repo:
+## Features
+
+- **Inline suggestions.** Djehuty completes the command while you type, from your own history. One key accepts it. On a real shell history this saved about half of the key presses.
+- **Completion menu.** A list under the cursor shows what can come next: subcommands, flags, files, folders, git branches and scripts. It is drawn inside the terminal, so it works in every terminal app and needs no special permission.
+- **Context aware.** Suggestions depend on the folder, the git project and the command you just ran. A command that cannot work here is not suggested.
+- **Natural language to command.** Type what you want, press Ctrl-G, and get the command. You review it first. Djehuty never runs it for you.
+- **AI in the terminal.** `djehuty ask`, `djehuty explain` and `djehuty chat` answer questions, explain a failed command, or chat. Djehuty also writes your commit message.
+- **Fast and private.** A suggestion is ready in under 1 ms. No account, no telemetry. Nothing leaves your machine unless you choose a cloud model.
+
+### Examples
+
+Git branches of the current repository:
 
 ```
 ~/my-app ❯ git checkout │feature/login
@@ -31,147 +51,230 @@ It knows the branches of this repo:
                       * fix/typo       branch
 ```
 
-It knows what you run next. Here `git add .` just ran, and the new line already has the next command in grey:
+The command you usually run next. Here `git add .` just ran:
 
 ```
 ~/my-app ❯ git add .
 ~/my-app ❯ │git commit -m "
 ```
 
-It reuses a line when only one word is new:
+An earlier line, reused when only one word is new:
 
 ```
 ~/my-app ❯ curl api.test/users/1 -H "Accept: text/plain"
 ~/my-app ❯ curl api.test/users/2 │-H "Accept: text/plain"
 ```
 
-It writes the commit message. The model on your Mac reads what you staged, and has the message ready when you get to the quote:
+A commit message, written by a model on your machine from the staged changes:
 
 ```
 ~/my-app ❯ git commit -m "│feat: add logout function"
 ```
 
-## Install
+## Supported shells and systems
 
-You need macOS 26 or newer, zsh (the default shell on a Mac) and [Homebrew](https://brew.sh).
+| Feature | zsh | bash 4.4+ |
+| --- | :---: | :---: |
+| Learns from your history | ✓ | ✓ |
+| Inline suggestions while you type | ✓ | |
+| Completion menu | ✓ | |
+| Suggestion on a key press | Right arrow | Alt-G |
+| Natural language to command (Ctrl-G) | ✓ | ✓ |
+| Commit messages | ✓ | |
+| `ask`, `explain`, `chat` | ✓ | ✓ |
 
-1. Install it. Nothing is built on your Mac, so this takes a few seconds.
+zsh and bash share one history. bash cannot draw inline suggestions or a menu, so it gets a smaller feature set. Details: [bash](docs/technical.md#bash).
 
-   ```sh
-   brew tap husseinAbdElaziz/djehuty https://github.com/husseinAbdElaziz/djehuty
-   brew install djehuty
-   ```
+| System | Default AI model | API keys |
+| --- | --- | --- |
+| macOS 26 or newer (Apple Silicon and Intel) | Apple on-device model | macOS Keychain |
+| Linux (x86_64 and aarch64) | none, until you pick one | environment variable |
 
-2. Set it up. It asks 3 questions and adds one line to `~/.zshrc`.
+Djehuty works in every terminal app.
 
-   ```sh
-   djehuty init
-   ```
+## Installation
 
-3. Open a new terminal and start typing.
+### 1. Install
 
-Something is off? `djehuty doctor` checks the setup.
+With [Homebrew](https://brew.sh), on macOS and Linux:
 
-No Homebrew, or you want to build it yourself? See [other ways to install](docs/technical.md#other-ways-to-install).
+```sh
+brew install husseinAbdElaziz/tap/djehuty
+```
 
-On Linux? See [Linux](docs/technical.md#linux).
+Nothing is compiled on your machine. Other options: [prebuilt binaries and building from source](docs/technical.md#installation).
 
-## Use it
+### 2. Set up your shell
 
-Just type. These keys do the rest:
+```sh
+djehuty init
+```
 
-| Key | What it does |
+The setup asks three questions: which AI model to use, the API key if the model needs one, and whether to add Djehuty to the start file of your shell.
+
+<details>
+<summary>Set up zsh by hand</summary>
+
+Add this as the last line of `~/.zshrc`:
+
+```sh
+eval "$(djehuty init zsh)"
+```
+
+</details>
+
+<details>
+<summary>Set up bash by hand</summary>
+
+Requires bash 4.4 or newer. The bash that ships with macOS is 3.2 and is too old.
+
+Add this as the last line of `~/.bashrc` (on macOS: `~/.bash_profile`):
+
+```sh
+eval "$(djehuty init bash)"
+```
+
+</details>
+
+### 3. Verify
+
+Open a new terminal and run:
+
+```sh
+djehuty doctor
+```
+
+It checks the setup and prints exactly what leaves your machine with the current settings.
+
+## Usage
+
+Just type. Djehuty suggests as you go.
+
+### Key bindings
+
+**zsh**
+
+| Key | Action |
 | --- | --- |
-| Right arrow or End | takes the grey text |
-| Alt-F | takes one word of the grey text |
-| Down / Up | moves in the list |
-| Tab | puts the picked row (or the first one) on the line |
-| Enter | runs the line as typed. After Down / Up, it takes the picked row instead. |
-| Esc | closes the list for this command line |
-| Ctrl-G | turns the English you typed into a command. You review it, then press Enter. |
+| Right arrow or End | Accept the inline suggestion |
+| Alt-F | Accept one word of it |
+| Down / Up | Move in the menu |
+| Tab | Insert the selected row, or the first one |
+| Enter | Run the line as typed. After Down / Up, insert the selected row. |
+| Esc | Close the menu for this command line |
+| Ctrl-G | Turn the text you typed into a command |
 
-You can also ask it:
+**bash**
 
-| Command | You get |
+| Key | Action |
 | --- | --- |
-| `djehuty ask how do I undo the last commit` | a short answer |
-| `djehuty explain` | why the last command failed, and the fix |
-| `djehuty chat` | a chat in the terminal |
+| Alt-G | Insert the best suggestion |
+| Ctrl-G | Turn the text you typed into a command |
 
-More: [everything it can suggest](docs/technical.md#what-it-suggests).
+The Ctrl-G and Alt-G keys can be changed: [environment variables](docs/technical.md#environment-variables).
 
-## How fast is it
+### Commands
 
-You never wait for it.
+| Command | Description |
+| --- | --- |
+| `djehuty ask <question>` | Answer a question. Piped text becomes part of it: `git diff \| djehuty ask review this` |
+| `djehuty cmd <request>` | Turn a request in plain English into a command. Same as Ctrl-G. |
+| `djehuty explain` | Explain why the last command failed, and suggest a fix |
+| `djehuty chat` | Chat in the terminal |
+| `djehuty stats` | Show how much Djehuty typed for you this week |
+| `djehuty doctor` | Check the setup |
+
+Full list: [command reference](docs/technical.md#command-reference).
+
+## AI models
+
+Suggestions from your history and the menu need no model. A model adds natural language, `ask`, `explain`, `chat`, commit messages, and suggestions for lines your history cannot answer.
+
+| Provider | Runs | Needs |
+| --- | --- | --- |
+| `apple` (default on macOS) | on your Mac | Apple Intelligence turned on |
+| `anthropic` | cloud | API key |
+| `openai` | cloud | API key |
+| Local server (LM Studio, Ollama, llama.cpp) | on your machine | a running server |
+| `claude` | the Claude Code CLI | Claude Code, logged in. No API key. |
+| `none` (default on Linux) | | nothing. AI is off. |
+
+Switch with `djehuty init`, or directly:
+
+```sh
+djehuty config set provider anthropic
+djehuty key set anthropic               # macOS: stores the key in the Keychain
+export ANTHROPIC_API_KEY=<your key>     # Linux: add this line to ~/.zshenv or ~/.bashrc
+```
+
+Details: [AI providers](docs/technical.md#ai-providers).
+
+## Privacy
+
+- **Local by default.** No account, no telemetry, no network. On macOS the default model runs on the device. On Linux AI is off until you pick a model.
+- **The prompt stays local.** What you type is never sent to a cloud provider, unless you turn that on yourself.
+- **Your code stays local.** Staged changes are read only by a model on your machine, to write a commit message. They are never sent to a cloud.
+- **Secrets are redacted.** Passwords, tokens and keys are removed before any cloud request. This is a best effort, not a guarantee.
+- **No keys in files.** API keys live in the macOS Keychain, or in an environment variable on Linux.
+
+`djehuty doctor` prints exactly what leaves your machine. Details: [privacy and security](docs/technical.md#privacy-and-security).
+
+## Performance
+
+You never wait for a suggestion.
 
 | Step | Time |
 | --- | --- |
 | Find a suggestion in a history of 20,000 commands | 0.08 ms |
-| Show it in the shell, with a list of 40 rows | 0.6 ms |
-| Extra time to open a new terminal | 4 ms |
+| Draw it in the shell, with a menu of 40 rows | 0.6 ms |
+| Added shell startup time | 4 ms |
 
-A 60 Hz screen draws a new picture every 16.7 ms. The suggestion is ready long before that.
+Measured on an Apple Silicon Mac. A 60 Hz screen draws a frame every 16.7 ms, so the suggestion is ready long before the next one.
 
-The AI model is slower. So it is asked only when you stop typing, and only when your history has no answer. Nothing else waits for it.
+The AI model is slower. It is asked only after you stop typing, and only when your history has no answer. Nothing else waits for it. Details: [performance](docs/technical.md#performance).
 
-Measured on an Apple Silicon Mac. More: [how it is measured](docs/technical.md#speed).
-
-`djehuty stats` shows how many letters it typed for you this week.
-
-## Is it private
-
-- The default AI model runs on your Mac. No account. No tracking. No network.
-- What you type at the prompt is never sent to a cloud, unless you turn that on yourself.
-- Your code changes are read only by a model on your Mac, to write a commit message. They are never sent to a cloud.
-- API keys live in the macOS Keychain, never in a file.
-- `djehuty doctor` prints exactly what leaves your Mac.
-
-More: [all privacy details](docs/technical.md#privacy).
-
-## Use another AI model
-
-The default is the Apple on-device model. It needs Apple Intelligence turned on.
-
-Djehuty also works with Anthropic, OpenAI, and local servers like LM Studio, Ollama and llama.cpp:
-
-```sh
-djehuty config set provider anthropic
-djehuty key set anthropic
-```
-
-Have [Claude Code](https://claude.com/claude-code)? Djehuty can ask the `claude` program. No API key:
-
-```sh
-djehuty config set provider claude
-```
-
-No model at all? Grey text from your history and the list still work. `djehuty config set provider none` turns AI off. On Linux that is the default.
-
-More: [all providers and models](docs/technical.md#providers).
-
-## Problems
+## Troubleshooting
 
 | Problem | Fix |
 | --- | --- |
-| No grey text | `djehuty doctor`, then `djehuty daemon restart` |
+| No suggestions | Run `djehuty doctor`, then `djehuty daemon restart` |
+| Nothing happens in bash | `bash --version` must report 4.4 or newer |
 | "the model is not available" | Turn on Apple Intelligence in System Settings, or pick another provider |
-| Clash with zsh-autosuggestions | Use one of the two. Both draw grey text after the cursor. |
+| Conflict with zsh-autosuggestions | Use one of the two. Both draw text after the cursor. |
 
-More: [all fixes, colors and switches](docs/technical.md#troubleshooting).
+More: [troubleshooting](docs/technical.md#troubleshooting).
 
-## Update or remove
+## Updating and uninstalling
 
 ```sh
-git pull && scripts/install-local.sh     # update. Then open a new terminal.
-scripts/install-local.sh --uninstall     # remove
+brew upgrade djehuty && djehuty daemon restart     # update
+djehuty daemon stop && brew uninstall djehuty      # uninstall
 ```
 
-More: [remove everything](docs/technical.md#remove-everything).
+To also remove settings, history and keys: [uninstall](docs/technical.md#uninstall).
 
-## Technical details
+## Documentation
 
-[docs/technical.md](docs/technical.md) has the rest: how it works, how it picks a suggestion, every setting, the limits of this version, and how to work on the code.
+[docs/technical.md](docs/technical.md) is the full reference:
+
+- [How it works](docs/technical.md#how-it-works)
+- [What it suggests](docs/technical.md#what-it-suggests) and [how it ranks](docs/technical.md#ranking)
+- [Configuration](docs/technical.md#configuration)
+- [AI providers](docs/technical.md#ai-providers)
+- [Privacy and security](docs/technical.md#privacy-and-security)
+- [Limitations](docs/technical.md#limitations)
+
+## Contributing
+
+Bug reports and pull requests are welcome. To build and test you need [Zig](https://ziglang.org/download/) 0.17.1:
+
+```sh
+zig build test     # unit tests
+zig build e2e      # end-to-end tests, with a real shell
+```
+
+More: [development](docs/technical.md#development).
 
 ## License
 
-MIT
+[MIT](LICENSE)

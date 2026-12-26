@@ -13,7 +13,6 @@ test "the shell comes from DJEHUTY_SHELL, and is zsh when nothing is said" {
     try testing.expectEqual(Shell.bash, Shell.named(&env).?);
     try testing.expectEqual(Shell.bash, Shell.of(&env));
 
-    // A shell we do not know.
     try env.put("DJEHUTY_SHELL", "fish");
     try testing.expect(Shell.named(&env) == null);
     try testing.expectEqual(Shell.zsh, Shell.of(&env));

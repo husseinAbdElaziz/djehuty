@@ -123,7 +123,7 @@ pub fn plainHttpHint(arena: Allocator, provider: []const u8) Allocator.Error![]c
     );
 }
 
-/// `shell` is the one the user works in: its start file is named.
+/// The hint names the start file of `shell`.
 pub fn keyHint(arena: Allocator, shell: Shell, provider: []const u8, env_name: []const u8) Allocator.Error![]const u8 {
     if (platform.is_mac) return std.fmt.allocPrint(arena, "Run: djehuty key set {s}", .{provider});
     if (env_name.len > 0) {

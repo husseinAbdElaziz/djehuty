@@ -14,7 +14,7 @@ const settings = @import("settings.zig");
 const eql = std.mem.eql;
 const Pairs = std.ArrayList([2][]const u8);
 
-/// The file that `shell` reads when a terminal opens. The plugin line goes there.
+/// The start file of the shell. The plugin line goes there.
 pub fn rcPath(ctx: *const Ctx, shell: Shell) ![]const u8 {
     switch (shell) {
         .zsh => {
@@ -34,8 +34,8 @@ pub fn rcLoadsUs(ctx: *const Ctx, rc: []const u8, shell: Shell) bool {
     }) != null;
 }
 
-/// The shell to set up: the one whose plugin called us, else the login shell.
-/// A zsh that is set up already stays the answer: some people start zsh from a bash login.
+/// The shell to set up: the one that called us, else the login shell.
+/// If zsh is already set up we keep zsh, even with a bash login shell.
 fn targetShell(ctx: *const Ctx) !Shell {
     if (Shell.named(ctx.env)) |shell| return shell;
     const login = std.fs.path.basename(ctx.env.get("SHELL") orelse "");

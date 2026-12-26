@@ -8,8 +8,7 @@ const sanitize = @import("sanitize.zig");
 const Shell = @import("shell.zig").Shell;
 
 // The prompts name the system: a command for a Mac can fail on Linux.
-// Those for the commands that a person runs name the shell too.
-// There is one text per shell, made when the program is built.
+// Some name the shell too. One text per shell, made at build time.
 
 pub fn systemCmd(shell: Shell) []const u8 {
     return switch (shell) {

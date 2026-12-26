@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Djehuty is a zsh assistant for macOS and Linux, with a small plugin for bash. The zsh plugin talks to a per-user daemon over a unix socket. bash has no sockets: its plugin runs `djehuty record` and `djehuty fill`. Zig 0.17.1, no third-party packages.
+Djehuty is a shell assistant for zsh and bash, on macOS and Linux. zsh gets everything, bash gets a small plugin. The zsh plugin talks to a per-user daemon over a unix socket. bash has no sockets: its plugin runs `djehuty record` and `djehuty fill`. Zig 0.17.1, no third-party packages.
 
 ## Commands
 

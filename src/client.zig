@@ -40,7 +40,7 @@ fn writeLine(io: Io, stream: net.Stream, line: []const u8) Error!void {
     w.interface.flush() catch return error.NotRunning;
 }
 
-/// Send one line. No answer is waited for.
+/// Send one line. Don't wait for an answer.
 pub fn send(io: Io, socket: []const u8, line: []const u8) Error!void {
     const stream = try connect(io, socket);
     defer stream.close(io);

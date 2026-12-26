@@ -109,8 +109,7 @@ pub fn loadHistory(d: *Daemon) !void {
             try d.history.importZsh(zsh.text, &counts);
         } else |_| {}
     }
-    // A bash that runs djehuty names its history file when it starts the daemon.
-    // Nobody else does, so a zsh user gets the same history as before.
+    // Only the bash plugin sets this. Nothing changes for zsh users.
     const bash_file: []const u8 = d.env.get("DJEHUTY_BASH_HISTFILE") orelse "";
     if (std.fs.path.isAbsolute(bash_file) and !std.mem.eql(u8, bash_file, zsh_file)) {
         if (readTail(io, gpa, bash_file, max_bytes)) |bash| {

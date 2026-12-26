@@ -700,7 +700,7 @@ out=$(XDG_STATE_HOME=rel/st DJEHUTY_SOCKET=rel.sock PATH=/usr/bin:/bin zsh -f -i
 print "bash"
 has "init bash prints the plugin" "$($DJ init bash)" "_dj_precmd"
 [[ "$(<$XDG_STATE_HOME/djehuty/plugin.bash)" == "$($DJ init bash)" ]] && ok "daemon saves a copy of the bash plugin" || bad "daemon saves a copy of the bash plugin"
-# On a Mac this is bash 3.2: the oldest one that has to read the file.
+# On a Mac this is bash 3.2. It must still read the file.
 bash -n =($DJ init bash) && ok "bash plugin has valid syntax" || bad "bash plugin has valid syntax"
 out=$($DJ init fish 2>&1); (( $? == 1 )) && ok "a shell we do not know is refused" || bad "a shell we do not know is refused" $out
 
@@ -714,11 +714,11 @@ out=$($DJ fill 4242 'bashtool --fr')
 out=$($DJ fill 4242 'qqqq-not-known' 2>&1); rc=$?
 [[ -z $out && $rc == 0 ]] && ok "fill prints nothing when there is no idea" || bad "fill prints nothing when there is no idea" "rc=$rc $out"
 out=$($DJ record 0 2>&1); (( $? == 1 )) && ok "record with parts missing fails" || bad "record with parts missing fails" $out
-# A tab or a line break in a command must not make new fields or new messages.
+# A tab or a line break in a command must not break the message.
 $DJ record 0 $T/proj 4242 $'bashtool two\tparts\nx\tinjected\t/tmp\tevil'
 sleep 0.2
 has "record keeps a command with tabs and line breaks as one field" "$(<$XDG_STATE_HOME/djehuty/history.tsv)" "$T/proj"$'\t''bashtool two\tparts\nx\tinjected\t/tmp\tevil'$'\t'"4242"
-# "b" is what fill sends. The model answers later, and nobody would read that.
+# "b" is what fill sends: the model must not be asked.
 if zsocket $XDG_STATE_HOME/djehuty/daemon.sock; then
   fd=$REPLY
   print -r -u $fd -- $'s\t1\t/tmp\tqqtool asks-once\t\t4242\tb'
@@ -731,7 +731,7 @@ if zsocket $XDG_STATE_HOME/djehuty/daemon.sock; then
   exec {fd}>&-
 fi
 
-# The setup for someone whose login shell is bash.
+# Setup when the login shell is bash.
 BASH_RC=.bash_profile
 (( LINUX )) && BASH_RC=.bashrc
 mkdir -p $T/bhome
@@ -754,17 +754,17 @@ has "doctor finds the bash setup" "$(HOME=$T/bhome ZDOTDIR=$T/bhome $DJ doctor 2
 typeset -i BASH_NEW=0
 bash -c '(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) ))' 2>/dev/null && BASH_NEW=1
 if (( ! BASH_NEW )); then
-  # An old bash, like the one that comes with a Mac. The plugin does nothing there, and says nothing.
+  # An old bash, like the one on a Mac: the plugin does nothing and prints nothing.
   out=$(bash --noprofile --norc -i -c 'eval "$(djehuty init bash)"; echo "end[${_DJ_LOADED-}][${PROMPT_COMMAND-}][${PS0-}]"' 2>&1 </dev/null)
   [[ ${out//bash: no job control in this shell$'\n'/} == "end[][][]" ]] && ok "an old bash loads nothing and stays quiet" || bad "an old bash loads nothing and stays quiet" $out
   print -r -- "  skip  interactive bash: it needs bash 4.4, this is $(bash -c 'echo $BASH_VERSION')"
 else
   print "interactive bash"
-  # No daemon: the new shell has to start one, and name its history file.
+  # No daemon: the new shell must start one and pass its history file.
   $DJ daemon stop >/dev/null
   print -r -- $'#1700000100\nmybashtool alpha\n#1700000101\nmybashtool beta' > $T/bash_hist
   PTY_OUT=""
-  # -e: the terminal shows what is typed, as a real one does. bash draws no line without it.
+  # -e turns echo on. Without it bash draws no line.
   zpty -e -b sh "TERM=xterm-256color HOME=$T/bhome HISTFILE=$T/bash_hist bash --noprofile --rcfile $T/bhome/$BASH_RC -i"
   send $'PS1=\'[$?]B> \'; HISTCONTROL=ignoreboth; echo loaded-${_DJ_LOADED-no}\n'
   wait_for "loaded-1" 5 && ok "bash loads the plugin from its start file" || bad "bash loads the plugin from its start file" $PTY_OUT
@@ -793,7 +793,7 @@ else
   send $'djehuty explain\n'
   wait_for "mock answer: Command: false" 5 && ok "bash: explain knows the last command" || bad "bash: explain knows the last command" $PTY_OUT
   has "the model is told that the shell is bash" "$(tail -1 $T/requests.log)" "with bash"
-  # The second "false" is a repeat. bash does not keep it, so the last command is a guess.
+  # The second "false" is a repeat. bash doesn't keep it, so the last command is a guess.
   send $'false\n'
   send $'false\n'
   PTY_OUT=""

@@ -41,7 +41,7 @@ pub const Ctx = struct {
         try self.out.print(fmt, args);
     }
 
-    /// The shell that called us. zsh when its plugin does not say.
+    /// The shell that called us. zsh by default.
     pub fn shell(self: *const Ctx) Shell {
         return Shell.of(self.env);
     }

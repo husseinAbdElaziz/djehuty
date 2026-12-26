@@ -64,7 +64,7 @@ pub const Paths = struct {
     /// Create the state folder and close it to other users.
     /// The socket, the history and the plugin live there.
     /// Fails when the folder belongs to someone else. Then we must not use it.
-    /// Where the copy of the plugin for `shell` is kept.
+    /// The plugin file for `shell`.
     pub fn pluginFile(self: *const Paths, shell: Shell) []const u8 {
         return switch (shell) {
             .zsh => self.plugin_file,

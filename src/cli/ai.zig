@@ -155,7 +155,7 @@ pub fn explain(ctx: *const Ctx) !void {
     if (rerun and last_cmd.len > 0) {
         // The user asked for it: run the command again to see its output.
         const res = std.process.run(ctx.arena, ctx.io, .{
-            // The shell the command was typed in. bash has no fixed place, so it is looked up.
+            // bash has no fixed path, so we look it up.
             .argv = &.{ switch (ctx.shell()) {
                 .zsh => "/bin/zsh",
                 .bash => "bash",

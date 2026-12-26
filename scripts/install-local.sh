@@ -15,7 +15,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     rm -f "$BIN/djehuty" "$BIN/djehuty-apple"
     echo "Removed djehuty from $BIN."
     echo "Still there, remove by hand if you want:"
-    echo "  - the djehuty lines in ~/.zshrc"
+    echo "  - the djehuty lines in ~/.zshrc (bash: ~/.bashrc or ~/.bash_profile)"
     echo "  - ~/.config/djehuty and ~/.local/state/djehuty"
     echo "  - saved keys: djehuty key delete <provider> (do this before uninstall)"
     exit 0
@@ -37,7 +37,7 @@ echo "Installed: $("$BIN/djehuty" version) in $BIN"
 
 case ":$PATH:" in
     *":$BIN:"*) ;;
-    *) echo "NOTE: $BIN is not on your PATH. Add this to ~/.zshrc:  export PATH=\"$BIN:\$PATH\"" ;;
+    *) echo "NOTE: $BIN is not on your PATH. Add this to ~/.zshrc (bash: ~/.bashrc):  export PATH=\"$BIN:\$PATH\"" ;;
 esac
 
 echo
