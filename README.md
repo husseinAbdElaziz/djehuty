@@ -110,17 +110,12 @@ Or with [Homebrew](https://brew.sh):
 
 ```sh
 brew install husseinAbdElaziz/tap/djehuty
+djehuty init
 ```
 
 You can also [download a binary or build from source](docs/technical.md#installation).
 
-### 2. Set up your shell
-
-```sh
-djehuty init
-```
-
-The setup asks three questions: which AI model to use, the API key if the model needs one, and whether to add Djehuty to the start file of your shell.
+The setup finds your shell (zsh or bash) and asks three questions: which AI model to use, the API key if the model needs one, and whether to add Djehuty to the start file of your shell. To change the model later, run `djehuty init` again.
 
 <details>
 <summary>Set up zsh by hand</summary>
@@ -146,15 +141,15 @@ eval "$(djehuty init bash)"
 
 </details>
 
-### 3. Verify
+### 2. Open a new terminal
 
-Open a new terminal and run:
+Djehuty is ready. To check the setup:
 
 ```sh
 djehuty doctor
 ```
 
-It checks the setup and prints exactly what leaves your machine with the current settings.
+It also prints exactly what leaves your machine with the current settings.
 
 ## Usage
 

@@ -425,10 +425,11 @@ Update with `brew upgrade djehuty`, then `djehuty daemon restart`.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/husseinAbdElaziz/djehuty/main/scripts/install.sh | sh
-djehuty init
 ```
 
-It installs the latest release into `~/.local/bin`, on Linux and macOS 26 or newer. Run it again to update.
+It installs the latest release into `~/.local/bin`, on Linux and macOS 26 or newer. This folder is only for your user, so it needs no `sudo`. Then it starts `djehuty init`. Run it again to update: it asks nothing when your shell is already set up.
+
+`djehuty init` sets up your login shell, zsh or bash. When your shell can't find `djehuty`, it also adds the folder to your `PATH`. Without a terminal (CI, a Dockerfile) the script only installs, and you run `djehuty init` later.
 
 To install somewhere else, set `PREFIX`. The programs go into its `bin` folder:
 

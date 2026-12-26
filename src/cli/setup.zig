@@ -35,12 +35,39 @@ pub fn rcLoadsUs(ctx: *const Ctx, rc: []const u8, shell: Shell) bool {
 }
 
 /// The shell to set up: the one that called us, else the login shell.
-/// If zsh is already set up we keep zsh, even with a bash login shell.
-fn targetShell(ctx: *const Ctx) !Shell {
+/// If zsh is already set up we keep zsh, even with another login shell.
+/// Null for a shell we don't support, like fish.
+pub fn targetShell(ctx: *const Ctx) !?Shell {
     if (Shell.named(ctx.env)) |shell| return shell;
-    const login = std.fs.path.basename(ctx.env.get("SHELL") orelse "");
-    if (!eql(u8, login, "bash")) return .zsh;
-    return if (rcLoadsUs(ctx, try rcPath(ctx, .zsh), .zsh)) .zsh else .bash;
+    if (rcLoadsUs(ctx, try rcPath(ctx, .zsh), .zsh)) return .zsh;
+    const login = loginShell(ctx);
+    // SHELL can be empty, in a container for example.
+    if (login.len == 0) return if (platform.is_mac) .zsh else .bash;
+    return Shell.parse(login);
+}
+
+fn loginShell(ctx: *const Ctx) []const u8 {
+    return std.fs.path.basename(ctx.env.get("SHELL") orelse "");
+}
+
+/// The line that puts `dir` on the PATH. Empty when the shell already finds djehuty.
+pub fn pathLine(ctx: *const Ctx, dir: []const u8) ![]const u8 {
+    var dirs = std.mem.tokenizeScalar(u8, ctx.env.get("PATH") orelse "", ':');
+    while (dirs.next()) |d| {
+        const program = try std.fs.path.join(ctx.arena, &.{ d, "djehuty" });
+        if (Io.Dir.cwd().access(ctx.io, program, .{ .execute = true })) return "" else |_| {}
+    }
+    return std.fmt.allocPrint(ctx.arena, "export PATH={s}:\"$PATH\"\n", .{try quotePath(ctx, dir)});
+}
+
+/// A path for the start file. It is in single quotes, so nothing in it is run by the shell.
+fn quotePath(ctx: *const Ctx, path: []const u8) ![]const u8 {
+    const home = ctx.paths.home;
+    const under_home = home.len > 1 and std.mem.startsWith(u8, path, home) and
+        (path.len == home.len or path[home.len] == '/');
+    const tail = if (under_home) path[home.len..] else path;
+    const quoted = try std.mem.replaceOwned(u8, ctx.arena, tail, "'", "'\\''");
+    return std.fmt.allocPrint(ctx.arena, "{s}'{s}'", .{ if (under_home) "\"$HOME\"" else "", quoted });
 }
 
 pub fn run(ctx: *const Ctx) !void {
@@ -48,7 +75,10 @@ pub fn run(ctx: *const Ctx) !void {
         if (Shell.parse(ctx.args[0])) |shell| return ctx.out.writeAll(plugin.script(shell));
         return ctx.fail("only zsh and bash are supported. Usage: djehuty init   or   eval \"$(djehuty init zsh)\"", .{});
     }
-    const shell = try targetShell(ctx);
+    const shell = try targetShell(ctx) orelse return ctx.fail(
+        "your shell is {s}, and djehuty works in zsh and bash only. To set up zsh: SHELL=zsh djehuty init",
+        .{loginShell(ctx)},
+    );
     const name = @tagName(shell);
     if (!ctx.stdinIsTty()) {
         return ctx.fail("run 'djehuty init' in a terminal. For scripts: eval \"$(djehuty init {s})\"", .{name});
@@ -170,29 +200,24 @@ fn askKey(ctx: *const Ctx, shell: Shell, name: []const u8) !void {
     }
 }
 
-/// Question 3: add the plugin line to the start file of the shell.
+/// Question 3: add the plugin line to the start file of the shell, and the PATH if needed.
 fn askRc(ctx: *const Ctx, shell: Shell) !void {
     const name = @tagName(shell);
     const rc = try rcPath(ctx, shell);
     if (rcLoadsUs(ctx, rc, shell)) {
         return ctx.print("\n3/3  {s} already loads djehuty.\n", .{rc});
     }
+    const path_line = try pathLine(ctx, try std.process.executableDirPathAlloc(ctx.io, ctx.arena));
     const answer = try ctx.ask("\n3/3  Add djehuty to {s}? [Y/n]: ", .{rc}) orelse "n";
     if (answer.len > 0 and answer[0] != 'y' and answer[0] != 'Y') {
-        return ctx.print("Skipped. Add this line yourself:  eval \"$(djehuty init {s})\"\n", .{name});
+        return ctx.print("Skipped. Add this yourself:\n{s}eval \"$(djehuty init {s})\"\n", .{ path_line, name });
     }
 
     // Source the saved copy: no program has to start. Fall back when it is missing.
-    // The path goes in single quotes, so nothing in it is run by the shell.
-    const home = ctx.paths.home;
-    const plugin_file = ctx.paths.pluginFile(shell);
-    const under_home = std.mem.startsWith(u8, plugin_file, home) and home.len > 1;
-    const tail_path = if (under_home) plugin_file[home.len..] else plugin_file;
-    const quoted = try std.mem.replaceOwned(u8, ctx.arena, tail_path, "'", "'\\''");
     const line = try std.fmt.allocPrint(
         ctx.arena,
-        "\n# djehuty: AI help in the terminal\nsource {s}'{s}' 2>/dev/null || eval \"$(djehuty init {s})\"\n",
-        .{ if (under_home) "\"$HOME\"" else "", quoted, name },
+        "\n# djehuty: AI help in the terminal\n{s}source {s} 2>/dev/null || eval \"$(djehuty init {s})\"\n",
+        .{ path_line, try quotePath(ctx, ctx.paths.pluginFile(shell)), name },
     );
     const file = Io.Dir.cwd().createFile(ctx.io, rc, .{ .truncate = false }) catch |err|
         return ctx.fail("can not open {s}: {s}", .{ rc, @errorName(err) });

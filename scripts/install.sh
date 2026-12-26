@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install or update djehuty on macOS and Linux.
+# Install or update djehuty on macOS and Linux, then set up your shell.
 #
 #   curl -fsSL https://raw.githubusercontent.com/husseinAbdElaziz/djehuty/main/scripts/install.sh | sh
 #
@@ -80,15 +80,21 @@ main() {
   echo "Installed: $installed in $bin"
 
   found=$(command -v djehuty || true)
-  if [ -z "$found" ]; then
-    echo "NOTE: $bin is not on your PATH. Add this to ~/.zshrc (bash: ~/.bashrc) and open a new terminal:"
-    echo "  export PATH=\"$bin:\$PATH\""
-  elif ! [ "$found" -ef "$bin/djehuty" ]; then
+  if [ -n "$found" ] && ! [ "$found" -ef "$bin/djehuty" ]; then
     echo "NOTE: another djehuty comes first on your PATH: $found"
   fi
 
-  echo
-  echo "Next: run  djehuty init"
+  # Already set up: this was an update.
+  if grep -qs 'djehuty init' "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile"; then
+    echo "Open a new terminal to use it."
+  # The input of this script can be the download, so the setup reads the keyboard from /dev/tty.
+  elif (: </dev/tty) 2>/dev/null; then
+    echo
+    "$bin/djehuty" init </dev/tty ||
+      fail "installed, but not set up yet. The setup command is: $bin/djehuty init"
+  else
+    echo "Next: run  $bin/djehuty init"
+  fi
 }
 
 main
