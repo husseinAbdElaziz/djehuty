@@ -85,7 +85,8 @@ main() {
   fi
 
   # Already set up: this was an update.
-  if grep -qs 'djehuty init' "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile"; then
+  # Not on the PATH: run the setup again, it adds that.
+  if [ -n "$found" ] && grep -qs 'djehuty init' "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile"; then
     echo "Open a new terminal to use it."
   # The input of this script can be the download, so the setup reads the keyboard from /dev/tty.
   elif (: </dev/tty) 2>/dev/null; then

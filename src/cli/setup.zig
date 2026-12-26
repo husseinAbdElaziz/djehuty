@@ -28,10 +28,14 @@ pub fn rcPath(ctx: *const Ctx, shell: Shell) ![]const u8 {
 
 /// True when that file already loads djehuty.
 pub fn rcLoadsUs(ctx: *const Ctx, rc: []const u8, shell: Shell) bool {
-    const text = Io.Dir.cwd().readFileAlloc(ctx.io, rc, ctx.arena, .limited(4 << 20)) catch return false;
-    return std.mem.indexOf(u8, text, switch (shell) {
+    return rcHas(ctx, rc, switch (shell) {
         inline else => |s| "djehuty init " ++ @tagName(s),
-    }) != null;
+    });
+}
+
+fn rcHas(ctx: *const Ctx, rc: []const u8, needle: []const u8) bool {
+    const text = Io.Dir.cwd().readFileAlloc(ctx.io, rc, ctx.arena, .limited(4 << 20)) catch return false;
+    return std.mem.indexOf(u8, text, needle) != null;
 }
 
 /// The shell to set up: the one that called us, else the login shell.
@@ -136,6 +140,8 @@ pub fn run(ctx: *const Ctx) !void {
         \\Next: open a new terminal (or run: exec {s}), then run: djehuty doctor
         \\
     , .{ ctx.paths.config_file, name });
+    // bash shows nothing while you type, so say how to use it.
+    if (shell == .bash) try ctx.print("In bash: type a few letters, then press Alt-G to get a suggestion.\n", .{});
 }
 
 /// Question 1. Fills `pairs` with the config to save.
@@ -201,9 +207,9 @@ const menu: []const u8 = if (platform.is_mac)
     \\  3) OpenAI           - needs an API key
     \\  4) Local server     - LM Studio, Ollama, llama.cpp
     \\  5) Claude Code      - the claude program on this Mac, no API key
-    \\  6) No AI            - grey text from your history and the list still work
+    \\  6) No AI            - suggestions from your history still work
 else
-    \\  1) No AI            - grey text from your history and the list still work (default)
+    \\  1) No AI            - suggestions from your history still work (default)
     \\  2) Anthropic Claude - needs an API key
     \\  3) OpenAI           - needs an API key
     \\  4) Local server     - LM Studio, Ollama, llama.cpp
@@ -236,17 +242,23 @@ fn askKey(ctx: *const Ctx, shell: Shell, name: []const u8) !void {
 fn askRc(ctx: *const Ctx, shell: Shell) !void {
     const name = @tagName(shell);
     const rc = try rcPath(ctx, shell);
-    if (rcLoadsUs(ctx, rc, shell)) {
+    const path_line = try pathLine(ctx, try std.process.executableDirPathAlloc(ctx.io, ctx.arena));
+    const loads_us = rcLoadsUs(ctx, rc, shell);
+    // Version 0.1.1 did not add the PATH. Then the plugin loads, but nothing works.
+    if (loads_us and (path_line.len == 0 or rcHas(ctx, rc, path_line))) {
         return ctx.print("\n3/3  {s} already loads djehuty.\n", .{rc});
     }
-    const path_line = try pathLine(ctx, try std.process.executableDirPathAlloc(ctx.io, ctx.arena));
     const answer = try ctx.ask("\n3/3  Add djehuty to {s}? [Y/n]: ", .{rc}) orelse "n";
     if (answer.len > 0 and answer[0] != 'y' and answer[0] != 'Y') {
         return ctx.print("Skipped. Add this yourself:\n{s}eval \"$(djehuty init {s})\"\n", .{ path_line, name });
     }
 
     // Source the saved copy: no program has to start. Fall back when it is missing.
-    const line = try std.fmt.allocPrint(
+    const line = if (loads_us) try std.fmt.allocPrint(
+        ctx.arena,
+        "\n# djehuty: where the program is\n{s}",
+        .{path_line},
+    ) else try std.fmt.allocPrint(
         ctx.arena,
         "\n# djehuty: AI help in the terminal\n{s}source {s} 2>/dev/null || eval \"$(djehuty init {s})\"\n",
         .{ path_line, try quotePath(ctx, ctx.paths.pluginFile(shell)), name },

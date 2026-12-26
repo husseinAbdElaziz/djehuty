@@ -40,7 +40,7 @@ pub fn run(ctx: *const Ctx) !void {
         .anthropic, .openai => problems += try checkKey(ctx, provider),
         .cli => try ctx.print("command    {s}\n", .{provider.command}),
         // Not a problem: the tool works without a model.
-        .none => try ctx.print("           Grey text from your history and the list work. Add a model with: djehuty init\n", .{}),
+        .none => try ctx.print("           Suggestions from your history work. Add a model with: djehuty init\n", .{}),
     }
 
     if (daemon_cmd.stat(ctx)) |s| {
