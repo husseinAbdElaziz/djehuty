@@ -1,6 +1,6 @@
 name: release
 
-# Push a tag like v0.2.0. This builds the archive and makes the GitHub release.
+# Push a tag like v0.2.0. This builds the archives and makes the GitHub release.
 on:
   push:
     tags: ["v*"]
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  macos:
     runs-on: macos-26
     # A stuck run must not burn hours.
     timeout-minutes: 20
@@ -19,39 +19,70 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
+          # A tag never finds a cache from an older tag.
+          use-cache: false
       - name: Unit tests
         run: zig build test --summary all
       - name: Universal release build
-        run: scripts/release.sh "${GITHUB_REF_NAME#v}"
+        run: scripts/release.sh "${GITHUB_REF_NAME#v}" macos
       - uses: actions/upload-artifact@v4
         with:
-          name: release
+          name: release-macos
           path: |
             dist/*.tar.gz
             dist/*.tar.gz.sha256
-            dist/djehuty.rb
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-latest
+    # A stuck run must not burn hours.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+          # A tag never finds a cache from an older tag.
+          use-cache: false
+      - name: Linux release builds
+        run: scripts/release.sh "${GITHUB_REF_NAME#v}" linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [macos, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: release
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Make the formula
+        run: scripts/release.sh "${GITHUB_REF_NAME#v}" formula
       - name: Make the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+        working-directory: dist
         run: gh release create "$GITHUB_REF_NAME" *.tar.gz *.tar.gz.sha256 djehuty.rb --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
       - name: Put the formula in the Homebrew tap
         env:
           # A token that can write to the tap only.
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           FILE: repos/husseinAbdElaziz/homebrew-tap/contents/Formula/djehuty.rb
+        working-directory: dist
         run: |
           if [ -z "$GH_TOKEN" ]; then
             echo "::error::The secret HOMEBREW_TAP_TOKEN is not set. The release is made, but brew can't see it."

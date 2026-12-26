@@ -373,7 +373,7 @@ Measured on an Apple Silicon Mac.
 | The shell draws an answer with a 40-row menu | About 0.6 ms |
 | Loading the plugin in a new shell | About 4 ms |
 
-`zig build bench -Doptimize=fast` checks these numbers. It fails when p99 exceeds 10 ms, or the plugin load exceeds 5 ms. CI runs it on every change.
+`zig build bench -Doptimize=fast` checks these numbers. It fails when p99 exceeds 10 ms, or the plugin load exceeds 5 ms. CI runs the same check on the release build on every change.
 
 Why it is fast:
 
@@ -632,4 +632,5 @@ Notes:
 - The workflow needs a secret named `HOMEBREW_TAP_TOKEN`: a token that can write to `homebrew-tap`. Without it the last step fails and Homebrew does not get the new version.
 - The formula is generated from `packaging/djehuty.rb`. Change it there, not in the tap.
 - `scripts/release.sh 0.2.0` builds the same files locally, in `dist/`. It needs a Mac.
+- On GitHub a Mac builds the macOS archive and a Linux machine builds the Linux archives, at the same time. They run `scripts/release.sh 0.2.0 macos` and `scripts/release.sh 0.2.0 linux`. The last job runs `scripts/release.sh 0.2.0 formula`.
 - The macOS archive is signed ad hoc, not with an Apple Developer ID. Homebrew and `curl` accept it. macOS can block a browser download.

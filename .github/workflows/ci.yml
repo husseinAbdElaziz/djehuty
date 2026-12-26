@@ -31,10 +31,11 @@ jobs:
         run: zig build test --summary all
       - name: End-to-end tests
         run: zig build e2e
-      - name: Speed limits
-        run: zig build bench -Doptimize=fast
       - name: Universal release build
-        run: scripts/release.sh ci
+        run: scripts/release.sh ci macos
+      # On the program that users get.
+      - name: Speed limits
+        run: zsh test/bench.zsh dist/djehuty-ci-macos-universal/djehuty
 
   # The same tests on Linux.
   test-linux:
@@ -53,3 +54,23 @@ jobs:
         run: zig build test --summary all
       - name: End-to-end tests
         run: zig build e2e
+
+  # Linux machines start fast and are easy to get. Macs are not.
+  linux-archives:
+    runs-on: ubuntu-latest
+    # A stuck run must not burn hours.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+          # The cache does not make release builds faster. We measured it.
+          use-cache: false
+      - name: Linux release builds
+        run: scripts/release.sh ci linux
+      # The Mac archive is made in another job. Any checksum is good enough for this check.
+      - name: Homebrew formula
+        run: |
+          cp dist/djehuty-ci-linux-x86_64.tar.gz.sha256 dist/djehuty-ci-macos-universal.tar.gz.sha256
+          scripts/release.sh ci formula

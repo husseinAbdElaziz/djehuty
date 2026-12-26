@@ -3,7 +3,7 @@ name: linux-test
 description: Run the Djehuty unit and end-to-end tests on Linux, in Docker, from the Mac. Use when asked to test on Linux, or after a change to shared or platform code (`src/platform.zig`) when the user wants both systems checked.
 ---
 
-Run the same steps as the `test-linux` job in `.github/workflows/ci.yml`, inside the `djehuty-linux-test` Docker image.
+Run the same tests as the `test-linux` job in `.github/workflows/ci.yml`, inside the `djehuty-linux-test` Docker image.
 
 ## Steps
 
