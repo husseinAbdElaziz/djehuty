@@ -28,9 +28,9 @@ for bin in djehuty djehuty-apple; do
   codesign --force --sign "${CODESIGN_IDENTITY:--}" "$out/$bin"
 done
 cp README.md LICENSE "$out/"
-# The README links to this file.
+# The README links to these files.
 mkdir -p "$out/docs"
-cp docs/technical.md "$out/docs/"
+cp docs/technical.md docs/icon.png "$out/docs/"
 
 tar -czf "$out.tar.gz" -C dist "$(basename "$out")"
 shasum -a 256 "$out.tar.gz" | tee "$out.tar.gz.sha256"
@@ -42,7 +42,7 @@ for arch in aarch64 x86_64; do
   zig build -Doptimize=safe -Dtarget=$arch-linux-musl -Dversion="$version" --prefix "dist/build-linux-$arch"
   mkdir -p "$linux/docs"
   cp "dist/build-linux-$arch/bin/djehuty" README.md LICENSE "$linux/"
-  cp docs/technical.md "$linux/docs/"
+  cp docs/technical.md docs/icon.png "$linux/docs/"
   tar -czf "$linux.tar.gz" -C dist "$(basename "$linux")"
   shasum -a 256 "$linux.tar.gz" | tee "$linux.tar.gz.sha256"
 done

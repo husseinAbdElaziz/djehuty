@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/icon.png" alt="Djehuty icon" width="160">
+</p>
+
 # Djehuty
 
 **Shell autocomplete that learns how you work.** Inline suggestions, a completion menu and AI help for zsh and bash. Fast, private, and it runs on your machine.
