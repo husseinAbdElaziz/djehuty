@@ -742,12 +742,17 @@ fi
 # Setup when the login shell is bash.
 BASH_RC=.bash_profile
 (( LINUX )) && BASH_RC=.bashrc
-mkdir -p $T/bhome
+mkdir -p $T/bhome $T/oldbash $T/newbash
+# init asks bash for its version. The real one is too old on a Mac, so these two only print one.
+print -r -- $'#!/bin/sh\necho 3 2' > $T/oldbash/bash
+print -r -- $'#!/bin/sh\necho 5 2' > $T/newbash/bash
+chmod +x $T/oldbash/bash $T/newbash/bash
 has "a zsh that is set up stays the shell to set up" "$(SHELL=/bin/bash $DJ init 2>&1 </dev/null)" "djehuty init zsh"
-has "a bash login gets the bash setup" "$(SHELL=/bin/bash ZDOTDIR=$T/bhome $DJ init 2>&1 </dev/null)" "djehuty init bash"
+has "a bash that is too old is refused" "$(SHELL=$T/oldbash/bash ZDOTDIR=$T/bhome $DJ init 2>&1 </dev/null)" "your bash is 3.2"
+has "a bash login gets the bash setup" "$(SHELL=$T/newbash/bash ZDOTDIR=$T/bhome $DJ init 2>&1 </dev/null)" "djehuty init bash"
 zpty -d sh 2>/dev/null
 PTY_OUT=""
-zpty -b sh "TERM=xterm-256color SHELL=/bin/bash HOME=$T/bhome ZDOTDIR=$T/bhome $DJ init"
+zpty -b sh "TERM=xterm-256color SHELL=$T/newbash/bash HOME=$T/bhome ZDOTDIR=$T/bhome $DJ init"
 wait_for "Choice [1]" 5
 send $'4\n'
 wait_for "Server URL" 3; send "http://127.0.0.1:$PORT/v1"$'\n'
@@ -758,6 +763,7 @@ wait_for "exec bash" 5 && ok "wizard finishes for bash" || bad "wizard finishes 
 zpty -d sh
 has "the start file of bash loads djehuty" "$(<$T/bhome/$BASH_RC)" "djehuty init bash"
 has "doctor finds the bash setup" "$(HOME=$T/bhome ZDOTDIR=$T/bhome $DJ doctor 2>&1)" "loaded from $T/bhome/$BASH_RC"
+has "doctor says when bash is too old" "$(SHELL=$T/oldbash/bash HOME=$T/bhome ZDOTDIR=$T/bhome $DJ doctor 2>&1)" "NOT WORKING. Your bash is 3.2"
 
 typeset -i BASH_NEW=0
 bash -c '(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) ))' 2>/dev/null && BASH_NEW=1

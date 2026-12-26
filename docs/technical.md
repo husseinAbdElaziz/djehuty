@@ -524,7 +524,7 @@ To change a key, see [Environment variables](#environment-variables).
 
 Notes:
 
-- **bash 4.4 or newer is required.** The bash 3.2 that ships with macOS is too old. The plugin does nothing there.
+- **bash 4.4 or newer is required.** The bash 3.2 that ships with macOS is too old. The plugin does nothing there, and `djehuty init` stops and says so. It checks your login shell. To set up another bash: `SHELL=/path/to/bash djehuty init`.
 - **Alt-G does not use AI.** It uses your history and the tool specs, and it works when the cursor is at the end of the line. For AI, use Ctrl-G.
 - **Djehuty learns only what bash keeps in its history.** With common settings, bash skips a line that starts with a space, and a command repeated twice in a row.
 - **Keep the Djehuty line last.** A later line that sets `PROMPT_COMMAND` or `PS0` turns learning off.

@@ -63,6 +63,34 @@ test "init sets up the login shell, and refuses one we do not support" {
     try testing.expectEqual(@as(?Shell, .zsh), try setup.targetShell(&ctx));
 }
 
+test "a bash that is too old is found" {
+    var user: User = undefined;
+    try user.init();
+    defer user.deinit();
+    const ctx = try user.ctx();
+    const arena = user.arena.allocator();
+
+    // Each folder has a fake bash that only prints its version.
+    const Case = struct { []const u8, ?[]const u8 };
+    for ([_]Case{ .{ "3 2", "3.2" }, .{ "4 3", "4.3" }, .{ "4 4", null }, .{ "5 2", null }, .{ "?", null } }, 0..) |case, i| {
+        const dir = try std.fmt.allocPrint(arena, "{d}", .{i});
+        try user.tmp.dir.createDirPath(testing.io, dir);
+        const file = try std.fs.path.join(arena, &.{ dir, "bash" });
+        try user.tmp.dir.writeFile(testing.io, .{
+            .sub_path = file,
+            .data = try std.fmt.allocPrint(arena, "#!/bin/sh\necho '{s}'\n", .{case[0]}),
+            .flags = .{ .permissions = @fromBackingInt(0o755) },
+        });
+        try user.env.put("SHELL", try std.fs.path.join(arena, &.{ user.home, file }));
+        const got = try setup.oldBash(&ctx);
+        if (case[1]) |want| try testing.expectEqualStrings(want, got.?) else try testing.expect(got == null);
+    }
+
+    // Another login shell: its bash does not matter.
+    try user.env.put("SHELL", "/bin/zsh");
+    try testing.expect(try setup.oldBash(&ctx) == null);
+}
+
 test "init adds the PATH only when the shell can not find djehuty" {
     var user: User = undefined;
     try user.init();

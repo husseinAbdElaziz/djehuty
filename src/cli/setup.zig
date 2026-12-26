@@ -50,6 +50,26 @@ fn loginShell(ctx: *const Ctx) []const u8 {
     return std.fs.path.basename(ctx.env.get("SHELL") orelse "");
 }
 
+/// The version of the user's bash, like "3.2", when it is too old for the plugin. Else null.
+/// The bash that comes with a Mac is too old.
+pub fn oldBash(ctx: *const Ctx) !?[]const u8 {
+    // The plugin called us, so this bash is new enough.
+    if (Shell.named(ctx.env) != null) return null;
+    const login = loginShell(ctx);
+    if (login.len > 0 and !eql(u8, login, "bash")) return null;
+    const bash = if (login.len > 0) ctx.env.get("SHELL").? else "bash";
+    // -p: don't run the file in BASH_ENV.
+    const res = std.process.run(ctx.arena, ctx.io, .{
+        .argv = &.{ bash, "-pc", "echo ${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}" },
+    }) catch return null;
+    var parts = std.mem.tokenizeAny(u8, res.stdout, " \r\n");
+    const major = std.fmt.parseInt(u32, parts.next() orelse "", 10) catch return null;
+    const minor = std.fmt.parseInt(u32, parts.next() orelse "", 10) catch return null;
+    // Keep this the same as the check at the top of shell/djehuty.bash.
+    if (major > 4 or (major == 4 and minor >= 4)) return null;
+    return try std.fmt.allocPrint(ctx.arena, "{d}.{d}", .{ major, minor });
+}
+
 /// The line that puts `dir` on the PATH. Empty when the shell already finds djehuty.
 pub fn pathLine(ctx: *const Ctx, dir: []const u8) ![]const u8 {
     var dirs = std.mem.tokenizeScalar(u8, ctx.env.get("PATH") orelse "", ':');
@@ -58,6 +78,13 @@ pub fn pathLine(ctx: *const Ctx, dir: []const u8) ![]const u8 {
         if (Io.Dir.cwd().access(ctx.io, program, .{ .execute = true })) return "" else |_| {}
     }
     return std.fmt.allocPrint(ctx.arena, "export PATH={s}:\"$PATH\"\n", .{try quotePath(ctx, dir)});
+}
+
+/// How to run djehuty right now. The full path when the shell can't find it, like just after the install.
+fn ownCommand(ctx: *const Ctx) ![]const u8 {
+    const program = try std.process.executablePathAlloc(ctx.io, ctx.arena);
+    const missing = (try pathLine(ctx, program)).len > 0;
+    return if (missing) program else "djehuty";
 }
 
 /// A path for the start file. It is in single quotes, so nothing in it is run by the shell.
@@ -76,8 +103,13 @@ pub fn run(ctx: *const Ctx) !void {
         return ctx.fail("only zsh and bash are supported. Usage: djehuty init   or   eval \"$(djehuty init zsh)\"", .{});
     }
     const shell = try targetShell(ctx) orelse return ctx.fail(
-        "your shell is {s}, and djehuty works in zsh and bash only. To set up zsh: SHELL=zsh djehuty init",
-        .{loginShell(ctx)},
+        "your shell is {s}, and djehuty works in zsh and bash only. To set up zsh: SHELL=zsh {s} init",
+        .{ loginShell(ctx), try ownCommand(ctx) },
+    );
+    if (shell == .bash) if (try oldBash(ctx)) |v| return ctx.fail(
+        "your bash is {s}, and djehuty needs bash 4.4 or newer. " ++
+            "To set up zsh: SHELL=zsh {s} init   To set up another bash: SHELL=/path/to/bash {s} init",
+        .{ v, try ownCommand(ctx), try ownCommand(ctx) },
     );
     const name = @tagName(shell);
     if (!ctx.stdinIsTty()) {
