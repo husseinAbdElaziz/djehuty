@@ -100,13 +100,19 @@ Djehuty works in every terminal app.
 
 ### 1. Install
 
-With [Homebrew](https://brew.sh), on macOS and Linux:
+On macOS and Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/husseinAbdElaziz/djehuty/main/scripts/install.sh | sh
+```
+
+Or with [Homebrew](https://brew.sh):
 
 ```sh
 brew install husseinAbdElaziz/tap/djehuty
 ```
 
-Nothing is compiled on your machine. Other options: [prebuilt binaries and building from source](docs/technical.md#installation).
+You can also [download a binary or build from source](docs/technical.md#installation).
 
 ### 2. Set up your shell
 
@@ -250,12 +256,14 @@ More: [troubleshooting](docs/technical.md#troubleshooting).
 
 ## Updating and uninstalling
 
+If you used the install script, run it again to update. With Homebrew:
+
 ```sh
 brew upgrade djehuty && djehuty daemon restart     # update
 djehuty daemon stop && brew uninstall djehuty      # uninstall
 ```
 
-To also remove settings, history and keys: [uninstall](docs/technical.md#uninstall).
+To remove everything, with your settings, history and keys: [uninstall](docs/technical.md#uninstall).
 
 ## Documentation
 

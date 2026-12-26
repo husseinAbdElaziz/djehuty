@@ -421,6 +421,21 @@ djehuty init
 
 Update with `brew upgrade djehuty`, then `djehuty daemon restart`.
 
+### Install script
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/husseinAbdElaziz/djehuty/main/scripts/install.sh | sh
+djehuty init
+```
+
+It installs the latest release into `~/.local/bin`, on Linux and macOS 26 or newer. Run it again to update.
+
+To install somewhere else, set `PREFIX`. The programs go into its `bin` folder:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/husseinAbdElaziz/djehuty/main/scripts/install.sh | PREFIX=/some/dir sh
+```
+
 ### Prebuilt binaries
 
 Take the newest version number from the [releases page](https://github.com/husseinAbdElaziz/djehuty/releases).
@@ -534,7 +549,10 @@ Start with `djehuty doctor`. It checks the setup and names the problem.
 ## Uninstall
 
 1. On macOS, delete the stored keys: `djehuty key delete <provider>`.
-2. Stop the daemon and remove the programs: `djehuty daemon stop`, then `brew uninstall djehuty`. If you built from source, `scripts/install-local.sh --uninstall` does both.
+2. Stop the daemon: `djehuty daemon stop`. Then remove the programs:
+   - Homebrew: `brew uninstall djehuty`
+   - Install script or prebuilt binary: `rm ~/.local/bin/djehuty*`
+   - From source: `scripts/install-local.sh --uninstall`
 3. Delete the Djehuty line from your shell start file: `~/.zshrc`, `~/.bashrc` or `~/.bash_profile`.
 4. Delete `~/.config/djehuty` and `~/.local/state/djehuty`.
 
