@@ -36,6 +36,11 @@ build_two() {
   [ "$failed" -eq 0 ] || { echo "a build failed" >&2; exit 1; }
 }
 
+# Only the file name goes into the checksum file, so "shasum -c" works after a download.
+checksum() {
+  (cd dist && shasum -a 256 "$1" | tee "$1.sha256")
+}
+
 build_macos() {
   out=dist/djehuty-$version-macos-universal
   mkdir -p "$out"
@@ -52,7 +57,7 @@ build_macos() {
   cp docs/technical.md docs/icon.png "$out/docs/"
 
   tar -czf "$out.tar.gz" -C dist "$(basename "$out")"
-  shasum -a 256 "$out.tar.gz" | tee "$out.tar.gz.sha256"
+  checksum "$(basename "$out").tar.gz"
 }
 
 # Linux: one program for each chip. It needs no other file from the system.
@@ -65,7 +70,7 @@ build_linux() {
     cp "dist/build-linux-$arch/bin/djehuty" README.md LICENSE "$linux/"
     cp docs/technical.md docs/icon.png "$linux/docs/"
     tar -czf "$linux.tar.gz" -C dist "$(basename "$linux")"
-    shasum -a 256 "$linux.tar.gz" | tee "$linux.tar.gz.sha256"
+    checksum "$(basename "$linux").tar.gz"
   done
 }
 

@@ -617,15 +617,14 @@ zig build test --fuzz                # fuzz the parsers
 
 A release has one archive for macOS (Apple Silicon and Intel), one for each Linux architecture (aarch64 and x86_64), and the Homebrew formula. GitHub Actions builds it when you push a tag (`.github/workflows/release.yml`).
 
-1. Set the new version in `build.zig` and `build.zig.zon`, and commit.
-2. Push a tag with a `v` prefix:
+1. Push a tag with a `v` prefix. The version comes from the tag, so there is no file to change:
 
    ```sh
    git tag v0.2.0
    git push origin main v0.2.0
    ```
 
-3. Wait for the `release` workflow, about 5 minutes. It creates the release and updates the formula in [homebrew-tap](https://github.com/husseinAbdElaziz/homebrew-tap).
+2. Wait for the `release` workflow, about 5 minutes. It creates the release and updates the formula in [homebrew-tap](https://github.com/husseinAbdElaziz/homebrew-tap).
 
 Notes:
 

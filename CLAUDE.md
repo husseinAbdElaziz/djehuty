@@ -11,7 +11,7 @@ Djehuty is a shell assistant for zsh and bash, on macOS and Linux. zsh gets ever
 - Format: `zig fmt build.zig src`.
 - End to end: `zig build e2e`. Needs zsh and python3. It uses a temp HOME and its own daemon.
 - Speed limits: `zig build bench -Doptimize=fast`.
-- Releases: see "Making a release" in `docs/technical.md`.
+- Releases: see "Releasing" in `docs/technical.md`.
 
 ## Done means
 
@@ -46,7 +46,7 @@ Run e2e, bench or the Linux tests only when asked, or use `/linux-test`.
 - Text from the socket or from a model goes through `src/wire.zig` / `src/sanitize.zig`.
 - API keys come from env vars or the macOS Keychain. Never from a file.
 - Djehuty must work with no model at all. Linux starts with `provider: none`. Do not make a cloud provider the default.
-- The version is in two files: `build.zig` and `build.zig.zon`.
+- The release version comes from the git tag. The `0.1.0` in `build.zig` is only what a local build shows. Do not change it for a release.
 
 ## Docs
 
