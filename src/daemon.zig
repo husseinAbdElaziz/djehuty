@@ -59,6 +59,9 @@ pub const Daemon = struct {
     commands_busy: bool = false,
     commands_ready: Io.Condition = .init,
 
+    /// Set when a client asks us to stop.
+    stop: Io.Event = .unset,
+
     /// Last "git status" answer. Typing a file name asks for it on every key.
     git: GitCache = .{},
     /// Small files and folder listings the list needs on every key.
@@ -138,7 +141,13 @@ pub fn run(
     // One daemon at a time. The lock goes away when the process ends.
     const lock = try cwd.createFile(io, paths.lock_file, .{ .truncate = false, .permissions = paths_mod.private_file });
     defer lock.close(io);
-    if (!try lock.tryLock(io, .exclusive)) return error.AlreadyRunning;
+    // A daemon that was told to stop can hold the lock a bit longer than its socket. Wait for it.
+    var tries: usize = 0;
+    while (!try lock.tryLock(io, .exclusive)) : (tries += 1) {
+        if (tries == 30) return error.AlreadyRunning;
+        if (cwd.access(io, paths.socket, .{})) return error.AlreadyRunning else |_| {}
+        try io.sleep(.fromMilliseconds(100), .awake);
+    }
 
     const addr = net.UnixAddress.init(paths.socket) catch return error.SetupFailed;
     cwd.deleteFile(io, paths.socket) catch {};
@@ -166,6 +175,8 @@ pub fn run(
     defer d.ready.deinit(gpa);
     defer d.stats.deinit(gpa);
     defer d.engine.deinit();
+    // Tasks use all of the above. When we fail below, they go first.
+    errdefer d.group.cancel(io);
 
     store.loadHistory(&d) catch {};
     counts.load(&d);
@@ -192,15 +203,16 @@ pub fn run(
     posix.sigaction(.HUP, &ign, null);
 
     var accept_task = try io.concurrent(acceptLoop, .{ &d, &server });
-    // A signal does not wake a blocked accept, so this loop watches the flag.
-    var ticks: usize = 0;
+    // "djehuty daemon stop" ends the wait at once. A signal is seen within a second.
     while (!stop_flag.load(.acquire)) {
-        io.sleep(.fromMilliseconds(100), .awake) catch break;
-        ticks += 1;
+        d.stop.waitTimeout(io, .{ .duration = .{ .raw = .fromSeconds(1), .clock = .awake } }) catch |err| switch (err) {
+            error.Timeout => {},
+            error.Canceled => break,
+        };
         // The settings are read once, at the start. When the file changes, stop.
         // The next key press starts a new daemon, with the new settings.
         // Else "do not send to the cloud" would not count until a restart.
-        if (ticks % 10 == 0 and !std.meta.eql(config_then, configStamp(io, paths.config_file))) break;
+        if (!std.meta.eql(config_then, configStamp(io, paths.config_file))) break;
     }
     // New clients must not find us from now on.
     cwd.deleteFile(io, paths.socket) catch {};
@@ -355,6 +367,7 @@ fn dispatch(conn: *Conn, line: []const u8) error{ Quit, OutOfMemory }!void {
     } else if (std.mem.eql(u8, op, "q")) {
         conn.sendLine("q");
         stop_flag.store(true, .release);
+        d.stop.set(d.io);
         return error.Quit;
     }
     // Unknown messages are ignored, so old and new versions can talk.

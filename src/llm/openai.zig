@@ -62,7 +62,10 @@ const Chunk = struct {
 
 /// Handle one stream event. Returns true when the stream is done.
 pub fn onEvent(stream: *http.Stream, event: sse.Event) anyerror!bool {
-    if (std.mem.eql(u8, std.mem.trim(u8, event.data, " "), "[DONE]")) return true;
+    if (std.mem.eql(u8, std.mem.trim(u8, event.data, " "), "[DONE]")) {
+        stream.complete = true;
+        return true;
+    }
     const parsed = http.parseEvent(Chunk, stream.gpa, event.data) orelse return false;
     defer parsed.deinit();
 
@@ -71,6 +74,10 @@ pub fn onEvent(stream: *http.Stream, event: sse.Event) anyerror!bool {
         return error.ProviderFailed;
     }
     for (parsed.value.choices) |choice| {
+        if (choice.finish_reason) |reason| {
+            stream.complete = true;
+            if (std.mem.eql(u8, reason, "length")) stream.cut = true;
+        }
         const delta = choice.delta orelse continue;
         const text = delta.content orelse continue;
         if (text.len > 0) try stream.sink.write(text);
@@ -106,4 +113,5 @@ pub fn generate(
 
     var stream: http.Stream = .{ .gpa = engine.gpa, .sink = sink, .diag = diag, .name = p.name };
     try http.postSse(&engine.http, arena, p.name, url, headers.items, body, diag, &stream, onEvent);
+    try stream.checkEnd(req.whole);
 }

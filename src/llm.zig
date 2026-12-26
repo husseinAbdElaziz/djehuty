@@ -13,6 +13,7 @@ const platform = @import("platform.zig");
 const sanitize = @import("sanitize.zig");
 const Shell = @import("shell.zig").Shell;
 const apple = @import("llm/apple.zig");
+const http = @import("llm/http.zig");
 const anthropic = @import("llm/anthropic.zig");
 const openai = @import("llm/openai.zig");
 const cli = @import("llm/cli.zig");
@@ -33,6 +34,8 @@ pub const Request = struct {
     /// Upper limit for the answer on local models.
     /// Cloud models that think before they answer get more room.
     max_tokens: u32 = 1024,
+    /// The answer is of no use when the token limit cuts it. A command is like that.
+    whole: bool = false,
     /// Inline suggestion: use the fast model.
     fast: bool = false,
     /// Give up when the model has sent nothing after this long.
@@ -112,8 +115,6 @@ pub fn keyLooksValid(key: []const u8) bool {
     return true;
 }
 
-/// What to tell a user who has no key for a provider.
-/// A Mac keeps the key in the Keychain. Linux has none: the key comes from the environment.
 /// What to tell a user whose key is held back, because the provider is on plain http.
 pub fn plainHttpHint(arena: Allocator, provider: []const u8) Allocator.Error![]const u8 {
     return std.fmt.allocPrint(
@@ -123,6 +124,8 @@ pub fn plainHttpHint(arena: Allocator, provider: []const u8) Allocator.Error![]c
     );
 }
 
+/// What to tell a user who has no key for a provider.
+/// A Mac keeps the key in the Keychain. Linux has none: the key comes from the environment.
 /// The hint names the start file of `shell`.
 pub fn keyHint(arena: Allocator, shell: Shell, provider: []const u8, env_name: []const u8) Allocator.Error![]const u8 {
     if (platform.is_mac) return std.fmt.allocPrint(arena, "Run: djehuty key set {s}", .{provider});
@@ -165,7 +168,7 @@ pub const Engine = struct {
     io: Io,
     env: *const EnvMap,
     cfg: *const config.Config,
-    http: std.http.Client,
+    http: http.Client,
     apple_helper: apple.Helper,
 
     /// The engine must stay at one address after `init`.
@@ -175,14 +178,14 @@ pub const Engine = struct {
             .io = io,
             .env = env,
             .cfg = cfg,
-            .http = .{ .allocator = gpa, .io = io },
+            .http = .init(gpa, io),
             .apple_helper = .{ .gpa = gpa, .io = io, .env = env },
         };
     }
 
     pub fn deinit(self: *Engine) void {
         self.apple_helper.deinit();
-        self.http.deinit();
+        self.http.inner.deinit();
     }
 
     /// Ask the model. The answer goes to `sink` as it arrives.

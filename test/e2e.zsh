@@ -711,6 +711,12 @@ $DJ daemon start
 $DJ record 0 $T/proj 4242 'bashtool --from-record'
 sleep 0.2
 has "record stores a command" "$(<$XDG_STATE_HOME/djehuty/history.tsv)" "$T/proj"$'\t'"bashtool --from-record"$'\t'"4242"
+# The plugin pipes the text in, so "ps" does not show it. The form above is the one of an older plugin.
+print -rn -- 'pipetool --from-pipe' | $DJ record 0 $T/proj 4242
+sleep 0.2
+has "record takes a piped command" "$(<$XDG_STATE_HOME/djehuty/history.tsv)" "$T/proj"$'\t'"pipetool --from-pipe"$'\t'"4242"
+out=$(print -rn -- 'pipetool --fr' | $DJ fill 4242)
+[[ $out == "om-pipe" ]] && ok "fill takes a piped line" || bad "fill takes a piped line" $out
 out=$($DJ fill 4242 'bashtool --fr')
 [[ $out == "om-record" ]] && ok "fill prints the rest of the line" || bad "fill prints the rest of the line" $out
 out=$($DJ fill 4242 'qqqq-not-known' 2>&1); rc=$?

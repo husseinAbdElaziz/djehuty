@@ -2,6 +2,7 @@
 //! send a JSON body, read the answer as a stream of events.
 
 const std = @import("std");
+const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const llm = @import("../llm.zig");
 const sanitize = @import("../sanitize.zig");
@@ -14,6 +15,22 @@ pub const Stream = struct {
     diag: *llm.Diag,
     /// Provider name, for error messages.
     name: []const u8,
+    /// The server said that the answer ended. A lost connection does not say so.
+    complete: bool = false,
+    /// The answer ended at the token limit, not where the model wanted.
+    cut: bool = false,
+
+    /// Half a command must never look like a whole one.
+    pub fn checkEnd(self: *const Stream, whole: bool) error{ProviderFailed}!void {
+        if (!self.complete) {
+            self.diag.set("{s}: the answer stopped before its end. Try again.", .{self.name});
+            return error.ProviderFailed;
+        }
+        if (self.cut and whole) {
+            self.diag.set("{s}: the answer was too long and got cut. Ask for something smaller.", .{self.name});
+            return error.ProviderFailed;
+        }
+    }
 };
 
 /// Build a JSON text. `write` gets the JSON writer first, then `args`.
@@ -67,10 +84,95 @@ pub fn errorText(arena: Allocator, body: []const u8) []const u8 {
 
 pub const Header = std.http.Header;
 
+/// The HTTP client. It keeps a connection open for the next request: a new one costs a TLS handshake.
+pub const Client = struct {
+    inner: std.http.Client,
+    /// When the last request ended, in seconds.
+    used_at: std.atomic.Value(i64) = .init(0),
+
+    /// A connection that was not used for this long is not used again.
+    /// The laptop slept or the network changed: it can be dead, and nothing says so.
+    const keep_s = 20;
+
+    /// Only the newest connection waits for the next request.
+    /// `used_at` is one time, so it can speak for one connection only.
+    pub fn init(gpa: Allocator, io: Io) Client {
+        return .{ .inner = .{ .allocator = gpa, .io = io, .connection_pool = .{ .free_size = 1 } } };
+    }
+
+    fn now(self: *const Client) i64 {
+        return Io.Clock.boot.now(self.inner.io).toSeconds();
+    }
+
+    /// Close the connection that waits for the next request.
+    /// A stop request cannot end this half way.
+    fn dropIdle(self: *Client) void {
+        const io = self.inner.io;
+        const pool = &self.inner.connection_pool;
+        pool.mutex.lockUncancelable(io);
+        defer pool.mutex.unlock(io);
+        while (pool.free.popFirst()) |node| {
+            const conn: *std.http.Client.Connection = @alignCast(@fieldParentPtr("pool_node", node));
+            pool.free_len -= 1;
+            conn.destroy(io);
+        }
+    }
+
+    fn hasIdle(self: *Client) Io.Cancelable!bool {
+        const pool = &self.inner.connection_pool;
+        try pool.mutex.lock(self.inner.io);
+        defer pool.mutex.unlock(self.inner.io);
+        return pool.free_len > 0;
+    }
+};
+
+/// Send the request and wait for the start of the answer.
+fn send(req: *std.http.Client.Request, body: []const u8) !std.http.Client.Response {
+    // After a request that failed half way, the next one would get its answer.
+    errdefer if (req.connection) |c| {
+        c.closing = true;
+    };
+    req.transfer_encoding = .{ .content_length = body.len };
+    var bw = try req.sendBodyUnflushed(&.{});
+    try bw.writer.writeAll(body);
+    try bw.end();
+    try req.connection.?.flush();
+    return req.receiveHead(&.{});
+}
+
+/// True when the server hung up before it answered anything.
+/// It does that with a connection that nobody used for some time.
+fn hungUp(req: *const std.http.Client.Request, err: anyerror) bool {
+    const conn = req.connection orelse return false;
+    const real: anyerror = switch (err) {
+        error.HttpConnectionClosing => return true,
+        error.WriteFailed => conn.stream_writer.err orelse return false,
+        error.ReadFailed => conn.getReadError() orelse return false,
+        else => return false,
+    };
+    return real == error.ConnectionResetByPeer or real == error.BrokenPipe or real == error.SocketUnconnected;
+}
+
+/// Read what comes after the last event, so the connection can be used again.
+/// A server that sends no end does not hold us up.
+fn readRest(io: Io, r: *Io.Reader) void {
+    const Outcome = union(enum) {
+        read: Io.Reader.ShortError!usize,
+        timeout: Io.Cancelable!void,
+    };
+    var queue: [2]Outcome = undefined;
+    var select: Io.Select(Outcome) = .init(io, &queue);
+    defer select.cancelDiscard();
+    select.concurrent(.timeout, Io.sleep, .{ io, .fromMilliseconds(100), .awake }) catch return;
+    select.concurrent(.read, Io.Reader.discardShort, .{ r, 4096 }) catch return;
+    // A stop request is given only once. Hand it back.
+    _ = select.await() catch io.recancel();
+}
+
 /// POST a JSON body and read the answer as an SSE stream.
 /// `on_event` returns true to stop early.
 pub fn postSse(
-    client: *std.http.Client,
+    client: *Client,
     arena: Allocator,
     label: []const u8,
     url: []const u8,
@@ -84,7 +186,7 @@ pub fn postSse(
         diag.set("{s}: bad URL: {s}", .{ label, url });
         return error.ProviderFailed;
     };
-    var req = try client.request(.POST, uri, .{
+    const options: std.http.Client.RequestOptions = .{
         .keep_alive = true,
         .redirect_behavior = .unhandled,
         .headers = .{
@@ -93,17 +195,22 @@ pub fn postSse(
             .user_agent = .{ .override = "djehuty" },
         },
         .extra_headers = headers,
-    });
+    };
+    if (client.now() - client.used_at.load(.monotonic) > Client.keep_s) client.dropIdle();
+    const kept = try client.hasIdle();
+    var req = try client.inner.request(.POST, uri, options);
     // Leaving early closes the connection. That is how a request is stopped.
     defer req.deinit();
 
-    req.transfer_encoding = .{ .content_length = body.len };
-    var bw = try req.sendBodyUnflushed(&.{});
-    try bw.writer.writeAll(body);
-    try bw.end();
-    try req.connection.?.flush();
-
-    var resp = try req.receiveHead(&.{});
+    var resp = send(&req, body) catch |err| again: {
+        if (!kept or !hungUp(&req, err)) return err;
+        // It was a connection from before. Try once more, on a new one.
+        client.dropIdle();
+        const fresh = try client.inner.request(.POST, uri, options);
+        req.deinit();
+        req = fresh;
+        break :again try send(&req, body);
+    };
     const status = resp.head.status;
     diag.alive.store(true, .release);
 
@@ -125,8 +232,9 @@ pub fn postSse(
         return error.ProviderFailed;
     }
 
+    const gpa = client.inner.allocator;
     var parser: sse.Parser = .{};
-    defer parser.deinit(client.allocator);
+    defer parser.deinit(gpa);
     while (true) {
         const line = r.takeDelimiterInclusive('\n') catch |err| switch (err) {
             error.EndOfStream => break,
@@ -136,9 +244,13 @@ pub fn postSse(
                 return error.ProviderFailed;
             },
         };
-        try parser.feed(client.allocator, line);
-        while (try parser.next(client.allocator)) |event| {
-            if (try on_event(ctx, event)) return;
+        try parser.feed(gpa, line);
+        while (try parser.next(gpa)) |event| {
+            if (try on_event(ctx, event)) {
+                readRest(client.inner.io, r);
+                client.used_at.store(client.now(), .monotonic);
+                return;
+            }
         }
     }
 }

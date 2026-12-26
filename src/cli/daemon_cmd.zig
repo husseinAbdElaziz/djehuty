@@ -96,15 +96,24 @@ fn shellDir(ctx: *const Ctx) []const u8 {
     return if (pwd.len > 0 and pwd[0] == '/') pwd else ctx.currentDir();
 }
 
-/// `djehuty record <exit code> <folder> <shell pid> <command>`: tell the daemon a command ran.
+/// The text a shell plugin gives us: piped in, or the argument at `at`.
+/// The plugins pipe it, so other users don't see it in "ps". An open shell can still have an old plugin.
+fn pluginText(ctx: *const Ctx, at: usize) !?[]const u8 {
+    if (ctx.args.len == at + 1) return ctx.args[at];
+    if (ctx.args.len != at or ctx.stdinIsTty()) return null;
+    return try ctx.readPiped();
+}
+
+/// `djehuty record <exit code> <folder> <shell pid>`, the command is piped in: tell the daemon a command ran.
 /// For bash: it has no sockets, so its plugin runs this.
 pub fn record(ctx: *const Ctx) !void {
-    if (ctx.args.len != 4) return ctx.fail("usage: djehuty record <exit code> <folder> <shell pid> <command>", .{});
+    const command = try pluginText(ctx, 3) orelse
+        return ctx.fail("usage: printf %s <command> | djehuty record <exit code> <folder> <shell pid>", .{});
     const arena = ctx.arena;
     var line: std.ArrayList(u8) = .empty;
     try line.append(arena, 'x');
     // The daemon wants: exit code, folder, command, shell pid.
-    for ([_]usize{ 0, 1, 3, 2 }) |i| try wire.field(arena, &line, ctx.args[i]);
+    for ([_][]const u8{ ctx.args[0], ctx.args[1], command, ctx.args[2] }) |part| try wire.field(arena, &line, part);
     client.send(ctx.io, ctx.paths.socket, line.items) catch {
         // No daemon. Start one and try again.
         try start(ctx);
@@ -112,15 +121,15 @@ pub fn record(ctx: *const Ctx) !void {
     };
 }
 
-/// `djehuty fill <shell pid> <line>`: print the rest of the line, or nothing.
+/// `djehuty fill <shell pid>`, the line is piped in: print the rest of the line, or nothing.
 /// For bash: Alt-G puts this text on the line.
 pub fn fill(ctx: *const Ctx) !void {
-    if (ctx.args.len != 2) return ctx.fail("usage: djehuty fill <shell pid> <line>", .{});
+    const typed = try pluginText(ctx, 1) orelse return ctx.fail("usage: printf %s <line> | djehuty fill <shell pid>", .{});
     const arena = ctx.arena;
     var line: std.ArrayList(u8) = .empty;
     try line.appendSlice(arena, "s\t1");
     try wire.field(arena, &line, shellDir(ctx));
-    try wire.field(arena, &line, ctx.args[1]);
+    try wire.field(arena, &line, typed);
     // Empty alias field, then the shell pid, then the flag "b".
     try line.append(arena, '\t');
     try wire.field(arena, &line, ctx.args[0]);

@@ -61,9 +61,6 @@ pub const Paths = struct {
         };
     }
 
-    /// Create the state folder and close it to other users.
-    /// The socket, the history and the plugin live there.
-    /// Fails when the folder belongs to someone else. Then we must not use it.
     /// The plugin file for `shell`.
     pub fn pluginFile(self: *const Paths, shell: Shell) []const u8 {
         return switch (shell) {
@@ -72,6 +69,9 @@ pub const Paths = struct {
         };
     }
 
+    /// Create the state folder and close it to other users.
+    /// The socket, the history and the plugin live there.
+    /// Fails when the folder belongs to someone else. Then we must not use it.
     pub fn makeStateDir(self: *const Paths, io: Io) !void {
         const cwd = Io.Dir.cwd();
         try cwd.createDirPath(io, self.state_dir);

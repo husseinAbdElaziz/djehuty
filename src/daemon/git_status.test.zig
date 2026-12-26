@@ -165,4 +165,9 @@ test "settings that can start a program are found" {
     try testing.expect(namesProgram("  [ Filter \"x\"]\n"));
     try testing.expect(namesProgram("[includeIf \"gitdir:~/work/\"]\n\tpath = x\n"));
     try testing.expect(namesProgram("[include]\n\tpath = /tmp/evil\n"));
+    // Git reads these too: two parts on one line, a "\r" or a byte order mark before the "[".
+    try testing.expect(namesProgram("[core][filter \"x\"]\n\tclean = evil\n"));
+    try testing.expect(namesProgram("\r[filter \"x\"]\n\tclean = evil\n"));
+    try testing.expect(namesProgram("\xEF\xBB\xBF[filter \"x\"]\n\tclean = evil\n"));
+    try testing.expect(!namesProgram("[remote \"origin\"]\n\turl = ssh://[::1]/filter\n"));
 }

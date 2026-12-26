@@ -102,5 +102,8 @@ pub fn inList(list: []const []const u8, word: []const u8) bool {
 
 /// A small file as text. Null when it can not be read.
 pub fn readSmall(arena: Allocator, io: Io, path: []const u8) ?[]u8 {
+    // Reading a named pipe would wait forever.
+    const st = Io.Dir.cwd().statFile(io, path, .{}) catch return null;
+    if (st.kind != .file) return null;
     return Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(4 << 20)) catch null;
 }

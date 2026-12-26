@@ -24,7 +24,7 @@ const max_subject = 100;
 /// More than this from git is not read.
 const max_raw = 4 * 1024 * 1024;
 /// git may take this long. A huge repo is not worth the wait.
-const give_up_ms = 3000;
+const give_up: Io.Duration = .fromSeconds(3);
 
 /// The user is at the message of `git commit -m "..."`, and the message is still open.
 pub const Spot = struct {
@@ -226,13 +226,13 @@ fn isShortFlags(text: []const u8) bool {
 pub fn changes(arena: Allocator, gpa: Allocator, io: Io, cwd: []const u8, all: bool) Io.Cancelable!?[]const u8 {
     // No program of the repo's settings is run for this: no outside diff tool, no text filter.
     // The other settings that start a program are switched off in safe_git.zig.
-    const raw = try git(gpa, io, cwd, &.{
+    const raw = try safe_git.run(gpa, io, cwd, &.{
         "diff",          if (all) "HEAD" else "--cached",
         "--no-color",    "--no-ext-diff",
         "--no-textconv", safe_git.no_submodules,
         "-M",            "-U0",
         "-p",
-    }, max_raw) orelse return null;
+    }, max_raw, give_up) orelse return null;
     defer gpa.free(raw);
     const text = trim(arena, raw) catch return null;
     return if (text.len == 0) null else text;
@@ -240,30 +240,9 @@ pub fn changes(arena: Allocator, gpa: Allocator, io: Io, cwd: []const u8, all: b
 
 /// True when this project writes subjects like "fix: text".
 pub fn projectUsesTypes(gpa: Allocator, io: Io, cwd: []const u8) Io.Cancelable!bool {
-    const log = try git(gpa, io, cwd, &.{ "log", "-n", "12", "--no-merges", "--format=%s" }, 16 * 1024) orelse return false;
+    const log = try safe_git.run(gpa, io, cwd, &.{ "log", "-n", "12", "--no-merges", "--format=%s" }, 16 * 1024, give_up) orelse return false;
     defer gpa.free(log);
     return usesTypes(log);
-}
-
-/// Run git in the repo around `cwd`. The caller frees the answer. Null when git failed.
-fn git(gpa: Allocator, io: Io, cwd: []const u8, args: []const []const u8, limit: usize) Io.Cancelable!?[]u8 {
-    var arena_state = std.heap.ArenaAllocator.init(gpa);
-    defer arena_state.deinit();
-    // Null: git must not run in this folder.
-    const argv = (safe_git.argv(arena_state.allocator(), io, cwd, args) catch return null) orelse return null;
-    const res = std.process.run(gpa, io, .{
-        .argv = argv,
-        .stdout_limit = .limited(limit),
-        .stderr_limit = .limited(16 * 1024),
-        .timeout = .{ .deadline = .fromNow(io, .{ .raw = .fromMilliseconds(give_up_ms), .clock = .awake }) },
-    }) catch |err| return if (err == error.Canceled) error.Canceled else null;
-    gpa.free(res.stderr);
-    switch (res.term) {
-        .exited => |code| if (code == 0) return res.stdout,
-        else => {},
-    }
-    gpa.free(res.stdout);
-    return null;
 }
 
 /// One changed file, as "git diff -p" printed it.

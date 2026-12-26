@@ -90,7 +90,8 @@ pub const FsCache = struct {
 
     fn get(self: *FsCache, io: Io, arena: Allocator, held: *Held, path: []const u8, want_dir: bool) ?*Snapshot {
         const st = Io.Dir.cwd().statFile(io, path, .{}) catch return null;
-        if ((st.kind == .directory) != want_dir) return null;
+        // Only a plain file is read. A named pipe would keep us waiting forever.
+        if (st.kind != @as(Io.File.Kind, if (want_dir) .directory else .file)) return null;
         if (!want_dir and st.size > max_file_bytes) return null;
         const stamp: Stamp = .{ .inode = st.inode, .size = st.size, .mtime = st.mtime };
         held.list.ensureUnusedCapacity(arena, 1) catch return null;
@@ -184,8 +185,8 @@ pub fn scanDir(arena: Allocator, io: Io, path: []const u8) ?[]const DirItem {
         if (count > max_dir_entries) break;
         if (entry.name.len == 0) continue;
         var is_dir = entry.kind == .directory;
-        if (entry.kind == .sym_link) {
-            // A link to a folder acts like a folder.
+        if (entry.kind == .sym_link or entry.kind == .unknown) {
+            // A link to a folder acts like a folder. Some disks do not say what an entry is.
             if (folder.statFile(io, entry.name, .{})) |st| is_dir = st.kind == .directory else |_| {}
         }
         const name = arena.dupe(u8, entry.name) catch return null;

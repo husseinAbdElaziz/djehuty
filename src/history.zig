@@ -198,7 +198,6 @@ const Top = struct {
     }
 };
 
-/// The question the bonus values were worked out for.
 /// The last answer of `usualRest`. One key press later the question is the same.
 const Usual = struct {
     head: std.ArrayList(u8) = .empty,
@@ -209,6 +208,7 @@ const Usual = struct {
     known: bool = false,
 };
 
+/// The question the bonus values were worked out for.
 const Primed = struct {
     prev: ?u32,
     cwd: u64,
@@ -684,22 +684,20 @@ pub const History = struct {
         return self.places.jump(needle, self.seq, out);
     }
 
-    /// The newest `n` commands, newest first. For model context.
+    /// The newest commands, newest first. 8 at most. For model context.
     pub fn recent(self: *const History, out: [][]const u8) usize {
-        var filled: usize = 0;
-        var limit: u64 = std.math.maxInt(u64);
-        while (filled < out.len) {
-            var newest: ?*const Entry = null;
-            for (self.entries.items) |*e| {
-                if (e.last_seq >= limit) continue;
-                if (newest == null or e.last_seq > newest.?.last_seq) newest = e;
-            }
-            const b = newest orelse break;
-            out[filled] = b.cmd;
-            filled += 1;
-            limit = b.last_seq;
+        var newest: [8]*const Entry = undefined;
+        const max = @min(out.len, newest.len);
+        var n: usize = 0;
+        for (self.entries.items) |*e| {
+            if (n == max and (n == 0 or e.last_seq <= newest[n - 1].last_seq)) continue;
+            var i = if (n < max) n else n - 1;
+            while (i > 0 and newest[i - 1].last_seq < e.last_seq) : (i -= 1) newest[i] = newest[i - 1];
+            newest[i] = e;
+            if (n < max) n += 1;
         }
-        return filled;
+        for (newest[0..n], out[0..n]) |e, *o| o.* = e.cmd;
+        return n;
     }
 
     /// Load a zsh history file. Both the plain and the extended format work.

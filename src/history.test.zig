@@ -347,6 +347,11 @@ test "recent returns newest first" {
     try testing.expectEqual(@as(usize, 2), h.recent(&out));
     try testing.expectEqualStrings("aa", out[0]);
     try testing.expectEqualStrings("cc", out[1]);
+
+    // More room than commands.
+    var many: [5][]const u8 = undefined;
+    try testing.expectEqual(@as(usize, 3), h.recent(&many));
+    try testing.expectEqualStrings("bb", many[2]);
 }
 
 test "fuzz import" {

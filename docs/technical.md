@@ -39,7 +39,7 @@ djehuty ask / cmd / explain / chat  -->  AI provider (Apple helper, HTTPS, or a 
 | --- | --- |
 | Daemon | One per user. It starts on demand and keeps the history, the tool specs and the model session in memory. |
 | zsh plugin | Talks to the daemon over a Unix socket on every key press. No process is started. |
-| bash plugin | bash has no sockets. The plugin runs `djehuty record` after each command, and `djehuty fill` when you press Alt-G. |
+| bash plugin | bash has no sockets. The plugin runs `djehuty record` after each command, and `djehuty fill` when you press Alt-G. The text goes through a pipe, so other users do not see it in `ps`. Ctrl-G does the same in both shells. |
 | `djehuty-apple` | macOS only. A small Swift helper that talks to the Apple on-device model. |
 
 When the daemon starts, it imports your zsh history file. When bash starts it, it also imports the bash history file. So suggestions work from the first minute.

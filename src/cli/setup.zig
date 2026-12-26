@@ -177,7 +177,7 @@ fn askRc(ctx: *const Ctx, shell: Shell) !void {
     if (rcLoadsUs(ctx, rc, shell)) {
         return ctx.print("\n3/3  {s} already loads djehuty.\n", .{rc});
     }
-    const answer = try ctx.ask("\n3/3  Add djehuty to {s}? [Y/n]: ", .{rc}) orelse "";
+    const answer = try ctx.ask("\n3/3  Add djehuty to {s}? [Y/n]: ", .{rc}) orelse "n";
     if (answer.len > 0 and answer[0] != 'y' and answer[0] != 'Y') {
         return ctx.print("Skipped. Add this line yourself:  eval \"$(djehuty init {s})\"\n", .{name});
     }

@@ -122,21 +122,6 @@ pub const Cache = struct {
 };
 
 fn runGit(gpa: Allocator, io: Io, cwd: []const u8) ?[]u8 {
-    var arena_state = std.heap.ArenaAllocator.init(gpa);
-    defer arena_state.deinit();
-    // Null: git must not run in this folder. See safe_git.zig.
-    const argv = (safe_git.argv(arena_state.allocator(), io, cwd, &.{ "status", "--porcelain", "-z", safe_git.no_submodules }) catch return null) orelse return null;
-    const res = std.process.run(gpa, io, .{
-        .argv = argv,
-        .stdout_limit = .limited(512 * 1024),
-        .stderr_limit = .limited(16 * 1024),
-        .timeout = .{ .deadline = .fromNow(io, .{ .raw = .fromSeconds(give_up_s), .clock = .awake }) },
-    }) catch return null;
-    gpa.free(res.stderr);
-    switch (res.term) {
-        .exited => |code| if (code == 0) return res.stdout,
-        else => {},
-    }
-    gpa.free(res.stdout);
-    return null;
+    const args = [_][]const u8{ "status", "--porcelain", "-z", safe_git.no_submodules };
+    return safe_git.run(gpa, io, cwd, &args, 512 * 1024, .fromSeconds(give_up_s)) catch null;
 }

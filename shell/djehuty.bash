@@ -42,8 +42,9 @@ _dj_precmd() {
       _DJ_NUM=$_DJ_NEW_NUM _DJ_TEXT=$_DJ_NEW_TEXT
       _DJ_LAST_CMD=$_DJ_NEW_TEXT _DJ_SURE=1
       # In the background, so the prompt doesn't wait. The ( ) hides the job number.
+      # The text goes through a pipe. Other users can see the arguments of a program.
       # HISTFILE='' so a new daemon doesn't read the bash file as a zsh file.
-      ( DJEHUTY_BASH_HISTFILE=${HISTFILE-} HISTFILE='' command djehuty record "$code" "$_DJ_PWD" "$$" "$_DJ_NEW_TEXT" >/dev/null 2>&1 & )
+      ( builtin printf '%s' "$_DJ_NEW_TEXT" | DJEHUTY_BASH_HISTFILE=${HISTFILE-} HISTFILE='' command djehuty record "$code" "$_DJ_PWD" "$$" >/dev/null 2>&1 & )
     else
       # bash didn't keep this line (leading space, a repeat, or HISTIGNORE).
       # So we don't learn it, and the last command is only a guess.
@@ -68,7 +69,7 @@ _dj_translate() {
   fi
   printf 'djehuty: thinking...' >&2
   local out key ok=0
-  out=$(DJEHUTY_SHELL=bash command djehuty cmd -- "$READLINE_LINE" 2>&1 </dev/null) && ok=1
+  out=$(builtin printf '%s' "$READLINE_LINE" | DJEHUTY_SHELL=bash command djehuty cmd 2>&1) && ok=1
   # Drop the keys typed while waiting. An Enter would run a command nobody read.
   while IFS= read -r -s -n 1 -t 0.01 key; do :; done
   # Wipe "thinking...".
@@ -87,7 +88,7 @@ _dj_fill() {
   # Only when the cursor is at the end of the line.
   [[ -z ${READLINE_LINE:READLINE_POINT} ]] || return 0
   local rest
-  rest=$(command djehuty fill "$$" "$READLINE_LINE" 2>/dev/null </dev/null)
+  rest=$(builtin printf '%s' "$READLINE_LINE" | command djehuty fill "$$" 2>/dev/null)
   [[ -n $rest ]] || return 0
   READLINE_LINE+=$rest
   READLINE_POINT=0x7fffffff

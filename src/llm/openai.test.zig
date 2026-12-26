@@ -54,3 +54,22 @@ test "stream chunks" {
     try std.testing.expectError(error.ProviderFailed, onEvent(&state, .{ .name = "", .data = "{\"error\":{\"message\":\"model not loaded\"}}" }));
     try std.testing.expectEqualStrings("openai: model not loaded", diag.message());
 }
+
+test "a cut answer is not a whole one" {
+    var ts: llm.Collector = .{ .gpa = testing.allocator, .limit = 1024 };
+    defer ts.deinit();
+    var diag: llm.Diag = .{};
+    var state: State = .{ .gpa = testing.allocator, .sink = ts.sink(), .diag = &diag, .name = "local" };
+
+    // The connection was lost: no reason and no [DONE].
+    _ = try onEvent(&state, .{ .name = "", .data = "{\"choices\":[{\"delta\":{\"content\":\"rm -rf ./build\"},\"finish_reason\":null}]}" });
+    try testing.expectError(error.ProviderFailed, state.checkEnd(false));
+
+    // The token limit: fine for a chat, not for a command.
+    _ = try onEvent(&state, .{ .name = "", .data = "{\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}" });
+    try state.checkEnd(false);
+    try testing.expectError(error.ProviderFailed, state.checkEnd(true));
+
+    state.cut = false;
+    try state.checkEnd(true);
+}

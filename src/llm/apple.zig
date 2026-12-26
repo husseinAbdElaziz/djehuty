@@ -139,8 +139,12 @@ pub const Helper = struct {
             .max_tokens = req.max_tokens,
             .temperature = @as(f64, 0.2),
         }) catch |err| {
-            if (err == error.Canceled) return error.Canceled;
-            return self.broken(err, diag);
+            // The writer only says "failed". It keeps the real reason.
+            const real = self.writer.err orelse return self.broken(err, diag);
+            if (real != error.Canceled) return self.broken(real, diag);
+            // Half a request may be in the pipe. The next one needs a new helper.
+            self.stop();
+            return error.Canceled;
         };
 
         while (true) {
@@ -165,7 +169,11 @@ pub const Helper = struct {
                 diag.set("apple: {s}", .{msg});
                 return error.ProviderFailed;
             }
-            if (line.delta) |text| try sink.write(text);
+            if (line.delta) |text| sink.write(text) catch |err| {
+                // Nobody reads the answer any more.
+                self.send(.{ .op = "cancel", .id = id }) catch self.stop();
+                return err;
+            };
             if (line.done orelse false) return;
         }
     }

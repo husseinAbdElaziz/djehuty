@@ -114,7 +114,9 @@ pub fn ask(ctx: *const Ctx) !void {
 }
 
 pub fn cmd(ctx: *const Ctx) !void {
-    const request = try ctx.joinArgs();
+    var request = try ctx.joinArgs();
+    // The shell plugins pipe the text in, so other users do not see it in `ps`.
+    if (isBlank(request)) request = try ctx.readPiped();
     if (isBlank(request)) {
         return ctx.fail("say what you want. Example: djehuty cmd find files bigger than 100 MB", .{});
     }
@@ -127,6 +129,7 @@ pub fn cmd(ctx: *const Ctx) !void {
         // A cloud is not told where you are. It writes "." for the folder anyway.
         .messages = &.{.{ .role = .user, .content = try prompt.userCmd(ctx.arena, request, if (session.provider.isLocal()) ctx.currentDir() else "") }},
         .max_tokens = 200,
+        .whole = true,
     }, collector.sink());
 
     const command = prompt.cleanCommand(collector.list.items);

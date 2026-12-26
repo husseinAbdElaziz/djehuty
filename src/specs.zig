@@ -138,8 +138,7 @@ fn isWrapper(word: []const u8) bool {
 }
 
 /// ">out.txt", "2>&1", "<in", "&>log": where input and output go.
-/// Null for a normal word.
-/// True when the file name is the next word, like after a lone ">".
+/// Null for a normal word. True when the file name is the next word, like after a lone ">".
 fn redirect(word: []const u8) ?bool {
     var i: usize = 0;
     while (i < word.len and std.ascii.isDigit(word[i])) i += 1;

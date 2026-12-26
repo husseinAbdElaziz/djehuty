@@ -147,7 +147,7 @@ fn addChanged(list: *List, src: Sources, root: []const u8, sub: []const u8, part
         const x = entry[0];
         const y = entry[1];
         // A rename has the old name as one more entry. Skip it.
-        if (x == 'R' or x == 'C') _ = entries.next();
+        if (x == 'R' or x == 'C' or y == 'R' or y == 'C') _ = entries.next();
         if (unstaged_only and y == ' ') continue;
         if (words.hasControl(entry[3..])) continue;
         const abs = try std.fs.path.join(arena, &.{ root, entry[3..] });

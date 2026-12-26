@@ -84,13 +84,11 @@ const Event = struct {
 pub const State = struct {
     stream: http.Stream,
     refused: bool = false,
-    /// The model came to the end of its answer.
-    complete: bool = false,
 };
 
 /// Handle one stream event. Returns true when the stream is done.
 pub fn onEvent(state: *State, event: sse.Event) anyerror!bool {
-    const s = state.stream;
+    const s = &state.stream;
     const parsed = http.parseEvent(Event, s.gpa, event.data) orelse return false;
     defer parsed.deinit();
     const ev = parsed.value;
@@ -102,15 +100,16 @@ pub fn onEvent(state: *State, event: sse.Event) anyerror!bool {
         const d = ev.delta orelse return false;
         // A stop reason means the model came to its end. A cut stream has none.
         if (d.stop_reason) |reason| {
-            state.complete = true;
+            s.complete = true;
             if (eql(u8, reason, "refusal")) state.refused = true;
+            if (eql(u8, reason, "max_tokens") or eql(u8, reason, "model_context_window_exceeded")) s.cut = true;
         }
     } else if (eql(u8, ev.type, "error")) {
         const e = ev.@"error" orelse return error.ProviderFailed;
         s.diag.set("{s}: {s}: {s}", .{ s.name, e.type, e.message });
         return error.ProviderFailed;
     } else if (eql(u8, ev.type, "message_stop")) {
-        state.complete = true;
+        s.complete = true;
         return true;
     }
     return false;
@@ -158,9 +157,5 @@ pub fn generate(
         diag.set("{s}: the model declined this request", .{p.name});
         return error.ProviderFailed;
     }
-    // Half a command must never look like a whole one.
-    if (!state.complete) {
-        diag.set("{s}: the answer stopped before its end. Try again.", .{p.name});
-        return error.ProviderFailed;
-    }
+    try state.stream.checkEnd(req.whole);
 }

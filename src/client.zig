@@ -76,8 +76,9 @@ pub fn start(gpa: Allocator, io: Io, socket: []const u8) !void {
         .stdout = .ignore,
         .stderr = .ignore,
     });
+    // An old daemon can need 2 seconds to leave. The new one waits for it.
     var waited: usize = 0;
-    while (waited < 40) : (waited += 1) {
+    while (waited < 70) : (waited += 1) {
         if (isRunning(gpa, io, socket)) return;
         try io.sleep(.fromMilliseconds(50), .awake);
     }

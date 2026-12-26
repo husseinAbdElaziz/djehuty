@@ -14,6 +14,7 @@ const history = @import("../history.zig");
 const menu = @import("../menu.zig");
 const specs = @import("../specs.zig");
 const shell_words = @import("../menu/shell_words.zig");
+const inList = @import("../menu/base.zig").inList;
 
 pub const Checker = struct {
     arena: Allocator,
@@ -155,10 +156,3 @@ const readers = [_][]const u8{
     "file",   "du", "stat", "vim", "nvim", "vi",   "nano", "code", "subl", "zed",  "rm",   "diff", "chmod",
     "source",
 };
-
-fn inList(list: []const []const u8, word: []const u8) bool {
-    for (list) |w| {
-        if (std.mem.eql(u8, w, word)) return true;
-    }
-    return false;
-}

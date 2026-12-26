@@ -619,7 +619,8 @@ _dj_translate() {
   zle -M "djehuty: thinking..."
   zle -R
   local out
-  if out=$(command djehuty cmd -- "$BUFFER" 2>&1 </dev/null); then
+  # The text goes through a pipe, so other users do not see it in `ps`.
+  if out=$(print -rn -- "$BUFFER" | command djehuty cmd 2>&1); then
     zle -M ""
     # Keys typed while the model was thinking are thrown away.
     # An Enter among them would run a command that nobody has read yet.
