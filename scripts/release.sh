@@ -1,9 +1,9 @@
 #!/bin/sh
 # Build the release archives: one for macOS (Apple Silicon + Intel), two for Linux.
 # Usage: scripts/release.sh <version>      example: scripts/release.sh 0.1.0
-# Result: dist/djehuty-<version>-macos-universal.tar.gz, its sha256,
-# and dist/djehuty.rb: the Homebrew formula for that archive.
+# Result: dist/djehuty-<version>-macos-universal.tar.gz with its sha256.
 # Also dist/djehuty-<version>-linux-aarch64.tar.gz and -linux-x86_64.tar.gz, each with its sha256.
+# And dist/djehuty.rb: the Homebrew formula.
 set -eu
 
 version=${1:?usage: scripts/release.sh <version>}
@@ -47,6 +47,17 @@ for arch in aarch64 x86_64; do
   shasum -a 256 "$linux.tar.gz" | tee "$linux.tar.gz.sha256"
 done
 
-# The formula needs the version and the checksum of the macOS archive.
-sum=$(cut -d' ' -f1 "$out.tar.gz.sha256")
-sed -e "s/@VERSION@/$version/g" -e "s/@SHA256@/$sum/" packaging/djehuty.rb > dist/djehuty.rb
+# The formula needs the checksum of each archive.
+sum() {
+  s=$(cut -d' ' -f1 "dist/djehuty-$version-$1.tar.gz.sha256")
+  # Never ship a formula with a bad checksum.
+  [ ${#s} -eq 64 ] || { echo "no checksum for $1" >&2; exit 1; }
+  echo "$s"
+}
+# Not inside the sed line: a failure there would be missed.
+mac=$(sum macos-universal)
+arm=$(sum linux-aarch64)
+intel=$(sum linux-x86_64)
+sed -e "s/@VERSION@/$version/g" -e "s/@SHA_MACOS@/$mac/" \
+  -e "s/@SHA_LINUX_AARCH64@/$arm/" -e "s/@SHA_LINUX_X86_64@/$intel/" \
+  packaging/djehuty.rb > dist/djehuty.rb

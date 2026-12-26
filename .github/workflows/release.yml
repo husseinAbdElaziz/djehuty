@@ -47,3 +47,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: gh release create "$GITHUB_REF_NAME" *.tar.gz *.tar.gz.sha256 djehuty.rb --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+      - name: Put the formula in the Homebrew tap
+        env:
+          # A token that can write to the tap only.
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          FILE: repos/husseinAbdElaziz/homebrew-tap/contents/Formula/djehuty.rb
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::The secret HOMEBREW_TAP_TOKEN is not set. The release is made, but brew can't see it."
+            exit 1
+          fi
+          # To replace a file GitHub wants the id of the old one. The first time there is none.
+          old=$(gh api "$FILE" --jq .sha 2>/dev/null) || old=
+          gh api -X PUT "$FILE" -f message="djehuty ${GITHUB_REF_NAME#v}" \
+            -f content="$(base64 -w0 djehuty.rb)" ${old:+-f sha="$old"} > /dev/null
