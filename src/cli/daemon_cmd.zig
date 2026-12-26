@@ -1,4 +1,4 @@
-//! The commands around the background process: daemon and suggest.
+//! The commands around the background process: daemon, suggest, record and fill.
 
 const std = @import("std");
 const Io = std.Io;
@@ -90,14 +90,53 @@ pub fn daemonCmd(ctx: *const Ctx) !void {
     }
 }
 
+/// The folder as the shell names it: that is what the zsh plugin sends too.
+fn shellDir(ctx: *const Ctx) []const u8 {
+    const pwd = ctx.env.get("PWD") orelse "";
+    return if (pwd.len > 0 and pwd[0] == '/') pwd else ctx.currentDir();
+}
+
+/// `djehuty record <exit code> <folder> <shell pid> <command>`: tell the daemon that a command ran.
+/// zsh sends this over its own socket. bash has no sockets, so its plugin runs this.
+pub fn record(ctx: *const Ctx) !void {
+    if (ctx.args.len != 4) return ctx.fail("usage: djehuty record <exit code> <folder> <shell pid> <command>", .{});
+    const arena = ctx.arena;
+    var line: std.ArrayList(u8) = .empty;
+    try line.append(arena, 'x');
+    // The order of the "x" message: exit code, folder, command, shell.
+    for ([_]usize{ 0, 1, 3, 2 }) |i| try wire.field(arena, &line, ctx.args[i]);
+    client.send(ctx.io, ctx.paths.socket, line.items) catch {
+        // The daemon is gone, for example after a change of the config file.
+        // No key press starts it here, as it does in zsh. So start it now.
+        try start(ctx);
+        client.send(ctx.io, ctx.paths.socket, line.items) catch return ctx.fail(not_running, .{});
+    };
+}
+
+/// `djehuty fill <shell pid> <line>`: print how the line goes on. Nothing when the daemon has no idea.
+/// For a shell that can not show grey text (bash): a key puts this text on the line.
+pub fn fill(ctx: *const Ctx) !void {
+    if (ctx.args.len != 2) return ctx.fail("usage: djehuty fill <shell pid> <line>", .{});
+    const arena = ctx.arena;
+    var line: std.ArrayList(u8) = .empty;
+    try line.appendSlice(arena, "s\t1");
+    try wire.field(arena, &line, shellDir(ctx));
+    try wire.field(arena, &line, ctx.args[1]);
+    // No alias text. Then the shell, and "b": it reads one answer.
+    try line.append(arena, '\t');
+    try wire.field(arena, &line, ctx.args[0]);
+    try line.appendSlice(arena, "\tb");
+    // The user waits for this key. No daemon, or a slow one: the line stays as it is.
+    const reply = client.request(arena, ctx.io, ctx.paths.socket, line.items, 500) catch return;
+    try ctx.out.writeAll(sanitize.inPlace(try wire.unescape(arena, wire.split(reply).get(2))));
+}
+
 /// Ask the daemon what it would suggest for a line. For tests and debugging.
 pub fn suggest(ctx: *const Ctx) !void {
     const arena = ctx.arena;
     var line: std.ArrayList(u8) = .empty;
     try line.appendSlice(arena, "s\t1");
-    // The folder as the shell names it: that is what the plugin sends too.
-    const pwd = ctx.env.get("PWD") orelse "";
-    try wire.field(arena, &line, if (pwd.len > 0 and pwd[0] == '/') pwd else ctx.currentDir());
+    try wire.field(arena, &line, shellDir(ctx));
     try wire.field(arena, &line, try ctx.joinArgs());
     const reply = client.request(arena, ctx.io, ctx.paths.socket, line.items, 2000) catch
         return ctx.fail(not_running, .{});

@@ -365,3 +365,29 @@ fn fuzzOne(_: void, smith: *testing.Smith) !void {
     var it = h.words(prefix, 0, .{});
     while (it.next()) |word| try testing.expect(word.text.len > 0);
 }
+
+test "import bash history" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    // No times in the file: each line is a command.
+    try h.importBash("git status\nmake test\ngit status\n", null);
+    try testing.expectEqual(@as(usize, 2), h.entries.items.len);
+    try testing.expectEqualStrings("tus", guess(&h, "git sta", .{}));
+}
+
+test "bash history with times: a time is no command, and many lines stay one command" {
+    const gpa = testing.allocator;
+    var reader = history.BashReader.init("#1700000000\nls -la\n#1700000001\nfor i in 1 2; do\n\necho $i\ndone\n#1700000002\nmake\n");
+    defer reader.deinit(gpa);
+    try testing.expectEqualStrings("ls -la", (try reader.next(gpa)).?);
+    try testing.expectEqualStrings("for i in 1 2; do\n\necho $i\ndone", (try reader.next(gpa)).?);
+    try testing.expectEqualStrings("make", (try reader.next(gpa)).?);
+    try testing.expect(try reader.next(gpa) == null);
+
+    var h = History.init(gpa);
+    defer h.deinit();
+    // Same rule as for zsh: a command with a secret is not kept.
+    try h.importBash("#1700000000\ndocker login -u bob -p hunter2 reg.io\n#1700000001\ndocker ps -a\n", null);
+    try testing.expectEqual(@as(usize, 1), h.entries.items.len);
+    try testing.expectEqualStrings(" ps -a", guess(&h, "docker", .{}));
+}

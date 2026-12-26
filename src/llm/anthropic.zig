@@ -136,7 +136,7 @@ pub fn generate(
                 if (p.api_key_env.len > 0) p.api_key_env else "ANTHROPIC_API_KEY",
             });
         } else {
-            diag.set("{s}: no API key. {s}", .{ p.name, try llm.keyHint(arena, p.name, p.api_key_env) });
+            diag.set("{s}: no API key. {s}", .{ p.name, try llm.keyHint(arena, .of(engine.env), p.name, p.api_key_env) });
         }
         return error.ProviderFailed;
     };

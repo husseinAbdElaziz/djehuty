@@ -13,6 +13,7 @@ The short version is in the [README](../README.md). This page has the rest.
 - [Speed](#speed)
 - [Other ways to install](#other-ways-to-install)
 - [Linux](#linux)
+- [bash](#bash)
 - [Troubleshooting](#troubleshooting)
 - [Limits of this version](#limits-of-this-version)
 - [Development](#development)
@@ -40,6 +41,7 @@ Where it keeps things:
 | `~/.local/state/djehuty/stats.tsv` | counts of what you took from it, one line per day. Numbers only. |
 | `~/.local/state/djehuty/daemon.sock` | the socket between the shell and the daemon |
 | `~/.local/state/djehuty/plugin.zsh` | the zsh plugin that `~/.zshrc` loads |
+| `~/.local/state/djehuty/plugin.bash` | the bash plugin, see [bash](#bash) |
 | macOS Keychain | API keys |
 
 `XDG_CONFIG_HOME` and `XDG_STATE_HOME` move the two folders, when they are set.
@@ -429,7 +431,7 @@ Does it say that `~/.local/bin` is not on your `PATH`? Add the line it prints to
 Djehuty runs on Linux too. Two things are different from a Mac:
 
 - **No model at the start.** The Apple model needs a Mac, so Linux starts with `provider: none`. Grey text from your history and the list work right away. AI is off until you pick a model: `djehuty init` offers Anthropic, OpenAI, a local server (LM Studio, Ollama, llama.cpp) or the `claude` program of Claude Code.
-- **No Keychain.** Djehuty stores no API key on Linux. It reads the key from an environment variable. Put the line in `~/.zshenv` to keep it:
+- **No Keychain.** Djehuty stores no API key on Linux. It reads the key from an environment variable. Put the line in `~/.zshenv` to keep it (in `~/.bashrc` for bash):
 
   ```sh
   export ANTHROPIC_API_KEY=<your key>
@@ -437,7 +439,9 @@ Djehuty runs on Linux too. Two things are different from a Mac:
 
   `djehuty key status` shows where each key comes from. `djehuty key set` and `djehuty key delete` only work on a Mac.
 
-You need zsh. With the `claude` program you need no API key at all: see [a program as the model](#a-program-as-the-model).
+You need zsh, or bash 4.4 or newer for the [small version](#bash). With the `claude` program you need no API key at all: see [a program as the model](#a-program-as-the-model).
+
+**With Homebrew.** The same line as on a Mac: `brew install husseinAbdElaziz/tap/djehuty`.
 
 **The ready program.** It is one file and needs nothing else from the system. The Linux archives come with every release after 0.1.0. Take the newest version number from the [releases page](https://github.com/husseinAbdElaziz/djehuty/releases). On an ARM chip use `A=aarch64`.
 
@@ -454,6 +458,49 @@ djehuty init
 **Build it yourself.** You need Zig 0.17.1 from [ziglang.org](https://ziglang.org/download/). The steps are the same as on a Mac: clone the repository, then run `scripts/install-local.sh`.
 
 Tested on Debian 13 with zsh 5.9.
+
+## bash
+
+bash can not draw grey text or a list, and a plugin can not listen to a socket there. So bash gets a small version.
+
+What works:
+
+| What | How |
+| --- | --- |
+| It learns what you run | after each command, with the folder and the exit code. zsh and bash share one history. |
+| Alt-G | puts the best suggestion on the line, when the cursor is at the end. From your history and the tool specs. |
+| Ctrl-G | turns the line you typed into a command, like in zsh |
+| `djehuty explain` | knows the last command and its exit code |
+| `djehuty ask`, `cmd`, `chat` | the model is told that the shell is bash |
+
+Set it up with `djehuty init`. When your login shell is bash, it adds the line to `~/.bashrc` (on a Mac: `~/.bash_profile`). Or add the line yourself, as the last one:
+
+```sh
+eval "$(djehuty init bash)"
+```
+
+The keys are set with environment variables, before the djehuty line. A key is named the way `bind` reads it. `^G`, as zsh writes it, works too.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `DJEHUTY_SUGGEST_KEY` | `\eg` (Alt-G) | The key that puts the suggestion on the line. |
+| `DJEHUTY_TRANSLATE_KEY` | `\C-g` (Ctrl-G) | The key that turns English into a command. |
+
+In vi mode a key that starts with Esc, like the default Alt-G, is not set: it would make Esc itself slow. Pick another one with `DJEHUTY_SUGGEST_KEY`.
+
+Good to know:
+
+- **bash 4.4 or newer.** An older bash, like the 3.2 that comes with a Mac, reads the plugin and does nothing.
+- **No grey text, no list, and Alt-G does not ask the model.** The model answers later, and bash has no way to show a late answer. Ctrl-G is the way to the model.
+- **Only what bash keeps in its history is learned.** bash does not tell a plugin what you typed, so the plugin reads the newest line of the bash history. A line that bash keeps out is not learned: one that starts with a blank (`HISTCONTROL=ignorespace`), a repeat of the line before (`ignoredups`), a match of `HISTIGNORE`. So a command you run 3 times in a row counts once.
+- **After such a line, the last command is a guess.** `djehuty explain --rerun` then shows the command and asks before it runs it again.
+- **Your old bash history is read when bash starts the daemon.** A daemon that zsh started does not read it. What you run from then on is learned in both cases.
+- **Put the djehuty line last.** It adds itself to `PROMPT_COMMAND` and `PS0`. A line after it that sets one of them new takes djehuty out again.
+- bash starts one small program after each command, in the background. The prompt does not wait for it.
+
+Measured with bash 5.2 on Linux (in Docker on an Apple Silicon Mac), with `test/bench.zsh` on a fast build: loading the plugin takes about 0.5 ms, the work before each prompt about 0.8 ms. The limits are 5 ms and 2 ms.
+
+Tested on Debian 13 with bash 5.2 and bash 4.4.
 
 ## Troubleshooting
 
@@ -478,7 +525,7 @@ Tested on Debian 13 with zsh 5.9.
 
 ## Limits of this version
 
-- zsh only, on macOS and Linux. The Apple model needs a Mac.
+- zsh on macOS and Linux, and a small version for [bash](#bash). The Apple model needs a Mac.
 - The list is drawn by the shell under the cursor line. It is not a floating window. Icons are plain characters, not pictures.
 - Sub-commands and flags come from 27 built-in tool specs. Other tools get files, folders, program names, and the words you typed there before.
 - A commit message from the model is one subject line. Of a very big change the model sees only a part of each file.
@@ -496,10 +543,11 @@ Where things are:
 | `src/llm/` | the model providers and the HTTP code they share |
 | `src/**/name.test.zig` | unit tests, next to the code they test |
 | `shell/djehuty.zsh` | the zsh plugin |
+| `shell/djehuty.bash` | the bash plugin |
 
 ```sh
 zig build test                    # unit tests
-zig build e2e                     # real daemon + real interactive zsh + fake cloud server
+zig build e2e                     # real daemon + real interactive zsh and bash + fake cloud server
 zig build bench -Doptimize=fast   # speed limits
 zig build replay -- ~/.zsh_history   # how many key presses the grey text saves on your own history (prints numbers only)
 zig build test --fuzz             # fuzz the parsers
@@ -508,7 +556,7 @@ scripts/release.sh 0.1.0          # universal binary in dist/
 
 ### Making a release
 
-A release is one archive with the two programs for Apple Silicon and Intel, plus the Homebrew formula for it, and one archive for each Linux chip (aarch64 and x86_64). GitHub builds it when you push a tag (`.github/workflows/release.yml`).
+A release is one archive with the two programs for Apple Silicon and Intel, one archive for each Linux chip (aarch64 and x86_64), and the Homebrew formula for all three. GitHub builds it when you push a tag (`.github/workflows/release.yml`).
 
 1. Put the new version in `build.zig` and `build.zig.zon`, and commit.
 2. Push a tag with a `v` in front:
@@ -518,16 +566,9 @@ A release is one archive with the two programs for Apple Silicon and Intel, plus
    git push origin main v0.2.0
    ```
 
-3. Wait for the `release` run on GitHub, about 5 minutes. The release now has the archives, their checksums and `djehuty.rb`.
-4. Put that formula in the repository. This is what `brew` reads:
+3. Wait for the `release` run on GitHub, about 5 minutes. The release now has the archives, their checksums and `djehuty.rb`. The run also puts `djehuty.rb` into the tap, [homebrew-tap](https://github.com/husseinAbdElaziz/homebrew-tap). This is what `brew` reads, so there is nothing more to do.
 
-   ```sh
-   gh release download v0.2.0 --pattern djehuty.rb --dir Formula --clobber
-   git add Formula/djehuty.rb
-   git commit -m "chore: formula 0.2.0"
-   git push
-   ```
-
-- The formula is made from `packaging/djehuty.rb`. Change it there, not in `Formula/`.
+- Once: the run needs a secret named `HOMEBREW_TAP_TOKEN` in this repository. Make a fine-grained token that may only write the contents of `homebrew-tap`. With no secret the release is still made, but the run ends red and `brew` does not see the new version.
+- The formula is made from `packaging/djehuty.rb`. Change it there, not in the tap.
 - `scripts/release.sh 0.2.0` makes the same files on your Mac, in `dist/`.
 - The archive is signed ad hoc, not with an Apple Developer ID. Homebrew and `curl` do not mind. macOS can block a browser download.

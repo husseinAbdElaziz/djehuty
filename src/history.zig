@@ -706,11 +706,20 @@ pub const History = struct {
     /// `known` says how often each command is in the daemon's own file.
     /// That many of its newest runs are left out here, so they do not count twice.
     pub fn importZsh(self: *History, text: []const u8, known: ?*std.StringHashMapUnmanaged(u32)) Allocator.Error!void {
+        return self.importFile(ZshReader, text, known);
+    }
+
+    /// Load a bash history file. `known` is as in `importZsh`.
+    pub fn importBash(self: *History, text: []const u8, known: ?*std.StringHashMapUnmanaged(u32)) Allocator.Error!void {
+        return self.importFile(BashReader, text, known);
+    }
+
+    fn importFile(self: *History, comptime Reader: type, text: []const u8, known: ?*std.StringHashMapUnmanaged(u32)) Allocator.Error!void {
         var arena_state = std.heap.ArenaAllocator.init(self.gpa);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
         var cmds: std.ArrayList([]const u8) = .empty;
-        var reader = ZshReader.init(text);
+        var reader = Reader.init(text);
         defer reader.deinit(self.gpa);
         while (try reader.next(self.gpa)) |cmd| {
             if (!wanted(cmd)) continue;
@@ -770,6 +779,49 @@ pub const ZshReader = struct {
             return self.cmd.items;
         }
         return null;
+    }
+};
+
+/// Reads the commands out of a bash history file, one by one.
+/// With HISTTIMEFORMAT set, bash writes a line like "#1700000000" before each command.
+/// Then a command is all the lines up to the next such line. Without it, each line is a command.
+pub const BashReader = struct {
+    lines: std.mem.SplitIterator(u8, .scalar),
+    cmd: std.ArrayList(u8) = .empty,
+    /// True once a line with a time was seen.
+    timed: bool = false,
+
+    pub fn init(text: []const u8) BashReader {
+        return .{ .lines = std.mem.splitScalar(u8, text, '\n') };
+    }
+
+    pub fn deinit(self: *BashReader, gpa: Allocator) void {
+        self.cmd.deinit(gpa);
+    }
+
+    /// The next command, or null at the end. The text is good until the next call.
+    pub fn next(self: *BashReader, gpa: Allocator) Allocator.Error!?[]const u8 {
+        self.cmd.clearRetainingCapacity();
+        while (self.lines.next()) |line| {
+            if (isTimeLine(line)) {
+                self.timed = true;
+                if (self.cmd.items.len > 0) return self.cmd.items;
+                continue;
+            }
+            if (!self.timed) return line;
+            if (self.cmd.items.len > 0) try self.cmd.append(gpa, '\n');
+            try self.cmd.appendSlice(gpa, line);
+        }
+        // The file ends with a line break. That is not a part of the last command.
+        const last = std.mem.trimEnd(u8, self.cmd.items, "\n");
+        return if (last.len > 0) last else null;
+    }
+
+    /// "#" and then digits only.
+    fn isTimeLine(line: []const u8) bool {
+        if (line.len < 2 or line[0] != '#') return false;
+        for (line[1..]) |c| if (!std.ascii.isDigit(c)) return false;
+        return true;
     }
 };
 

@@ -22,6 +22,7 @@ pub fn build(b: *std.Build) void {
     });
     mod.addOptions("build_options", options);
     mod.addAnonymousImport("djehuty.zsh", .{ .root_source_file = b.path("shell/djehuty.zsh") });
+    mod.addAnonymousImport("djehuty.bash", .{ .root_source_file = b.path("shell/djehuty.bash") });
     const exe = b.addExecutable(.{ .name = "djehuty", .root_module = mod });
     b.installArtifact(exe);
 
@@ -50,6 +51,7 @@ pub fn build(b: *std.Build) void {
     const test_mod = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = optimize, .link_libc = true });
     test_mod.addOptions("build_options", options);
     test_mod.addAnonymousImport("djehuty.zsh", .{ .root_source_file = b.path("shell/djehuty.zsh") });
+    test_mod.addAnonymousImport("djehuty.bash", .{ .root_source_file = b.path("shell/djehuty.bash") });
     const tests = b.addTest(.{ .root_module = test_mod });
     const run_tests = b.addRunArtifact(tests);
     b.step("test", "Run unit tests").dependOn(&run_tests.step);

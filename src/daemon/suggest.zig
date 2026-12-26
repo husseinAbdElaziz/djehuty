@@ -36,7 +36,8 @@ pub const Ghost = struct {
 /// Empty when there is no alias. `session` is the name of the shell that asks.
 /// `flags` are letters from the plugin:
 ///   p: it wants each row of the list as one field,
-///   c: "cd name" can go to a folder that is not here (cdpath, or zoxide as "cd").
+///   c: "cd name" can go to a folder that is not here (cdpath, or zoxide as "cd"),
+///   b: it reads one answer and goes away (bash). The model is not asked: its answer comes later.
 pub fn onSuggest(
     conn: *Conn,
     seq_text: []const u8,
@@ -128,7 +129,8 @@ pub fn onSuggest(
         const ahead = try commit.cutOldMessage(p, arena, expanded, ghost.text);
         ghost.text = ahead.ghost;
         // The user is on the way to a commit message. Have it ready when they get there.
-        if (ahead.all) |all| conn.ai.prepare(conn, p, cwd, all);
+        // Not for a shell that reads one answer: it will not ask for that message.
+        if (ahead.all) |all| if (std.mem.indexOfScalar(u8, flags, 'b') == null) conn.ai.prepare(conn, p, cwd, all);
     }
 
     // Nothing from the history or the list: the model may know. First what it said before.
@@ -167,7 +169,8 @@ fn commitSpot(d: *const Daemon, buffer: []const u8, expanded: []const u8) ?commi
 fn wantsModel(d: *const Daemon, buffer: []const u8, flags: []const u8) bool {
     // "n": this is not the first line of the command. The lines before it are not known here,
     // so a quote that is still open can not be seen. Text from a model could leave that quote.
-    if (std.mem.indexOfScalar(u8, flags, 'n') != null) return false;
+    // "b": the shell does not wait for a second answer.
+    if (std.mem.indexOfAny(u8, flags, "nb") != null) return false;
     if (buffer.len < d.cfg.min_chars or buffer.len > 400) return false;
     return std.mem.indexOfScalar(u8, buffer, '\n') == null;
 }

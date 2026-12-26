@@ -8,6 +8,7 @@ const posix = std.posix;
 
 const Paths = @import("../paths.zig").Paths;
 const sanitize = @import("../sanitize.zig");
+const Shell = @import("../shell.zig").Shell;
 
 /// The error was already shown to the user.
 pub const Reported = error{Reported};
@@ -38,6 +39,11 @@ pub const Ctx = struct {
 
     pub fn print(self: *const Ctx, comptime fmt: []const u8, args: anytype) !void {
         try self.out.print(fmt, args);
+    }
+
+    /// The shell that called us. zsh when its plugin does not say.
+    pub fn shell(self: *const Ctx) Shell {
+        return Shell.of(self.env);
     }
 
     /// The first argument, or `default` when there is none.

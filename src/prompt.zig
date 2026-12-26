@@ -5,17 +5,24 @@ const Allocator = std.mem.Allocator;
 const platform = @import("platform.zig");
 const redact = @import("redact.zig");
 const sanitize = @import("sanitize.zig");
+const Shell = @import("shell.zig").Shell;
 
 // The prompts name the system: a command for a Mac can fail on Linux.
+// Those for the commands that a person runs name the shell too.
+// There is one text per shell, made when the program is built.
 
-pub const system_cmd = std.fmt.comptimePrint(
-    \\You turn a request into one shell command for zsh on {s}.
-    \\Reply with the command only. One line. No explanation, no markdown, no backticks.
-    \\Use the tools that ship with {s} ({s} ls, sed, find, grep) unless the request names another tool.
-    \\Never invent flags. If you are not sure a flag exists, pick a simpler command.
-    \\Write "." for the current folder, not its full path.
-    \\If the request can not be done with a command, reply with one line that starts with "# " and says why.
-, .{ platform.name, platform.name, platform.tools });
+pub fn systemCmd(shell: Shell) []const u8 {
+    return switch (shell) {
+        inline else => |s| comptime std.fmt.comptimePrint(
+            \\You turn a request into one shell command for {s} on {s}.
+            \\Reply with the command only. One line. No explanation, no markdown, no backticks.
+            \\Use the tools that ship with {s} ({s} ls, sed, find, grep) unless the request names another tool.
+            \\Never invent flags. If you are not sure a flag exists, pick a simpler command.
+            \\Write "." for the current folder, not its full path.
+            \\If the request can not be done with a command, reply with one line that starts with "# " and says why.
+        , .{ @tagName(s), platform.name, platform.name, platform.tools }),
+    };
+}
 
 pub const system_suggest = std.fmt.comptimePrint(
     \\You complete a zsh command line on {s}.
@@ -44,18 +51,26 @@ pub const commit_order =
     \\Write it as an order: "add", not "added" or "adds".
 ;
 
-pub const system_ask = std.fmt.comptimePrint(
-    \\You are Djehuty, a terminal assistant on {s} with zsh.
-    \\Answer in a few short lines. Lead with the answer.
-    \\Put commands on their own lines. Plain text only, no markdown headers.
-, .{platform.name});
+pub fn systemAsk(shell: Shell) []const u8 {
+    return switch (shell) {
+        inline else => |s| comptime std.fmt.comptimePrint(
+            \\You are Djehuty, a terminal assistant on {s} with {s}.
+            \\Answer in a few short lines. Lead with the answer.
+            \\Put commands on their own lines. Plain text only, no markdown headers.
+        , .{ platform.name, @tagName(s) }),
+    };
+}
 
-pub const system_explain = std.fmt.comptimePrint(
-    \\A shell command failed on {s} with zsh.
-    \\Line 1: the cause, in simple words.
-    \\Then: the fixed command on its own line, if there is one.
-    \\Be brief. Plain text only.
-, .{platform.name});
+pub fn systemExplain(shell: Shell) []const u8 {
+    return switch (shell) {
+        inline else => |s| comptime std.fmt.comptimePrint(
+            \\A shell command failed on {s} with {s}.
+            \\Line 1: the cause, in simple words.
+            \\Then: the fixed command on its own line, if there is one.
+            \\Be brief. Plain text only.
+        , .{ platform.name, @tagName(s) }),
+    };
+}
 
 /// A folder path in a prompt is at most this long. The end of a path says the most.
 const max_folder = 200;

@@ -29,9 +29,13 @@ const help_text =
     \\  djehuty stats [days]       How much it typed for you. 7 days if not given.
     \\  djehuty version
     \\
-    \\In the shell:
+    \\In zsh:
     \\  Right arrow or End   accept the grey suggestion
     \\  Alt-F                accept one word
+    \\  Ctrl-G               turn the line you typed into a command
+    \\
+    \\In bash:
+    \\  Alt-G                put the best suggestion on the line
     \\  Ctrl-G               turn the line you typed into a command
     \\
 ;
@@ -59,6 +63,9 @@ const commands = [_]Command{
     .{ .name = "doctor", .run = doctor.run },
     .{ .name = "stats", .run = stats_cmd.run },
     .{ .name = "suggest", .run = daemon_cmd.suggest },
+    // For the bash plugin.
+    .{ .name = "record", .run = daemon_cmd.record },
+    .{ .name = "fill", .run = daemon_cmd.fill },
 };
 
 fn help(ctx: *const Ctx) !void {

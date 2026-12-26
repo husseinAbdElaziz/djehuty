@@ -101,3 +101,14 @@ test "userCommit has the changes and the start that is typed" {
     defer gpa.free(started);
     try std.testing.expect(std.mem.endsWith(u8, started, "+x\n\nThe subject line must start with: fix: "));
 }
+
+test "the prompts name the shell, and differ in nothing else" {
+    const gpa = std.testing.allocator;
+    try std.testing.expect(std.mem.indexOf(u8, prompt.systemCmd(.zsh), "one shell command for zsh on ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, prompt.systemCmd(.bash), "one shell command for bash on ") != null);
+    inline for (.{ prompt.systemCmd, prompt.systemAsk, prompt.systemExplain }) |text| {
+        const as_zsh = try std.mem.replaceOwned(u8, gpa, text(.bash), "bash", "zsh");
+        defer gpa.free(as_zsh);
+        try std.testing.expectEqualStrings(text(.zsh), as_zsh);
+    }
+}

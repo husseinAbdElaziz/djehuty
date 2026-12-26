@@ -1,4 +1,4 @@
-//! `djehuty init`: print the zsh plugin, or walk the user through the setup.
+//! `djehuty init`: print the plugin of a shell, or walk the user through the setup.
 
 const std = @import("std");
 const Io = std.Io;
@@ -6,6 +6,7 @@ const Io = std.Io;
 const llm = @import("../llm.zig");
 const platform = @import("../platform.zig");
 const plugin = @import("../plugin.zig");
+const Shell = @import("../shell.zig").Shell;
 const config_file = @import("config_file.zig");
 const Ctx = @import("ctx.zig").Ctx;
 const settings = @import("settings.zig");
@@ -13,47 +14,66 @@ const settings = @import("settings.zig");
 const eql = std.mem.eql;
 const Pairs = std.ArrayList([2][]const u8);
 
-pub fn zshrcPath(ctx: *const Ctx) ![]const u8 {
-    const zdotdir: []const u8 = ctx.env.get("ZDOTDIR") orelse "";
-    const dir = if (zdotdir.len > 0) zdotdir else ctx.paths.home;
-    return std.fs.path.join(ctx.arena, &.{ dir, ".zshrc" });
+/// The file that `shell` reads when a terminal opens. The plugin line goes there.
+pub fn rcPath(ctx: *const Ctx, shell: Shell) ![]const u8 {
+    switch (shell) {
+        .zsh => {
+            const zdotdir: []const u8 = ctx.env.get("ZDOTDIR") orelse "";
+            const dir = if (zdotdir.len > 0) zdotdir else ctx.paths.home;
+            return std.fs.path.join(ctx.arena, &.{ dir, ".zshrc" });
+        },
+        .bash => return std.fs.path.join(ctx.arena, &.{ ctx.paths.home, platform.bash_rc }),
+    }
 }
 
-/// True when the user's .zshrc already loads djehuty.
-pub fn zshrcLoadsUs(ctx: *const Ctx, zshrc: []const u8) bool {
-    const text = Io.Dir.cwd().readFileAlloc(ctx.io, zshrc, ctx.arena, .limited(4 << 20)) catch return false;
-    return std.mem.indexOf(u8, text, "djehuty init zsh") != null;
+/// True when that file already loads djehuty.
+pub fn rcLoadsUs(ctx: *const Ctx, rc: []const u8, shell: Shell) bool {
+    const text = Io.Dir.cwd().readFileAlloc(ctx.io, rc, ctx.arena, .limited(4 << 20)) catch return false;
+    return std.mem.indexOf(u8, text, switch (shell) {
+        inline else => |s| "djehuty init " ++ @tagName(s),
+    }) != null;
+}
+
+/// The shell to set up: the one whose plugin called us, else the login shell.
+/// A zsh that is set up already stays the answer: some people start zsh from a bash login.
+fn targetShell(ctx: *const Ctx) !Shell {
+    if (Shell.named(ctx.env)) |shell| return shell;
+    const login = std.fs.path.basename(ctx.env.get("SHELL") orelse "");
+    if (!eql(u8, login, "bash")) return .zsh;
+    return if (rcLoadsUs(ctx, try rcPath(ctx, .zsh), .zsh)) .zsh else .bash;
 }
 
 pub fn run(ctx: *const Ctx) !void {
     if (ctx.args.len > 0) {
-        if (eql(u8, ctx.args[0], "zsh")) return ctx.out.writeAll(plugin.script);
-        return ctx.fail("only zsh is supported for now. Usage: djehuty init   or   eval \"$(djehuty init zsh)\"", .{});
+        if (Shell.parse(ctx.args[0])) |shell| return ctx.out.writeAll(plugin.script(shell));
+        return ctx.fail("only zsh and bash are supported. Usage: djehuty init   or   eval \"$(djehuty init zsh)\"", .{});
     }
+    const shell = try targetShell(ctx);
+    const name = @tagName(shell);
     if (!ctx.stdinIsTty()) {
-        return ctx.fail("run 'djehuty init' in a terminal. For scripts: eval \"$(djehuty init zsh)\"", .{});
+        return ctx.fail("run 'djehuty init' in a terminal. For scripts: eval \"$(djehuty init {s})\"", .{name});
     }
 
     var pairs: Pairs = .empty;
     const needs_key = try askModel(ctx, &pairs) orelse return;
     if (needs_key.len > 0) {
-        try askKey(ctx, needs_key);
+        try askKey(ctx, shell, needs_key);
     } else {
         try ctx.print("\n2/3  No API key needed.\n", .{});
     }
 
     try config_file.update(ctx, pairs.items);
     plugin.write(ctx.io, &ctx.paths, ctx.gpa) catch |err|
-        return ctx.fail("can not write {s}: {s}", .{ ctx.paths.plugin_file, @errorName(err) });
+        return ctx.fail("can not write {s}: {s}", .{ ctx.paths.pluginFile(shell), @errorName(err) });
 
-    try askZshrc(ctx);
+    try askRc(ctx, shell);
 
     try ctx.print(
         \\
         \\Done. Config: {s}
-        \\Next: open a new terminal (or run: exec zsh), then run: djehuty doctor
+        \\Next: open a new terminal (or run: exec {s}), then run: djehuty doctor
         \\
-    , .{ctx.paths.config_file});
+    , .{ ctx.paths.config_file, name });
 }
 
 /// Question 1. Fills `pairs` with the config to save.
@@ -129,13 +149,13 @@ else
 ;
 
 /// Question 2: the API key for `name`.
-fn askKey(ctx: *const Ctx, name: []const u8) !void {
+fn askKey(ctx: *const Ctx, shell: Shell, name: []const u8) !void {
     const env_name: []const u8 = if (eql(u8, name, "anthropic")) "ANTHROPIC_API_KEY" else "OPENAI_API_KEY";
     const has_env = if (ctx.env.get(env_name)) |v| v.len > 0 else false;
     if (!platform.is_mac) {
         // Linux has no Keychain: the key comes from the environment.
         if (has_env) return ctx.print("\n2/3  API key. Found in ${s}.\n", .{env_name});
-        return ctx.print("\n2/3  API key. {s}\n", .{try llm.keyHint(ctx.arena, name, env_name)});
+        return ctx.print("\n2/3  API key. {s}\n", .{try llm.keyHint(ctx.arena, shell, name, env_name)});
     }
     try ctx.print("\n2/3  API key. It is stored in the macOS Keychain, not in a file.\n", .{});
     const label = if (has_env)
@@ -150,31 +170,32 @@ fn askKey(ctx: *const Ctx, name: []const u8) !void {
     }
 }
 
-/// Question 3: add the plugin line to .zshrc.
-fn askZshrc(ctx: *const Ctx) !void {
-    const zshrc = try zshrcPath(ctx);
-    if (zshrcLoadsUs(ctx, zshrc)) {
-        return ctx.print("\n3/3  {s} already loads djehuty.\n", .{zshrc});
+/// Question 3: add the plugin line to the start file of the shell.
+fn askRc(ctx: *const Ctx, shell: Shell) !void {
+    const name = @tagName(shell);
+    const rc = try rcPath(ctx, shell);
+    if (rcLoadsUs(ctx, rc, shell)) {
+        return ctx.print("\n3/3  {s} already loads djehuty.\n", .{rc});
     }
-    const answer = try ctx.ask("\n3/3  Add djehuty to {s}? [Y/n]: ", .{zshrc}) orelse "";
+    const answer = try ctx.ask("\n3/3  Add djehuty to {s}? [Y/n]: ", .{rc}) orelse "";
     if (answer.len > 0 and answer[0] != 'y' and answer[0] != 'Y') {
-        return ctx.print("Skipped. Add this line yourself:  eval \"$(djehuty init zsh)\"\n", .{});
+        return ctx.print("Skipped. Add this line yourself:  eval \"$(djehuty init {s})\"\n", .{name});
     }
 
     // Source the saved copy: no program has to start. Fall back when it is missing.
     // The path goes in single quotes, so nothing in it is run by the shell.
     const home = ctx.paths.home;
-    const plugin_file = ctx.paths.plugin_file;
+    const plugin_file = ctx.paths.pluginFile(shell);
     const under_home = std.mem.startsWith(u8, plugin_file, home) and home.len > 1;
     const tail_path = if (under_home) plugin_file[home.len..] else plugin_file;
     const quoted = try std.mem.replaceOwned(u8, ctx.arena, tail_path, "'", "'\\''");
     const line = try std.fmt.allocPrint(
         ctx.arena,
-        "\n# djehuty: AI help in the terminal\nsource {s}'{s}' 2>/dev/null || eval \"$(djehuty init zsh)\"\n",
-        .{ if (under_home) "\"$HOME\"" else "", quoted },
+        "\n# djehuty: AI help in the terminal\nsource {s}'{s}' 2>/dev/null || eval \"$(djehuty init {s})\"\n",
+        .{ if (under_home) "\"$HOME\"" else "", quoted, name },
     );
-    const file = Io.Dir.cwd().createFile(ctx.io, zshrc, .{ .truncate = false }) catch |err|
-        return ctx.fail("can not open {s}: {s}", .{ zshrc, @errorName(err) });
+    const file = Io.Dir.cwd().createFile(ctx.io, rc, .{ .truncate = false }) catch |err|
+        return ctx.fail("can not open {s}: {s}", .{ rc, @errorName(err) });
     defer file.close(ctx.io);
     try file.writePositionalAll(ctx.io, line, try file.length(ctx.io));
     try ctx.print("Added.\n", .{});

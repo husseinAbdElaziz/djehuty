@@ -88,7 +88,7 @@ pub fn generate(
 ) anyerror!void {
     const key = try llm.resolveKey(arena, engine.env, p);
     if (key == null and !p.isLocal()) {
-        diag.set("{s}: no API key. {s}", .{ p.name, try llm.keyHint(arena, p.name, p.api_key_env) });
+        diag.set("{s}: no API key. {s}", .{ p.name, try llm.keyHint(arena, .of(engine.env), p.name, p.api_key_env) });
         return error.ProviderFailed;
     }
 

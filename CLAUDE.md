@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Djehuty is a zsh assistant for macOS and Linux. The zsh plugin talks to a per-user daemon over a unix socket. Zig 0.17.1, no third-party packages.
+Djehuty is a zsh assistant for macOS and Linux, with a small plugin for bash. The zsh plugin talks to a per-user daemon over a unix socket. bash has no sockets: its plugin runs `djehuty record` and `djehuty fill`. Zig 0.17.1, no third-party packages.
 
 ## Commands
 
@@ -36,7 +36,9 @@ Run e2e, bench or the Linux tests only when asked, or use `/linux-test`.
 - A new `name.test.zig` must be added to `src/tests.zig`. If not, it never runs and nothing fails.
 - Tests live in a `name.test.zig` file next to the code, not inside the code file.
 - The socket path is built in two places that must match: `Paths.init` in `src/paths.zig` and `_DJ_SOCK` in `shell/djehuty.zsh`.
-- The plugin is embedded in the binary. Edit `shell/djehuty.zsh`, then rebuild.
+- The plugins are embedded in the binary. Edit `shell/djehuty.zsh` or `shell/djehuty.bash`, then rebuild.
+- `shell/djehuty.bash` must still parse in bash 3.2 (the one on a Mac), and must not use `return` at the top: with `eval` that would end the user's start file.
+- A shell is zsh when `DJEHUTY_SHELL` is not set. The zsh plugin does not set it. Keep it so.
 - Code that differs between macOS and Linux goes in `src/platform.zig`.
 - Git calls from the daemon go through `src/daemon/safe_git.zig`.
 - Text that goes to a cloud model or into stored history goes through `src/redact.zig`. When in doubt, redact.

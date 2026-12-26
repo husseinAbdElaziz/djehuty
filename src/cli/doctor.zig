@@ -7,6 +7,7 @@ const apple = @import("../llm/apple.zig");
 const config = @import("../config.zig");
 const llm = @import("../llm.zig");
 const platform = @import("../platform.zig");
+const Shell = @import("../shell.zig").Shell;
 const config_file = @import("config_file.zig");
 const Ctx = @import("ctx.zig").Ctx;
 const daemon_cmd = @import("daemon_cmd.zig");
@@ -48,10 +49,14 @@ pub fn run(ctx: *const Ctx) !void {
         try ctx.print("daemon     not running (it starts when you open a shell)\n", .{});
     }
 
-    const zshrc = try setup.zshrcPath(ctx);
-    if (setup.zshrcLoadsUs(ctx, zshrc)) {
-        try ctx.print("shell      loaded from {s}\n", .{zshrc});
-    } else {
+    var loaded = false;
+    for (std.enums.values(Shell)) |shell| {
+        const rc = try setup.rcPath(ctx, shell);
+        if (!setup.rcLoadsUs(ctx, rc, shell)) continue;
+        loaded = true;
+        try ctx.print("shell      loaded from {s}\n", .{rc});
+    }
+    if (!loaded) {
         problems += 1;
         try ctx.print("shell      NOT SET UP. Run: djehuty init\n", .{});
     }

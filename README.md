@@ -1,6 +1,6 @@
 # Djehuty
 
-Djehuty finishes your commands while you type. It learns how you work. For zsh on macOS and Linux.
+Djehuty finishes your commands while you type. It learns how you work. For zsh on macOS and Linux. bash gets a small version with no grey text: [what works in bash](docs/technical.md#bash).
 
 ```
 ~/my-app ❯ git ch│eckout feature/login

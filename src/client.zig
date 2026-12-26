@@ -32,15 +32,26 @@ fn readLineTimeout(io: Io, r: *Io.Reader, ms: i64) Error![]u8 {
     return (line catch return error.BadReply) orelse error.BadReply;
 }
 
-/// Send one line and wait for one line back. Caller frees the reply.
-pub fn request(gpa: Allocator, io: Io, socket: []const u8, line: []const u8, timeout_ms: i64) Error![]u8 {
-    const stream = try connect(io, socket);
-    defer stream.close(io);
+fn writeLine(io: Io, stream: net.Stream, line: []const u8) Error!void {
     var wbuf: [1024]u8 = undefined;
     var w = stream.writer(io, &wbuf);
     w.interface.writeAll(line) catch return error.NotRunning;
     w.interface.writeByte('\n') catch return error.NotRunning;
     w.interface.flush() catch return error.NotRunning;
+}
+
+/// Send one line. No answer is waited for.
+pub fn send(io: Io, socket: []const u8, line: []const u8) Error!void {
+    const stream = try connect(io, socket);
+    defer stream.close(io);
+    try writeLine(io, stream, line);
+}
+
+/// Send one line and wait for one line back. Caller frees the reply.
+pub fn request(gpa: Allocator, io: Io, socket: []const u8, line: []const u8, timeout_ms: i64) Error![]u8 {
+    const stream = try connect(io, socket);
+    defer stream.close(io);
+    try writeLine(io, stream, line);
 
     const rbuf = try gpa.alloc(u8, 64 * 1024);
     defer gpa.free(rbuf);

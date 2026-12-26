@@ -54,7 +54,7 @@ pub fn keyStatus(ctx: *const Ctx, p: *const config.Provider) !KeyStatus {
     if (try inKeychain(ctx, p.name)) return .{ .text = "in the Keychain" };
     if (p.isLocal()) return .{ .text = "not needed (local server)" };
     return .{
-        .text = try std.fmt.allocPrint(ctx.arena, "MISSING. {s}", .{try llm.keyHint(ctx.arena, p.name, p.api_key_env)}),
+        .text = try std.fmt.allocPrint(ctx.arena, "MISSING. {s}", .{try llm.keyHint(ctx.arena, ctx.shell(), p.name, p.api_key_env)}),
         .missing = true,
     };
 }
@@ -104,7 +104,7 @@ pub fn keyCmd(ctx: *const Ctx) !void {
     if (!platform.is_mac) {
         // Linux has no Keychain. The key comes from the environment, nothing is stored.
         if (eql(u8, action, "set")) {
-            return ctx.fail("keys are not stored on Linux. {s}", .{try llm.keyHint(ctx.arena, name, provider.api_key_env)});
+            return ctx.fail("keys are not stored on Linux. {s}", .{try llm.keyHint(ctx.arena, ctx.shell(), name, provider.api_key_env)});
         }
         if (eql(u8, action, "delete")) return ctx.fail("keys are not stored on Linux, so there is nothing to delete", .{});
     }

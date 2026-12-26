@@ -11,6 +11,7 @@ const redact = @import("redact.zig");
 const keychain = @import("keychain.zig");
 const platform = @import("platform.zig");
 const sanitize = @import("sanitize.zig");
+const Shell = @import("shell.zig").Shell;
 const apple = @import("llm/apple.zig");
 const anthropic = @import("llm/anthropic.zig");
 const openai = @import("llm/openai.zig");
@@ -122,10 +123,11 @@ pub fn plainHttpHint(arena: Allocator, provider: []const u8) Allocator.Error![]c
     );
 }
 
-pub fn keyHint(arena: Allocator, provider: []const u8, env_name: []const u8) Allocator.Error![]const u8 {
+/// `shell` is the one the user works in: its start file is named.
+pub fn keyHint(arena: Allocator, shell: Shell, provider: []const u8, env_name: []const u8) Allocator.Error![]const u8 {
     if (platform.is_mac) return std.fmt.allocPrint(arena, "Run: djehuty key set {s}", .{provider});
     if (env_name.len > 0) {
-        return std.fmt.allocPrint(arena, "Set it in your shell: export {s}=<your key>   (put the line in ~/.zshenv to keep it)", .{env_name});
+        return std.fmt.allocPrint(arena, "Set it in your shell: export {s}=<your key>   (put the line in {s} to keep it)", .{ env_name, shell.envFile() });
     }
     // No variable name yet: the provider needs one first.
     return std.fmt.allocPrint(

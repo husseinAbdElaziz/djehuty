@@ -22,6 +22,7 @@ comptime {
     _ = @import("prompt.test.zig");
     _ = @import("redact.test.zig");
     _ = @import("sanitize.test.zig");
+    _ = @import("shell.test.zig");
     _ = @import("specs.test.zig");
     _ = @import("sse.test.zig");
     _ = @import("stats.test.zig");

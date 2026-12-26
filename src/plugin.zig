@@ -1,28 +1,38 @@
-//! The zsh plugin. It is built into the program and copied to disk for the shell.
+//! The shell plugins. They are built into the program and copied to disk for the shells.
 
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const paths_mod = @import("paths.zig");
 const Paths = paths_mod.Paths;
+const Shell = @import("shell.zig").Shell;
 
-pub const script = @embedFile("djehuty.zsh");
+pub fn script(shell: Shell) []const u8 {
+    return switch (shell) {
+        .zsh => @embedFile("djehuty.zsh"),
+        .bash => @embedFile("djehuty.bash"),
+    };
+}
 
-/// Keep the copy on disk the same as the one inside this program.
+/// Keep the copies on disk the same as the ones inside this program.
 /// After an upgrade the next shell gets the new plugin.
 pub fn write(io: Io, paths: *const Paths, gpa: Allocator) !void {
-    const cwd = Io.Dir.cwd();
-    // Shells source this file. Never write it into a folder that is not ours.
+    // Shells source these files. Never write them into a folder that is not ours.
     try paths.makeStateDir(io);
-    if (cwd.readFileAlloc(io, paths.plugin_file, gpa, .limited(1 << 20))) |current| {
+    for (std.enums.values(Shell)) |shell| try writeOne(io, paths.pluginFile(shell), script(shell), gpa);
+}
+
+fn writeOne(io: Io, path: []const u8, text: []const u8, gpa: Allocator) !void {
+    const cwd = Io.Dir.cwd();
+    if (cwd.readFileAlloc(io, path, gpa, .limited(1 << 20))) |current| {
         defer gpa.free(current);
-        if (std.mem.eql(u8, current, script)) return;
+        if (std.mem.eql(u8, current, text)) return;
     } else |_| {}
-    var file = try cwd.createFileAtomic(io, paths.plugin_file, .{
+    var file = try cwd.createFileAtomic(io, path, .{
         .replace = true,
         .permissions = paths_mod.private_file,
     });
     defer file.deinit(io);
-    try file.file.writePositionalAll(io, script, 0);
+    try file.file.writePositionalAll(io, text, 0);
     try file.replace(io);
 }

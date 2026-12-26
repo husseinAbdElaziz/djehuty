@@ -10,3 +10,6 @@ pub const name = if (is_mac) "macOS" else "Linux";
 pub const tools = if (is_mac) "BSD" else "GNU";
 /// How messages call the machine.
 pub const this_machine = if (is_mac) "this Mac" else "this computer";
+/// The file in the home folder that bash reads when a terminal opens.
+/// A terminal on a Mac starts a login shell, and that one does not read .bashrc.
+pub const bash_rc = if (is_mac) ".bash_profile" else ".bashrc";

@@ -4,6 +4,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const EnvMap = std.process.Environ.Map;
 const Io = std.Io;
+const Shell = @import("shell.zig").Shell;
 
 /// Only the owner may read or write these.
 pub const private_file: Io.File.Permissions = @fromBackingInt(0o600);
@@ -21,6 +22,8 @@ pub const Paths = struct {
     lock_file: []const u8,
     /// A copy of the zsh plugin. Sourcing a file is faster than starting a program.
     plugin_file: []const u8,
+    /// The same for bash.
+    bash_plugin_file: []const u8,
 
     /// Work out all paths from the environment. Nothing is created here.
     /// Every path starts with "/": the daemon does not stay in the folder it was started in.
@@ -54,12 +57,21 @@ pub const Paths = struct {
             .stats_file = try join(arena, &.{ state_dir, "stats.tsv" }),
             .lock_file = try join(arena, &.{ state_dir, "daemon.lock" }),
             .plugin_file = try join(arena, &.{ state_dir, "plugin.zsh" }),
+            .bash_plugin_file = try join(arena, &.{ state_dir, "plugin.bash" }),
         };
     }
 
     /// Create the state folder and close it to other users.
     /// The socket, the history and the plugin live there.
     /// Fails when the folder belongs to someone else. Then we must not use it.
+    /// Where the copy of the plugin for `shell` is kept.
+    pub fn pluginFile(self: *const Paths, shell: Shell) []const u8 {
+        return switch (shell) {
+            .zsh => self.plugin_file,
+            .bash => self.bash_plugin_file,
+        };
+    }
+
     pub fn makeStateDir(self: *const Paths, io: Io) !void {
         const cwd = Io.Dir.cwd();
         try cwd.createDirPath(io, self.state_dir);

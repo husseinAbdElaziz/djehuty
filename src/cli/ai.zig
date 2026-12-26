@@ -107,7 +107,7 @@ pub fn ask(ctx: *const Ctx) !void {
     var session = try Session.open(ctx);
     defer session.close();
     try session.stream(.{
-        .system = prompt.system_ask,
+        .system = prompt.systemAsk(ctx.shell()),
         .messages = &.{.{ .role = .user, .content = question }},
         .max_tokens = 800,
     });
@@ -123,7 +123,7 @@ pub fn cmd(ctx: *const Ctx) !void {
     var collector: llm.Collector = .{ .gpa = ctx.gpa, .limit = 16 * 1024 };
     defer collector.deinit();
     try session.run(.{
-        .system = prompt.system_cmd,
+        .system = prompt.systemCmd(ctx.shell()),
         // A cloud is not told where you are. It writes "." for the folder anyway.
         .messages = &.{.{ .role = .user, .content = try prompt.userCmd(ctx.arena, request, if (session.provider.isLocal()) ctx.currentDir() else "") }},
         .max_tokens = 200,
@@ -147,15 +147,19 @@ pub fn explain(ctx: *const Ctx) !void {
     if (last_cmd.len == 0 and output.len == 0) {
         return ctx.fail(
             \\no last command to explain.
-            \\Load the shell integration first:  eval "$(djehuty init zsh)"
+            \\Load the shell integration first:  eval "$(djehuty init {s})"
             \\Or pipe the error in:              make 2>&1 | djehuty explain
-        , .{});
+        , .{@tagName(ctx.shell())});
     }
     var exit_text = last_exit;
     if (rerun and last_cmd.len > 0) {
         // The user asked for it: run the command again to see its output.
         const res = std.process.run(ctx.arena, ctx.io, .{
-            .argv = &.{ "/bin/zsh", "-c", last_cmd },
+            // The shell the command was typed in. bash has no fixed place, so it is looked up.
+            .argv = &.{ switch (ctx.shell()) {
+                .zsh => "/bin/zsh",
+                .bash => "bash",
+            }, "-c", last_cmd },
             .stdout_limit = .limited(400 * 1024),
             .stderr_limit = .limited(400 * 1024),
         }) catch |err| return switch (err) {
@@ -177,7 +181,7 @@ pub fn explain(ctx: *const Ctx) !void {
     defer session.close();
     const shown_cmd = if (last_cmd.len > 0) last_cmd else "(unknown)";
     try session.stream(.{
-        .system = prompt.system_explain,
+        .system = prompt.systemExplain(ctx.shell()),
         .messages = &.{.{ .role = .user, .content = try prompt.userExplain(ctx.arena, shown_cmd, exit_text, output, llm.hidesSecrets(session.engine.cfg, session.provider)) }},
         .max_tokens = 500,
     });
@@ -212,7 +216,7 @@ pub fn chat(ctx: *const Ctx) !void {
         var diag: llm.Diag = .{};
         // One failed answer must not end the chat, so the error is handled here.
         session.engine.generate(provider, .{
-            .system = prompt.system_ask,
+            .system = prompt.systemAsk(ctx.shell()),
             .messages = messages.items,
             .max_tokens = 800,
         }, tee.sink(), &diag) catch |err| switch (err) {
