@@ -10,6 +10,7 @@ const Sources = base.Sources;
 const extends = base.extends;
 const inList = base.inList;
 const words = @import("shell_words.zig");
+const owner = @import("../owner.zig");
 
 /// Sub-commands that work on changed files.
 pub fn showsChanged(sub: []const u8) bool {
@@ -40,6 +41,8 @@ pub fn findRepo(arena: Allocator, src: Sources, cwd: []const u8) Allocator.Error
     while (depth < 40) : (depth += 1) {
         const dot_git = try std.fs.path.join(arena, &.{ at, ".git" });
         if (Io.Dir.cwd().statFile(io, dot_git, .{})) |st| {
+            // A ".git" that another user put in a folder above us is not our repo.
+            if (!owner.isMine(dot_git)) return null;
             var git_dir: []const u8 = dot_git;
             if (st.kind != .directory) {
                 // A worktree or submodule: the file points to the real folder.
@@ -123,7 +126,7 @@ fn addRemotes(list: *List, src: Sources, common: []const u8, partial: []const u8
         if (!std.mem.startsWith(u8, line, open)) continue;
         const end = std.mem.indexOfScalarPos(u8, line, open.len, '"') orelse continue;
         const name = line[open.len..end];
-        if (!words.isSafe(name)) continue;
+        if (!isSafeRef(name)) continue;
         // "origin" is the usual one. It goes first.
         if (std.mem.eql(u8, name, "origin")) try names.insert(arena, 0, name) else try names.append(arena, name);
     }
@@ -150,7 +153,8 @@ fn addChanged(list: *List, src: Sources, root: []const u8, sub: []const u8, part
         const abs = try std.fs.path.join(arena, &.{ root, entry[3..] });
         const rel = try std.fs.path.relativeAlloc(arena, "/", null, src.cwd, abs);
         var text: std.ArrayList(u8) = .empty;
-        try words.escape(arena, &text, rel);
+        // "git diff --output=x" must not come from a file with that name.
+        try words.escapeHere(arena, &text, rel);
         if (!extends(text.items, partial)) continue;
         const desc: []const u8 = if (x == '?')
             "new file"
@@ -176,9 +180,18 @@ pub const Repo = struct {
 /// The branch the repo is on. Empty when it is on no branch.
 pub fn currentBranch(arena: Allocator, src: Sources, dirs: Repo) Allocator.Error![]const u8 {
     const head = src.read(arena, try std.fs.path.join(arena, &.{ dirs.git, "HEAD" })) orelse return "";
-    const line = std.mem.trim(u8, head, " \t\r\n");
+    // Only the first line. Anyone can write more lines into that file.
+    const first = head[0 .. std.mem.indexOfScalar(u8, head, '\n') orelse head.len];
+    const line = std.mem.trim(u8, first, " \t\r");
     const marker = "ref: refs/heads/";
     return if (std.mem.startsWith(u8, line, marker)) line[marker.len..] else "";
+}
+
+/// True for a branch or remote name that can go on the command line as it is.
+/// A name with odd characters could change the command.
+/// One that starts with "-" would be read as an option: "git reset --hard".
+pub fn isSafeRef(name: []const u8) bool {
+    return words.isSafe(name) and !words.looksLikeOption(name);
 }
 
 fn addBranches(list: *List, src: Sources, dirs: Repo, partial: []const u8, place: CurrentPlace) Allocator.Error!void {
@@ -201,13 +214,13 @@ fn addBranches(list: *List, src: Sources, dirs: Repo, partial: []const u8, place
         }
     }.lt);
 
-    const fits_current = extends(current, partial) and words.isSafe(current);
+    const fits_current = extends(current, partial) and isSafeRef(current);
     // A branch with no commit yet has no file in refs/. It still is the current branch.
     if (place == .first and fits_current) try list.add(branchItem(current, true));
     for (names.items) |name| {
         if (!extends(name, partial)) continue;
         // A name with odd characters could change the command. Leave it out.
-        if (!words.isSafe(name)) continue;
+        if (!isSafeRef(name)) continue;
         const is_current = std.mem.eql(u8, name, current);
         if (is_current and place != .keep) continue;
         try list.add(branchItem(name, is_current));

@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 
 const config = @import("../config.zig");
 const sanitize = @import("../sanitize.zig");
+const safe_git = @import("safe_git.zig");
 
 /// The model reads at most this much. It is small, and slow with long text.
 pub const max_told = 4000;
@@ -224,11 +225,13 @@ fn isShortFlags(text: []const u8) bool {
 /// Null when there is nothing to commit, or git gave no answer.
 pub fn changes(arena: Allocator, gpa: Allocator, io: Io, cwd: []const u8, all: bool) Io.Cancelable!?[]const u8 {
     // No program of the repo's settings is run for this: no outside diff tool, no text filter.
+    // The other settings that start a program are switched off in safe_git.zig.
     const raw = try git(gpa, io, cwd, &.{
         "diff",          if (all) "HEAD" else "--cached",
         "--no-color",    "--no-ext-diff",
-        "--no-textconv", "-M",
-        "-U0",           "-p",
+        "--no-textconv", safe_git.no_submodules,
+        "-M",            "-U0",
+        "-p",
     }, max_raw) orelse return null;
     defer gpa.free(raw);
     const text = trim(arena, raw) catch return null;
@@ -244,12 +247,12 @@ pub fn projectUsesTypes(gpa: Allocator, io: Io, cwd: []const u8) Io.Cancelable!b
 
 /// Run git in the repo around `cwd`. The caller frees the answer. Null when git failed.
 fn git(gpa: Allocator, io: Io, cwd: []const u8, args: []const []const u8, limit: usize) Io.Cancelable!?[]u8 {
-    const head = [_][]const u8{ "git", "--no-optional-locks", "-C", cwd, "-c", "core.quotepath=off" };
-    var argv: [head.len + 10][]const u8 = undefined;
-    @memcpy(argv[0..head.len], &head);
-    @memcpy(argv[head.len..][0..args.len], args);
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    // Null: git must not run in this folder.
+    const argv = (safe_git.argv(arena_state.allocator(), io, cwd, args) catch return null) orelse return null;
     const res = std.process.run(gpa, io, .{
-        .argv = argv[0 .. head.len + args.len],
+        .argv = argv,
         .stdout_limit = .limited(limit),
         .stderr_limit = .limited(16 * 1024),
         .timeout = .{ .deadline = .fromNow(io, .{ .raw = .fromMilliseconds(give_up_ms), .clock = .awake }) },

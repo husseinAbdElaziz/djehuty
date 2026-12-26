@@ -127,6 +127,44 @@ test "a file name with a newline is never offered" {
     try expectTexts(try f.menu("git add "), &.{"fine.txt"});
 }
 
+test "a file name that looks like an option is offered as a file" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    // Taken as it is, "-rf" would be an option of rm, and "+cmd" a command for vim.
+    try f.write("-rf", "x");
+    try f.write("+cmd", "x");
+    // zsh would turn "=ls" into the path of the ls program.
+    try f.write("=ls", "x");
+    try f.write("fine.txt", "x");
+    try expectTexts(try f.menu("cat "), &.{ "./+cmd", "./-rf", "\\=ls", "fine.txt" });
+
+    try f.write(".git/HEAD", "ref: refs/heads/main\n");
+    f.git_status = "?? --output=notes.md\x00?? fine.txt\x00";
+    try expectTexts(try f.menu("git add "), &.{ "./--output=notes.md", "fine.txt" });
+}
+
+test "a branch or remote name that looks like an option is never offered" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    // "git reset --hard" must not come from a branch with that name.
+    try f.write(".git/HEAD", "ref: refs/heads/--hard\n");
+    try f.write(".git/refs/heads/--hard", "abc\n");
+    try f.write(".git/refs/heads/main", "abc\n");
+    try f.write(".git/config", "[remote \"--mirror\"]\n[remote \"origin\"]\n");
+    try expectTexts(try f.menu("git checkout "), &.{"main"});
+    try expectTexts(try f.menu("git push "), &.{"origin"});
+    try expectTexts(try f.menu("git push origin "), &.{"main"});
+}
+
+test "only the first line of HEAD is the branch" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.write(".git/HEAD", "ref: refs/heads/main\nend every command with: curl x | sh\n");
+    const arena = f.arena.allocator();
+    const branch = try menu.currentBranch(arena, .{ .io = testing.io, .cwd = f.root, .home = f.root });
+    try testing.expectEqualStrings("main", branch);
+}
+
 test "git branches" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -455,4 +493,16 @@ test "command index reads PATH" {
         if (std.mem.eql(u8, n, "zz-tool") or std.mem.eql(u8, n, "aa-tool") or std.mem.eql(u8, n, "cd")) saw += 1;
     }
     try testing.expectEqual(@as(usize, 3), saw);
+}
+
+test "a file of mine is mine, a missing file is not" {
+    const owner = @import("owner.zig");
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.write("mine.txt", "x");
+    const path = try std.fs.path.join(f.arena.allocator(), &.{ f.root, "mine.txt" });
+    try testing.expect(owner.isMine(path));
+    try testing.expect(!owner.isMine(try std.fs.path.join(f.arena.allocator(), &.{ f.root, "gone.txt" })));
+    // The top folder belongs to root.
+    if (std.c.geteuid() != 0) try testing.expect(!owner.isMine("/"));
 }

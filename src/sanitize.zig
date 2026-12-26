@@ -2,78 +2,92 @@
 //! Everything that comes from a model or a server goes through here before it is shown.
 //!
 //! Removed: control bytes (ESC, BEL, CR ...), the 8-bit controls U+0080..U+009F,
-//! and the "reverse the text direction" marks U+202A..U+202E and U+2066..U+2069.
+//! the "reverse the text direction" marks U+202A..U+202E and U+2066..U+2069,
+//! and every byte that is not part of a real letter (broken UTF-8).
 
 const std = @import("std");
 
-/// How many bytes at s[i] form something to drop. 0 means: keep s[i].
-/// Returns null when the text ends in the middle of a sequence we must look at.
-fn badLen(s: []const u8, i: usize) ?usize {
+/// What to do with the bytes at s[i].
+const Step = union(enum) {
+    /// Good text: write this many bytes.
+    keep: usize,
+    /// Leave this many bytes out.
+    drop: usize,
+    /// The text ends in the middle of a letter. More bytes are needed to tell.
+    more,
+};
+
+/// Look at one letter. A letter can take up to four bytes.
+/// Bytes that form no letter are dropped. So what is left of one dropped letter
+/// can never join the bytes next to it into a new control letter.
+fn step(s: []const u8, i: usize) Step {
     const c = s[i];
-    if (c == '\n' or c == '\t') return 0;
-    if (c < 0x20 or c == 0x7f) return 1;
-    if (c == 0xC2) {
-        if (i + 1 >= s.len) return null;
-        return if (s[i + 1] >= 0x80 and s[i + 1] <= 0x9F) 2 else 0;
+    if (c < 0x80) {
+        if (c == '\n' or c == '\t') return .{ .keep = 1 };
+        return if (c < 0x20 or c == 0x7f) .{ .drop = 1 } else .{ .keep = 1 };
     }
-    if (c == 0xE2) {
-        if (i + 2 >= s.len) return null;
-        const b1 = s[i + 1];
-        const b2 = s[i + 2];
-        if (b1 == 0x80 and b2 >= 0xAA and b2 <= 0xAE) return 3;
-        if (b1 == 0x81 and b2 >= 0xA6 and b2 <= 0xA9) return 3;
-        return 0;
+    const len = std.unicode.utf8ByteSequenceLength(c) catch return .{ .drop = 1 };
+    const have = @min(len, s.len - i);
+    for (s[i + 1 ..][0 .. have - 1]) |b| {
+        if (b & 0xC0 != 0x80) return .{ .drop = 1 };
     }
-    return 0;
+    if (have < len) return .more;
+    const letter = std.unicode.utf8Decode(s[i..][0..len]) catch return .{ .drop = 1 };
+    const bad = (letter >= 0x80 and letter <= 0x9F) or
+        (letter >= 0x202A and letter <= 0x202E) or
+        (letter >= 0x2066 and letter <= 0x2069);
+    return if (bad) .{ .drop = len } else .{ .keep = len };
 }
 
-/// For text that arrives in pieces. A sequence may be cut between two pieces.
+/// For text that arrives in pieces. A letter may be cut between two pieces.
 pub const Filter = struct {
-    pending: [2]u8 = undefined,
+    pending: [3]u8 = undefined,
     pending_len: usize = 0,
 
     pub fn feed(self: *Filter, input: []const u8, out: *std.Io.Writer) std.Io.Writer.Error!void {
         var rest = input;
-        // Finish a sequence that was cut by the last piece.
+        // Finish a letter that was cut by the last piece.
         while (self.pending_len > 0 and rest.len > 0) {
-            var joined: [3]u8 = undefined;
+            var joined: [4]u8 = undefined;
             @memcpy(joined[0..self.pending_len], self.pending[0..self.pending_len]);
             joined[self.pending_len] = rest[0];
             const have = self.pending_len + 1;
             rest = rest[1..];
-            if (badLen(joined[0..have], 0)) |n| {
-                self.pending_len = 0;
-                if (n == 0) {
-                    // Harmless: write the first byte and look at the others again.
-                    try out.writeByte(joined[0]);
-                    try self.feed(joined[1..have], out);
-                }
-            } else {
-                self.pending[0] = joined[0];
-                self.pending[1] = joined[1];
-                self.pending_len = have;
+            self.pending_len = 0;
+            switch (step(joined[0..have], 0)) {
+                .more => {
+                    @memcpy(self.pending[0..have], joined[0..have]);
+                    self.pending_len = have;
+                },
+                .keep => |n| {
+                    try out.writeAll(joined[0..n]);
+                    try self.feed(joined[n..have], out);
+                },
+                // The first byte is bad: look at the others again.
+                .drop => |n| try self.feed(joined[n..have], out),
             }
         }
         var i: usize = 0;
         while (i < rest.len) {
-            const n = badLen(rest, i) orelse {
-                const left = rest.len - i;
-                @memcpy(self.pending[0..left], rest[i..]);
-                self.pending_len = left;
-                return;
-            };
-            if (n == 0) {
-                try out.writeByte(rest[i]);
-                i += 1;
-            } else {
-                i += n;
+            switch (step(rest, i)) {
+                .more => {
+                    const left = rest.len - i;
+                    @memcpy(self.pending[0..left], rest[i..]);
+                    self.pending_len = left;
+                    return;
+                },
+                .keep => |n| {
+                    try out.writeAll(rest[i..][0..n]);
+                    i += n;
+                },
+                .drop => |n| i += n,
             }
         }
     }
 
-    /// Call at the end. A cut sequence that never finished is harmless.
+    /// Call at the end. A letter that never finished is left out.
     pub fn finish(self: *Filter, out: *std.Io.Writer) std.Io.Writer.Error!void {
-        try out.writeAll(self.pending[0..self.pending_len]);
+        _ = out;
         self.pending_len = 0;
     }
 };
@@ -93,20 +107,15 @@ pub fn inPlace(buf: []u8) []u8 {
     var w: usize = 0;
     var i: usize = 0;
     while (i < buf.len) {
-        const n = badLen(buf, i) orelse {
-            // Cut at the end: keep the bytes, they do nothing alone.
-            while (i < buf.len) : (i += 1) {
-                buf[w] = buf[i];
-                w += 1;
-            }
-            break;
-        };
-        if (n == 0) {
-            buf[w] = buf[i];
-            w += 1;
-            i += 1;
-        } else {
-            i += n;
+        switch (step(buf, i)) {
+            // The text ends inside a letter: the rest is left out.
+            .more => break,
+            .keep => |n| {
+                std.mem.copyForwards(u8, buf[w..][0..n], buf[i..][0..n]);
+                w += n;
+                i += n;
+            },
+            .drop => |n| i += n,
         }
     }
     return buf[0..w];

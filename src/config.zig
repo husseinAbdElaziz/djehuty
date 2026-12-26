@@ -18,6 +18,8 @@ pub const Provider = struct {
     base_url: []const u8 = "",
     /// Name of the environment variable that holds the key.
     api_key_env: []const u8 = "",
+    /// True when the config file names that variable for this provider.
+    key_env_in_file: bool = false,
     /// Anthropic only: low, medium, high, xhigh, max. "none" leaves it out.
     effort: []const u8 = "low",
     /// cli only: the command line to run.
@@ -28,6 +30,25 @@ pub const Provider = struct {
     pub fn isLocal(self: *const Provider) bool {
         if (self.kind == .apple) return true;
         return isLocalUrl(self.base_url);
+    }
+
+    /// True when the model may see secrets as they are.
+    /// Only the Apple model. A local server is a port on this machine,
+    /// and another user of the machine can take that port when the server is not running.
+    pub fn seesSecrets(self: *const Provider) bool {
+        return self.kind == .apple;
+    }
+
+    /// True when the text goes over plain http, with no lock on it.
+    pub fn isPlainHttp(self: *const Provider) bool {
+        return std.mem.startsWith(u8, self.base_url, "http://");
+    }
+
+    /// False when a stored key must stay here.
+    /// Over plain http a key goes out only when the config asks for it, for this provider.
+    /// Else the real OpenAI key would go to a port on this machine, just because base_url was changed.
+    pub fn maySendKey(self: *const Provider) bool {
+        return !self.isPlainHttp() or self.key_env_in_file;
     }
 
     pub fn suggestModel(self: *const Provider) []const u8 {
@@ -139,7 +160,7 @@ pub const default_text = std.fmt.comptimePrint(
     \\  next: true
     \\
     \\privacy:
-    \\  # Hide passwords, tokens and keys before a cloud request.
+    \\  # Hide passwords, tokens and keys before a request to a cloud or a local server.
     \\  redact: true
     \\  # Let inline suggestions use a cloud provider.
     \\  # Off: only a local model sees what you type.
@@ -416,6 +437,7 @@ pub fn parse(arena: Allocator, text: []const u8, diag: *Diag) ParseError!Config 
                     p.base_url = std.mem.trimEnd(u8, s, "/");
                 } else if (eql(u8, key, "api_key_env")) {
                     p.api_key_env = try wantString(diag, line_no, value);
+                    p.key_env_in_file = true;
                 } else if (eql(u8, key, "command")) {
                     p.command = try wantString(diag, line_no, value);
                 } else if (eql(u8, key, "effort")) {

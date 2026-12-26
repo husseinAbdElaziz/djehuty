@@ -306,13 +306,25 @@ With a cloud provider:
 - Before a cloud request, passwords, tokens, keys and `user:password@` URLs are replaced with `[REDACTED]`. This is a best effort filter, not a guarantee: do not paste secrets on purpose.
 - **What you type at the prompt is never sent to a cloud provider**, unless you set `privacy.cloud_suggestions` to `true`. Then each suggestion also sends the folder path and your last 5 commands. With the default, inline suggestions with a cloud provider use history and built-in specs only.
 - A cloud model is never told the git branch, the file names of your folder, or your changes.
+- `djehuty cmd` and Ctrl-G do not tell a cloud model which folder you are in.
+- The daemon reads the config once. When the config file changes, the daemon stops, and your next key press starts a new one. So a privacy setting you change by hand counts within a second or two.
 
 With a local server:
 
 - A program as the model (`kind: cli`, like `claude`) counts as a cloud: secrets are hidden first. Where the program sends your text is up to the program.
-- A server on `localhost` counts as "on this Mac": nothing is hidden for it. If your local server forwards to a cloud, that promise does not hold.
-- A model on this Mac is also told the git branch and up to 30 file names of the folder you are in.
+- A server on `localhost` counts as "on this Mac". If your local server forwards to a cloud, that promise does not hold.
+- A local server is a port. It is private only while your own server holds that port. When the server is not running, another user of the machine can listen there. So secrets are hidden for a local server too, and only the Apple model gets the text as it is.
+- A stored API key is not sent over plain `http://`, unless you set `api_key_env` for that provider yourself.
+- A model on this Mac is also told the git branch and up to 30 file names of the folder you are in. Only plain names are told: a name with spaces, quotes or shell characters is left out.
 - While you write a commit message, a model on this Mac is also told the changes that git is about to commit.
+
+Folders you did not make (a clone, an unpacked archive):
+
+- Djehuty runs `git status`, `git diff` and `git log` while you type, before you press Enter. Git settings of a repo can name programs. Djehuty switches those off (`core.fsmonitor`, hooks, signature checks) and does not go into submodules.
+- A git filter can not be switched off from outside. In a repo whose own config has a `[filter ...]` or `[include ...]` part (git-lfs set up per repo, git-crypt), djehuty does not run git at all. There you get no changed-file rows and no commit message.
+- A `.git` folder that belongs to another user is ignored.
+- A file, branch or remote name is never offered in a way that changes the command: a file named `-rf` is offered as `./-rf`, a branch named `--hard` is not offered.
+- Text typed into `vared` or `read` is never sent to the daemon. On the second line of a command, no text comes from a model.
 
 What is stored:
 

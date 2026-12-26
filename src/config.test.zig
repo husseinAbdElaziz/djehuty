@@ -58,6 +58,36 @@ test "custom provider" {
     try std.testing.expectEqualStrings("http://localhost:1234/v1", p.base_url);
     try std.testing.expectEqualStrings("qwen # not a comment", p.model);
     try std.testing.expect(p.isLocal());
+    // It is a port on this machine, not a model inside this program.
+    try std.testing.expect(!p.seesSecrets());
+    try std.testing.expect(!p.maySendKey());
+}
+
+test "a key goes over plain http only when the config asks for it" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var diag: Diag = .{};
+    // The built-in entry keeps OPENAI_API_KEY. Only the address is changed here.
+    var cfg = try parse(arena_state.allocator(),
+        \\provider: openai
+        \\providers:
+        \\  openai:
+        \\    base_url: http://localhost:1234/v1
+    , &diag);
+    try std.testing.expectEqualStrings("OPENAI_API_KEY", cfg.active().?.api_key_env);
+    try std.testing.expect(!cfg.active().?.maySendKey());
+
+    cfg = try parse(arena_state.allocator(),
+        \\provider: openai
+        \\providers:
+        \\  openai:
+        \\    base_url: http://localhost:1234/v1
+        \\    api_key_env: LOCAL_KEY
+    , &diag);
+    try std.testing.expect(cfg.active().?.maySendKey());
+
+    cfg = try parse(arena_state.allocator(), "provider: openai\n", &diag);
+    try std.testing.expect(cfg.active().?.maySendKey());
 }
 
 test "errors carry a line number" {

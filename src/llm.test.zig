@@ -9,7 +9,7 @@ const Request = llm.Request;
 const Diag = llm.Diag;
 const Collector = llm.Collector;
 
-test "secrets are hidden for cloud providers only" {
+test "secrets are hidden, but not for the Apple model" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -32,11 +32,37 @@ test "secrets are hidden for cloud providers only" {
     // A program may send the text anywhere: it gets the same care as a cloud.
     try std.testing.expectEqualStrings(sent.messages[0].content, (try prepare(arena, &cfg, &program, req)).messages[0].content);
 
-    try std.testing.expectEqualStrings(req.messages[0].content, (try prepare(arena, &cfg, &local, req)).messages[0].content);
+    // A local server is a port on this machine. Who listens there is not known.
+    try std.testing.expectEqualStrings(sent.messages[0].content, (try prepare(arena, &cfg, &local, req)).messages[0].content);
     try std.testing.expectEqualStrings(req.messages[0].content, (try prepare(arena, &cfg, &on_device, req)).messages[0].content);
 
     cfg.redact = false;
     try std.testing.expectEqualStrings(req.messages[0].content, (try prepare(arena, &cfg, &cloud, req)).messages[0].content);
+}
+
+test "a stored key is not sent over plain http" {
+    const gpa = std.testing.allocator;
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try env.put("OPENAI_API_KEY", "sk-real-key");
+
+    // The built-in openai entry, with only its base_url changed to a local port.
+    var p: config.Provider = .{ .name = "djehuty-test-no-such-provider", .kind = .openai, .base_url = "http://localhost:1234/v1", .api_key_env = "OPENAI_API_KEY" };
+    try std.testing.expect(try llm.resolveKey(gpa, &env, &p) == null);
+    try std.testing.expect(!llm.keySourceEnv(&env, &p));
+
+    // The config names the variable for this provider: the user asked for it.
+    p.key_env_in_file = true;
+    const key = (try llm.resolveKey(gpa, &env, &p)).?;
+    defer gpa.free(key);
+    try std.testing.expectEqualStrings("sk-real-key", key);
+
+    // https is not held back.
+    p.key_env_in_file = false;
+    p.base_url = "https://api.openai.com/v1";
+    const sent = (try llm.resolveKey(gpa, &env, &p)).?;
+    defer gpa.free(sent);
+    try std.testing.expectEqualStrings("sk-real-key", sent);
 }
 
 test "collector has a limit" {

@@ -97,7 +97,7 @@ pub const Error = error{ ProviderFailed, Canceled, OutOfMemory, WriteFailed };
 
 /// Where the key for a provider comes from, without reading the Keychain item.
 pub fn keySourceEnv(env: *const EnvMap, p: *const config.Provider) bool {
-    if (p.api_key_env.len == 0) return false;
+    if (p.api_key_env.len == 0 or !p.maySendKey()) return false;
     const v = env.get(p.api_key_env) orelse return false;
     return v.len > 0;
 }
@@ -113,6 +113,15 @@ pub fn keyLooksValid(key: []const u8) bool {
 
 /// What to tell a user who has no key for a provider.
 /// A Mac keeps the key in the Keychain. Linux has none: the key comes from the environment.
+/// What to tell a user whose key is held back, because the provider is on plain http.
+pub fn plainHttpHint(arena: Allocator, provider: []const u8) Allocator.Error![]const u8 {
+    return std.fmt.allocPrint(
+        arena,
+        "a stored key is not sent over plain http. To send one: djehuty config set providers.{s}.api_key_env MY_API_KEY",
+        .{provider},
+    );
+}
+
 pub fn keyHint(arena: Allocator, provider: []const u8, env_name: []const u8) Allocator.Error![]const u8 {
     if (platform.is_mac) return std.fmt.allocPrint(arena, "Run: djehuty key set {s}", .{provider});
     if (env_name.len > 0) {
@@ -129,6 +138,7 @@ pub fn keyHint(arena: Allocator, provider: []const u8, env_name: []const u8) All
 /// Find the API key: environment first, then the Keychain. Caller frees.
 /// A broken key (with a line break in it) counts as no key.
 pub fn resolveKey(gpa: Allocator, env: *const EnvMap, p: *const config.Provider) Allocator.Error!?[]u8 {
+    if (!p.maySendKey()) return null;
     if (p.api_key_env.len > 0) {
         if (env.get(p.api_key_env)) |v| {
             const t = std.mem.trim(u8, v, " \t\r\n");
@@ -267,14 +277,19 @@ const LiveSink = struct {
     }
 };
 
-/// The request as it will be sent. For a cloud provider, secrets are hidden first.
+/// True when secrets are hidden in what this provider gets.
+pub fn hidesSecrets(cfg: *const config.Config, p: *const config.Provider) bool {
+    return cfg.redact and !p.seesSecrets();
+}
+
+/// The request as it will be sent. Secrets are hidden first, but not for the Apple model.
 pub fn prepare(
     arena: Allocator,
     cfg: *const config.Config,
     p: *const config.Provider,
     req_in: Request,
 ) Allocator.Error!Request {
-    if (p.isLocal() or !cfg.redact) return req_in;
+    if (!hidesSecrets(cfg, p)) return req_in;
     var req = req_in;
     req.system = try redact.redact(arena, req_in.system);
     const msgs = try arena.alloc(Message, req_in.messages.len);

@@ -22,6 +22,9 @@ def answer_for(system, user):
         return "Subject from the mock"
     if "FAIL" in user:
         return None
+    if "SLOW" in user:
+        # Time to press a key before the answer is there.
+        time.sleep(1.5)
     if "one shell command" in system:
         return "```bash\nls -la\n```"
     return "mock answer: " + user[:40]

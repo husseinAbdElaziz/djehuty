@@ -105,9 +105,12 @@ fn privacy(ctx: *const Ctx, cfg: *const config.Config, provider: *const config.P
         const is_apple = provider.kind == .apple;
         try ctx.print("  Nothing, as long as {s} is a model on " ++ platform.this_machine ++ ".\n", .{if (is_apple) "Apple Intelligence" else provider.base_url});
         if (!is_apple) {
-            try ctx.print("  A local proxy that forwards to a cloud is NOT covered. Secrets are not hidden for local servers.\n", .{});
+            try ctx.print("  A local proxy that forwards to a cloud is NOT covered.\n", .{});
+            try ctx.print("  This is private only while your own server holds that port. When it is not running,\n", .{});
+            try ctx.print("  another user of this machine can listen there and get the text.\n", .{});
             try ctx.print("  The server is told: the line you type, the folder path, file names in it, the git branch, your last 5 commands.\n", .{});
             try ctx.print("  While you write a commit message, it is also told the changes that git is about to commit.\n", .{});
+            try ctx.print("  Secrets in that text are hidden first: {s}\n", .{if (cfg.redact) "yes" else "NO (privacy.redact = false)"});
         }
     } else {
         if (provider.kind == .cli) {
@@ -116,6 +119,7 @@ fn privacy(ctx: *const Ctx, cfg: *const config.Config, provider: *const config.P
         } else {
             try ctx.print("  ask, cmd, explain, chat: your text goes to {s}\n", .{provider.base_url});
         }
+        try ctx.print("  The folder path is not sent with it.\n", .{});
         try ctx.print("  Secrets in that text are hidden first: {s}\n", .{if (cfg.redact) "yes" else "NO (privacy.redact = false)"});
         try ctx.print("  What you type at the prompt: {s}\n", .{
             if (!cfg.suggest_ai or !cfg.suggest_enabled)

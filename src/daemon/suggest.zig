@@ -120,7 +120,7 @@ pub fn onSuggest(
 
     // A commit message is new each time: the history can not know it.
     // A model on this Mac reads the changes and writes it.
-    const commit_spot = if (wantsModel(d, buffer)) commitSpot(d, buffer, expanded) else null;
+    const commit_spot = if (wantsModel(d, buffer, flags)) commitSpot(d, buffer, expanded) else null;
     if (commit_spot != null) {
         ghost = .{};
     } else if (d.aiAllowed()) |p| {
@@ -132,7 +132,7 @@ pub fn onSuggest(
     }
 
     // Nothing from the history or the list: the model may know. First what it said before.
-    const provider = if (ghost.text.len == 0 and !ghost.known and wantsModel(d, buffer)) d.aiAllowed() else null;
+    const provider = if (ghost.text.len == 0 and !ghost.known and wantsModel(d, buffer, flags)) d.aiAllowed() else null;
     if (provider != null) {
         if (conn.ai.reuse(conn, arena, buffer)) |rest| ghost = .{ .text = rest, .source = "ai" };
     }
@@ -164,7 +164,10 @@ fn commitSpot(d: *const Daemon, buffer: []const u8, expanded: []const u8) ?commi
     return commit.spotFor(provider, buffer, expanded);
 }
 
-fn wantsModel(d: *const Daemon, buffer: []const u8) bool {
+fn wantsModel(d: *const Daemon, buffer: []const u8, flags: []const u8) bool {
+    // "n": this is not the first line of the command. The lines before it are not known here,
+    // so a quote that is still open can not be seen. Text from a model could leave that quote.
+    if (std.mem.indexOfScalar(u8, flags, 'n') != null) return false;
     if (buffer.len < d.cfg.min_chars or buffer.len > 400) return false;
     return std.mem.indexOfScalar(u8, buffer, '\n') == null;
 }
@@ -222,14 +225,17 @@ fn buildMenu(d: *Daemon, arena: Allocator, src_in: menu.Sources, expanded: []con
 }
 
 /// What is around the user, as lines for the model: the git branch and the files in the folder.
+/// Anyone can make these names: a clone, an archive. A name is data, not a wish to the model.
+/// So only plain names are told: no spaces, no quotes, no shell characters.
 fn aroundText(arena: Allocator, src: menu.Sources) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     const branch = try menu.currentBranch(arena, src);
-    if (branch.len > 0) try out.print(arena, "Git branch: {s}\n", .{sanitize.cut(branch, 80)});
+    if (branch.len <= 80 and menu.isSafeRef(branch)) try out.print(arena, "Git branch: {s}\n", .{branch});
     const entries = src.list(arena, src.cwd) orelse return out.items;
     var told: usize = 0;
     for (entries) |entry| {
-        if (entry.name[0] == '.' or entry.name.len > 60 or shell_words.hasControl(entry.name)) continue;
+        if (entry.name[0] == '.' or entry.name.len > 60) continue;
+        if (!shell_words.isSafe(entry.name) or shell_words.hasControl(entry.name)) continue;
         if (told == max_files_told) break;
         try out.appendSlice(arena, if (told == 0) "Files here: " else " ");
         try out.appendSlice(arena, entry.name);

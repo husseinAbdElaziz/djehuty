@@ -58,10 +58,23 @@ test "direction overrides are removed, other text stays" {
     try expectClean("\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7", "\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7");
 }
 
-test "a cut sequence at the very end is kept as is" {
-    try expectClean("ok\xe2\x80", "ok\xe2\x80");
-    try expectClean("ok\xc2", "ok\xc2");
-    try expectClean("\xe2\xe2\x80\xae!", "\xe2!");
+test "a letter that is cut at the very end is left out" {
+    try expectClean("ok\xe2\x80", "ok");
+    try expectClean("ok\xc2", "ok");
+    try expectClean("\xe2\xe2\x80\xae!", "!");
+    // One control byte after a cut letter must not get through.
+    try expectClean("x\xe2\x1b", "x");
+    try expectClean("x\xe2\x07y", "xy");
+}
+
+test "bytes that are left over can not form a new control" {
+    // Take the inner mark away and the outer bytes would be C2 9B: the 8-bit ESC [.
+    try expectClean("\xc2\xe2\x80\xaa\x9b2J", "2J");
+    try expectClean("\xc2\xe2\x80\xe2\x80\xaa\xaa\x9b2J", "2J");
+    // The same for the "reverse the text" mark.
+    try expectClean("\xe2\x80\xe2\x80\xae\xae", "");
+    // Bytes that are no letter at all.
+    try expectClean("a\xffb\x80c\xc0\xafd", "abcd");
 }
 
 test "fuzz filter: pieces and whole agree" {

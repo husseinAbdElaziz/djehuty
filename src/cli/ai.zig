@@ -124,7 +124,8 @@ pub fn cmd(ctx: *const Ctx) !void {
     defer collector.deinit();
     try session.run(.{
         .system = prompt.system_cmd,
-        .messages = &.{.{ .role = .user, .content = try prompt.userCmd(ctx.arena, request, ctx.currentDir()) }},
+        // A cloud is not told where you are. It writes "." for the folder anyway.
+        .messages = &.{.{ .role = .user, .content = try prompt.userCmd(ctx.arena, request, if (session.provider.isLocal()) ctx.currentDir() else "") }},
         .max_tokens = 200,
     }, collector.sink());
 
@@ -177,7 +178,7 @@ pub fn explain(ctx: *const Ctx) !void {
     const shown_cmd = if (last_cmd.len > 0) last_cmd else "(unknown)";
     try session.stream(.{
         .system = prompt.system_explain,
-        .messages = &.{.{ .role = .user, .content = try prompt.userExplain(ctx.arena, shown_cmd, exit_text, output) }},
+        .messages = &.{.{ .role = .user, .content = try prompt.userExplain(ctx.arena, shown_cmd, exit_text, output, llm.hidesSecrets(session.engine.cfg, session.provider)) }},
         .max_tokens = 500,
     });
 }

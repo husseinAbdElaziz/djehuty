@@ -3,6 +3,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const platform = @import("platform.zig");
+const redact = @import("redact.zig");
 const sanitize = @import("sanitize.zig");
 
 // The prompts name the system: a command for a Mac can fail on Linux.
@@ -56,9 +57,35 @@ pub const system_explain = std.fmt.comptimePrint(
     \\Be brief. Plain text only.
 , .{platform.name});
 
+/// A folder path in a prompt is at most this long. The end of a path says the most.
+const max_folder = 200;
+
+/// Add "Folder: <path>" as one line.
+/// A folder name can hold anything, also a line break. With one, the name could
+/// add lines of its own to the prompt. So control bytes are taken out.
+fn addFolder(gpa: Allocator, out: *std.ArrayList(u8), cwd: []const u8) Allocator.Error!void {
+    var from = cwd.len -| max_folder;
+    // Not in the middle of a letter.
+    while (from < cwd.len and cwd[from] & 0xC0 == 0x80) from += 1;
+    try out.appendSlice(gpa, "Folder: ");
+    const at = out.items.len;
+    try out.appendSlice(gpa, cwd[from..]);
+    const clean = sanitize.inPlace(out.items[at..]);
+    std.mem.replaceScalar(u8, clean, '\t', ' ');
+    std.mem.replaceScalar(u8, clean, '\n', ' ');
+    out.items.len = at + clean.len;
+    try out.append(gpa, '\n');
+}
+
 /// Build the user message for a "cmd" request.
+/// `cwd` is empty when the model must not know the folder.
 pub fn userCmd(gpa: Allocator, request: []const u8, cwd: []const u8) Allocator.Error![]u8 {
-    return std.fmt.allocPrint(gpa, "Folder: {s}\nRequest: {s}", .{ cwd, request });
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    if (cwd.len > 0) try addFolder(gpa, &out, cwd);
+    try out.appendSlice(gpa, "Request: ");
+    try out.appendSlice(gpa, request);
+    return out.toOwnedSlice(gpa);
 }
 
 /// Build the user message for an inline suggestion.
@@ -81,9 +108,7 @@ pub fn userSuggest(
             try out.append(gpa, '\n');
         }
     }
-    try out.appendSlice(gpa, "Folder: ");
-    try out.appendSlice(gpa, cwd);
-    try out.append(gpa, '\n');
+    try addFolder(gpa, &out, cwd);
     try out.appendSlice(gpa, around);
     try out.appendSlice(gpa, "Typed: ");
     try out.appendSlice(gpa, buffer);
@@ -98,15 +123,27 @@ pub fn userCommit(gpa: Allocator, changes: []const u8, typed: []const u8) Alloca
     return std.fmt.allocPrint(gpa, "The changes to commit:\n{s}\nThe subject line must start with: {s}", .{ changes, typed });
 }
 
+/// `hide`: the text goes to a cloud, so secrets are hidden.
 pub fn userExplain(
     gpa: Allocator,
     cmd: []const u8,
     exit_code: []const u8,
     output: []const u8,
+    hide: bool,
 ) Allocator.Error![]u8 {
-    // The end of the output has the error. Keep only that.
+    // Secrets are hidden before the cut. A cut can take away the start of a secret,
+    // like the BEGIN line of a key, and then the rest of it is not found any more.
+    const clean = if (hide) try redact.redact(gpa, output) else output;
+    defer if (hide) gpa.free(clean);
+    // The end of the output has the error. Keep only that, from the start of a line.
     const max_output = 6000;
-    const tail = if (output.len > max_output) output[output.len - max_output ..] else output;
+    var tail = clean;
+    if (tail.len > max_output) {
+        tail = tail[tail.len - max_output ..];
+        if (std.mem.indexOfScalar(u8, tail, '\n')) |nl| {
+            if (nl + 1 < tail.len) tail = tail[nl + 1 ..];
+        }
+    }
     return std.fmt.allocPrint(gpa, "Command: {s}\nExit code: {s}\nOutput:\n{s}", .{
         cmd,
         if (exit_code.len > 0) exit_code else "unknown",

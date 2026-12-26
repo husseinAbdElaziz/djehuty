@@ -364,7 +364,9 @@ _dj_prompt_width() {
   local p=$PS1
   [[ -o promptsubst ]] && p=${(e)p}
   emulate -L zsh
-  setopt extendedglob promptpercent
+  # The $(commands) ran above, once. Their output is plain text now.
+  # It must not run again: a git branch can be named "$(some command)".
+  setopt extendedglob promptpercent nopromptsubst
   p=${(%%)p}
   p=${p##*$'\n'}
   # Colors take no room on screen.
@@ -392,6 +394,9 @@ _dj_on_init() {
   # Worked out once per line. It can not change while a line is typed.
   _DJ_FLAGS=p
   if (( $#cdpath )) || [[ -o cdablevars || $functions[cd] == *zoxide* ]]; then _DJ_FLAGS+=c; fi
+  # "n": not the first line of a command. The lines before it are not sent,
+  # so the daemon can not tell if this line is inside a quote. No AI text then.
+  [[ $CONTEXT == start ]] || _DJ_FLAGS+=n
   [[ -n $BUFFER ]] || _dj_ask_empty
   # Always "ok": a hook that fails stops the hooks of other plugins.
   return 0
@@ -485,6 +490,8 @@ _dj_on_redraw() {
 }
 
 _dj_redraw() {
+  # Only a command line. Not the text of "vared" or "read", that can be a password.
+  [[ $CONTEXT == (start|cont) ]] || return
   [[ $BUFFER == "$_DJ_SEEN" ]] && (( CURSOR == $#BUFFER )) && return
   # Walking through the shell history: a line from the past needs no list.
   if (( _DJ_NAV )); then
@@ -614,6 +621,9 @@ _dj_translate() {
   local out
   if out=$(command djehuty cmd -- "$BUFFER" 2>&1 </dev/null); then
     zle -M ""
+    # Keys typed while the model was thinking are thrown away.
+    # An Enter among them would run a command that nobody has read yet.
+    while (( PENDING + KEYS_QUEUED_COUNT > 0 )); do zle read-command; done
     BUFFER=$out
     CURSOR=$#BUFFER
     _DJ_SEEN=$BUFFER

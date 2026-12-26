@@ -46,6 +46,11 @@ pub fn keyStatus(ctx: *const Ctx, p: *const config.Provider) !KeyStatus {
     if (llm.keySourceEnv(ctx.env, p)) {
         return .{ .text = try std.fmt.allocPrint(ctx.arena, "from ${s}", .{p.api_key_env}) };
     }
+    if (!p.maySendKey()) {
+        // Only the anthropic kind can not work with no key.
+        if (p.kind != .anthropic) return .{ .text = "not sent (plain http)" };
+        return .{ .text = try std.fmt.allocPrint(ctx.arena, "MISSING: {s}", .{try llm.plainHttpHint(ctx.arena, p.name)}), .missing = true };
+    }
     if (try inKeychain(ctx, p.name)) return .{ .text = "in the Keychain" };
     if (p.isLocal()) return .{ .text = "not needed (local server)" };
     return .{

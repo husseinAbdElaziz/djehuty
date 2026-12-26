@@ -125,6 +125,10 @@ pub fn generate(
     diag: *llm.Diag,
 ) anyerror!void {
     const key = try llm.resolveKey(arena, engine.env, p) orelse {
+        if (!p.maySendKey()) {
+            diag.set("{s}: {s}", .{ p.name, try llm.plainHttpHint(arena, p.name) });
+            return error.ProviderFailed;
+        }
         if (platform.is_mac) {
             diag.set("{s}: no API key. Run: djehuty key set {s}   (or set {s})", .{
                 p.name,

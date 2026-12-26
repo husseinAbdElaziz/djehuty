@@ -107,3 +107,62 @@ test "the real git is asked the right way" {
     const status = ask(&cache, arena_state.allocator(), root) orelse return error.TestUnexpectedResult;
     try testing.expectEqualStrings("A  new.txt\x00", status);
 }
+
+/// Run git in `root` for a test. False when it failed.
+fn gitDo(root: []const u8, args: []const []const u8) bool {
+    var argv: [12][]const u8 = undefined;
+    argv[0] = "git";
+    argv[1] = "-C";
+    argv[2] = root;
+    @memcpy(argv[3..][0..args.len], args);
+    const res = std.process.run(testing.allocator, testing.io, .{ .argv = argv[0 .. 3 + args.len] }) catch return false;
+    testing.allocator.free(res.stdout);
+    testing.allocator.free(res.stderr);
+    return res.term == .exited and res.term.exited == 0;
+}
+
+test "a program named in the repo's settings is not run" {
+    const io = testing.io;
+    if (std.c.getenv("GIT_DIR") != null or std.c.getenv("GIT_INDEX_FILE") != null) return error.SkipZigTest;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(io, &buf)];
+    if (!gitDo(root, &.{ "init", "-q" })) return error.SkipZigTest;
+    try tmp.dir.writeFile(io, .{ .sub_path = "new.txt", .data = "x" });
+    try testing.expect(gitDo(root, &.{ "add", "new.txt" }));
+
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // Someone else wrote this repo's settings: git would run this on every "git status".
+    const planted = try std.fmt.allocPrint(arena, "touch '{s}/ran' #", .{root});
+    try testing.expect(gitDo(root, &.{ "config", "core.fsmonitor", planted }));
+    {
+        var cache: Cache = .{};
+        defer cache.deinit(testing.allocator, io);
+        const status = ask(&cache, arena, root) orelse return error.TestUnexpectedResult;
+        try testing.expectEqualStrings("A  new.txt\x00", status);
+        try testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "ran", .{}));
+    }
+
+    // A filter can not be switched off from outside. Then git is not started at all.
+    try testing.expect(gitDo(root, &.{ "config", "filter.x.clean", planted }));
+    {
+        var cache: Cache = .{};
+        defer cache.deinit(testing.allocator, io);
+        try testing.expect(ask(&cache, arena, root) == null);
+        try testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "ran", .{}));
+    }
+}
+
+test "settings that can start a program are found" {
+    const namesProgram = @import("safe_git.zig").namesProgram;
+    try testing.expect(!namesProgram("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = x\n"));
+    try testing.expect(namesProgram("[core]\n\tbare = false\n[filter \"lfs\"]\n\tclean = git-lfs clean\n"));
+    try testing.expect(namesProgram("  [ Filter \"x\"]\n"));
+    try testing.expect(namesProgram("[includeIf \"gitdir:~/work/\"]\n\tpath = x\n"));
+    try testing.expect(namesProgram("[include]\n\tpath = /tmp/evil\n"));
+}

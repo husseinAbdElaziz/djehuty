@@ -7,6 +7,7 @@ const build_options = @import("build_options");
 const client = @import("../client.zig");
 const daemon = @import("../daemon.zig");
 const wire = @import("../wire.zig");
+const sanitize = @import("../sanitize.zig");
 const config_file = @import("config_file.zig");
 const Ctx = @import("ctx.zig").Ctx;
 
@@ -26,6 +27,11 @@ pub const Stat = struct {
 pub fn stat(ctx: *const Ctx) ?Stat {
     const reply = client.request(ctx.arena, ctx.io, ctx.paths.socket, "stat", 1000) catch return null;
     const f = wire.split(reply);
+    // These go to the terminal. A real daemon sends numbers only.
+    for (1..6) |i| {
+        if (f.get(i).len == 0) return null;
+        for (f.get(i)) |c| if (!std.ascii.isDigit(c)) return null;
+    }
     return .{ .commands = f.get(1), .uptime_s = f.get(2), .suggestions = f.get(3), .avg_us = f.get(4), .pid = f.get(5) };
 }
 
@@ -47,8 +53,10 @@ pub fn daemonCmd(ctx: *const Ctx) !void {
     const action = ctx.action("status");
     if (eql(u8, action, "run")) {
         const detach = ctx.args.len > 1 and eql(u8, ctx.args[1], "--detach");
+        // Taken before the file is read: a change in between is seen too.
+        const config_then = daemon.configStamp(ctx.io, ctx.paths.config_file);
         const cfg = try config_file.load(ctx);
-        daemon.run(ctx.gpa, ctx.io, ctx.env, &ctx.paths, cfg, detach) catch |err| switch (err) {
+        daemon.run(ctx.gpa, ctx.io, ctx.env, &ctx.paths, cfg, config_then, detach) catch |err| switch (err) {
             error.AlreadyRunning => return,
             error.SetupFailed => return ctx.fail("the socket path is not usable: {s}", .{ctx.paths.socket}),
             error.UnsafeStateDir => return ctx.fail("{s} belongs to another user. Refusing to use it.", .{ctx.paths.state_dir}),
@@ -98,13 +106,13 @@ pub fn suggest(ctx: *const Ctx) !void {
     // s, seq, ghost, source, hints, word length.
     var head: [6][]const u8 = undefined;
     for (&head) |*h| h.* = fields.next() orelse "";
-    try ctx.print("ghost: {s}\nsource: {s}\n", .{ try wire.unescape(arena, head[2]), head[3] });
+    try ctx.print("ghost: {s}\nsource: {s}\n", .{ sanitize.inPlace(try wire.unescape(arena, head[2])), sanitize.inPlace(try arena.dupe(u8, head[3])) });
     // The drop-down list: kind, text, label and description for each row.
     while (fields.next()) |_| {
         const text = fields.next() orelse "";
         _ = fields.next();
         const desc = fields.next() orelse "";
-        try ctx.print("menu: {s}  |  {s}\n", .{ try wire.unescape(arena, text), try wire.unescape(arena, desc) });
+        try ctx.print("menu: {s}  |  {s}\n", .{ sanitize.inPlace(try wire.unescape(arena, text)), sanitize.inPlace(try wire.unescape(arena, desc)) });
     }
 }
 
@@ -112,8 +120,7 @@ pub fn suggest(ctx: *const Ctx) !void {
 fn bench(ctx: *const Ctx) !void {
     const rounds: usize = if (ctx.args.len > 1) std.fmt.parseInt(usize, ctx.args[1], 10) catch 2000 else 2000;
     if (rounds == 0) return ctx.fail("usage: djehuty daemon bench [rounds]   (rounds is 1 or more)", .{});
-    const addr = Io.net.UnixAddress.init(ctx.paths.socket) catch return ctx.fail("bad socket path", .{});
-    const stream = addr.connect(ctx.io) catch return ctx.fail(not_running, .{});
+    const stream = client.connect(ctx.io, ctx.paths.socket) catch return ctx.fail(not_running, .{});
     defer stream.close(ctx.io);
     var wbuf: [1024]u8 = undefined;
     const rbuf = try ctx.arena.alloc(u8, 64 * 1024);

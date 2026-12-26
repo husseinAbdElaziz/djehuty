@@ -52,7 +52,7 @@ pub fn addPaths(list: *List, src: Sources, partial: []const u8, folders_only: bo
         if (list.full()) break;
         var text: std.ArrayList(u8) = .empty;
         try text.appendSlice(arena, typed_dir);
-        try words.escape(arena, &text, f.name);
+        if (typed_dir.len == 0) try words.escapeHere(arena, &text, f.name) else try words.escape(arena, &text, f.name);
         if (f.is_dir) try text.append(arena, '/');
         // Typed in full already: nothing to add.
         if (std.mem.eql(u8, text.items, partial)) continue;

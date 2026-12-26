@@ -122,6 +122,8 @@ pub fn run(
     env: *const EnvMap,
     paths: *const Paths,
     cfg: *const config.Config,
+    /// The config file as it was when `cfg` was read.
+    config_then: ConfigStamp,
     detach: bool,
 ) !void {
     if (detach) _ = std.c.setsid();
@@ -191,8 +193,14 @@ pub fn run(
 
     var accept_task = try io.concurrent(acceptLoop, .{ &d, &server });
     // A signal does not wake a blocked accept, so this loop watches the flag.
+    var ticks: usize = 0;
     while (!stop_flag.load(.acquire)) {
         io.sleep(.fromMilliseconds(100), .awake) catch break;
+        ticks += 1;
+        // The settings are read once, at the start. When the file changes, stop.
+        // The next key press starts a new daemon, with the new settings.
+        // Else "do not send to the cloud" would not count until a restart.
+        if (ticks % 10 == 0 and !std.meta.eql(config_then, configStamp(io, paths.config_file))) break;
     }
     // New clients must not find us from now on.
     cwd.deleteFile(io, paths.socket) catch {};
@@ -200,6 +208,14 @@ pub fn run(
     if (std.Thread.spawn(.{}, exitLater, .{})) |t| t.detach() else |_| {}
     accept_task.cancel(io);
     d.group.cancel(io);
+}
+
+/// Enough of a file to see that it changed. Null: there is no file.
+pub const ConfigStamp = ?struct { inode: Io.File.INode, size: u64, mtime_ns: i96 };
+
+pub fn configStamp(io: Io, path: []const u8) ConfigStamp {
+    const st = Io.Dir.cwd().statFile(io, path, .{}) catch return null;
+    return .{ .inode = st.inode, .size = st.size, .mtime_ns = st.mtime.nanoseconds };
 }
 
 fn exitLater() void {

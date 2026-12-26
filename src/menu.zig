@@ -22,6 +22,7 @@ pub const Item = base.Item;
 pub const Sources = base.Sources;
 pub const CommandIndex = commands.CommandIndex;
 pub const projectRoot = git.projectRoot;
+pub const isSafeRef = git.isSafeRef;
 const List = base.List;
 const inList = base.inList;
 const extends = base.extends;

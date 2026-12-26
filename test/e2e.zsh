@@ -133,6 +133,15 @@ print "ref: refs/heads/main" > $T/proj/.git/HEAD
 has "menu lists package.json scripts" "$(cd $T/proj && $DJ suggest 'npm run ')" "menu: build  |  tsc -p ."
 has "flag suggestion" "$($DJ suggest 'git commit --am')" "ghost: end"
 has "no suggestion for nonsense" "$($DJ suggest 'qqqq')" $'ghost: \n'
+# A file can be named like an option. Taken as it is, "rm -rf" would not mean the file.
+mkdir -p $T/odd; : > $T/odd/-rf; : > $T/odd/plain.txt
+has "a file named like an option gets ./ in front" "$(cd $T/odd && $DJ suggest 'cat ')" "menu: ./-rf  |  file"
+# The daemon reads its settings once. When the file is changed by hand it stops,
+# so the next daemon reads the new file. Else a privacy setting would wait for a restart.
+print '# changed by hand' >> $T/dotfile.yaml
+repeat 40; do $DJ daemon status >/dev/null 2>&1 || break; sleep 0.1; done
+$DJ daemon status >/dev/null 2>&1 && bad "the daemon stops when the config file is changed by hand" || ok "the daemon stops when the config file is changed by hand"
+$DJ daemon start
 
 # ---------------------------------------------------------------- context
 # A guess must fit the place the user is in. The history has lines from other places.
@@ -196,6 +205,11 @@ $DJ ask hello there </dev/null 2>$T/head.err | head -c 4 >/dev/null; rc=$pipesta
 has "ask reads piped input" "$(print piped-text | $DJ ask review 2>&1)" "mock answer: review"
 has "the request has piped input" "$(tail -1 $T/requests.log)" "piped-text"
 has "explain uses the last command" "$(print 'fatal: boom' | DJEHUTY_LAST_CMD='git push' DJEHUTY_LAST_EXIT=1 $DJ explain 2>&1)" "mock answer: Command: git push"
+# A server on this machine is a port that anyone here can take. It gets no secrets.
+$DJ ask 'why does DB_PASSWORD=hunter2secret fail' >/dev/null 2>&1 </dev/null
+hasnt "a local server is not told a secret" "$(tail -1 $T/requests.log)" "hunter2secret"
+has "the secret is hidden, the rest is sent" "$(tail -1 $T/requests.log)" "DB_PASSWORD=[REDACTED]"
+has "doctor says who can listen on a local port" "$($DJ doctor 2>&1)" "another user of this machine"
 has "request uses the new API version" "$(tail -1 $T/requests.log)" '"anthropic-version": "2026-10-21"'
 hasnt "request has no temperature" "$(tail -1 $T/requests.log)" "temperature"
 # --rerun: the fresh result counts, not the exit code from before.
@@ -253,6 +267,11 @@ $DJ config set provider fake >/dev/null
 has "a program can be the model" "$($DJ ask hello 2>&1 </dev/null)" "program answer: hello"
 has "doctor shows the program" "$($DJ doctor 2>&1)" "fakecli --flag"
 has "a program needs no key" "$($DJ key set fake 2>&1 </dev/null)" "needs no key"
+# A program may send the text anywhere. It is not told the folder.
+$DJ config set providers.fake.command "tee $T/cmd-prompt.txt" >/dev/null
+$DJ cmd list files >/dev/null 2>&1
+has "cmd sends the request to the program" "$(<$T/cmd-prompt.txt)" "Request: list files"
+hasnt "cmd does not tell a program the folder" "$(<$T/cmd-prompt.txt)" "Folder:"
 $DJ config set providers.fake.command "exit 3" >/dev/null
 out=$($DJ ask hello 2>&1 </dev/null); rc=$?
 has "a program that fails is reported" $out "exit code 3"
@@ -300,6 +319,25 @@ PTY_OUT=""
 send 'git st'
 wait_for "Show the working tree status" 3 && ok "the list shows under the prompt" || bad "the list shows under the prompt" $PTY_OUT
 send $'\x15'
+
+# A prompt can show text that someone else wrote, like a git branch name.
+# That text must not run as a command when the width of the prompt is worked out.
+send "setopt promptsubst; DJ_BR='\$(print x > $T/pwned)'; PS1='\${DJ_BR} P> '"$'\n'
+PTY_OUT=""
+send 'git st'
+wait_for "Show the working tree status" 3
+sleep 0.3
+[[ ! -e $T/pwned ]] && ok "text in the prompt is not run as a command" || bad "text in the prompt is not run as a command"
+send $'\x15'
+send $'unsetopt promptsubst; PS1="P> "\n'
+
+# Text typed into "vared" is not a command line. It can be a password. It is not sent.
+send $'vared -p "pw> " -c DJ_VAR\n'
+wait_for "pw> " 3
+PTY_OUT=""
+send 'git st'
+wait_for "Show the working tree status" 1 && bad "text typed into vared is not sent" $PTY_OUT || ok "text typed into vared is not sent"
+send $'\n'
 
 # Down picks the second row (stash after status), Tab puts it on the line.
 PTY_OUT=""
@@ -396,6 +434,14 @@ send 'it -m "'
 wait_for 'Subject from the mock"' 5 && [[ $(commit_asks) == $asked ]] \
   && ok "the message written ahead is shown, with no second request" || bad "the message written ahead is shown, with no second request" "asked $(commit_asks), before $asked"
 send $'\x15'
+# The second line of a command: the daemon does not see the quote that is open.
+# Text from a model could close that quote, so there is none here.
+send $'print "open\n'
+wait_for "dquote>" 3
+PTY_OUT=""
+send 'git commit -m "'
+wait_for 'Subject from the mock' 1.5 && bad "no model text on the second line of a command" $PTY_OUT || ok "no model text on the second line of a command"
+send $'\x03'
 # Nothing is staged: there is nothing to write about, so the model is not asked.
 git -C $T/repo reset -q
 asked=$(grep -c 'subject line of a git commit' $T/requests.log)
@@ -410,6 +456,17 @@ PTY_OUT=""
 send 'show me the files'
 send $'\x07'
 wait_for "ls -la" 5 && ok "Ctrl-G turns English into a command" || bad "Ctrl-G turns English into a command" $PTY_OUT
+send $'\x15'
+# Enter pressed while the model thinks must not run a command that nobody has read.
+PTY_OUT=""
+send 'SLOW show me the files'
+send $'\x07'
+sleep 0.5
+send $'\n'
+wait_for "ls -la" 5
+# "total" is the first word that "ls -la" prints. The other text shows that Enter was taken.
+wait_for "total " 1
+[[ $PTY_OUT == *"ls -la"* && $PTY_OUT != *"total "* && $PTY_OUT != *"ls -la"*$'\e[?2004l'* ]] && ok "Ctrl-G: an early Enter does not run the answer" || bad "Ctrl-G: an early Enter does not run the answer" $PTY_OUT
 send $'\x15'
 PTY_OUT=""
 send 'FAIL now'
@@ -585,8 +642,14 @@ check() {
   functions[_dj_send_real]=$functions[_dj_send]
   _dj_send() { print -r -- "asks:[${1##*$'\t'}]" }
   _dj_clear_all; BUFFER='cd pro'; CURSOR=$#BUFFER
+  # The editor says where it is: "start" is the first line of a command.
+  CONTEXT=start
   _dj_on_init; _DJ_SEEN=""; _dj_redraw
   cdpath=(/tmp); _dj_on_init; _DJ_SEEN=""; _dj_redraw; cdpath=()
+  # The second line of a command, then the text of "vared".
+  CONTEXT=cont; _dj_on_init; _DJ_SEEN=""; _dj_redraw
+  CONTEXT=vared; _dj_on_init; _DJ_SEEN=""; _dj_redraw; print -r -- "vared-done"
+  CONTEXT=start
   _dj_on_init
   functions[_dj_send]=$functions[_dj_send_real]
   # A line that comes in two parts must not make the shell wait.
@@ -621,6 +684,8 @@ has "a folder somewhere else stays in the list by its name" "$out" "jump:[work-h
 has "odd letters do not confuse the list" "$out" "odd1:[1]"$'\n'"odd2:[1]"
 has "the plugin asks for the list in the new format" "$out" "asks:[p]"
 has "the plugin says when cd can go anywhere" "$out" "asks:[pc]"
+has "the plugin says when it is not the first line of a command" "$out" "asks:[pn]"
+has "the plugin sends nothing from vared" "$out" "asks:[pn]"$'\n'"vared-done"
 has "half an answer does not block the shell" "$out" "part1:[]"
 has "the rest of the answer completes it" "$out" "part2:[ -la]"
 has "a late answer does not show after Ctrl-G" "$out" "late:[ls -la][]"

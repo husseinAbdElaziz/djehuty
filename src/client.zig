@@ -5,10 +5,13 @@ const Io = std.Io;
 const net = Io.net;
 const Allocator = std.mem.Allocator;
 const timeout = @import("timeout.zig");
+const owner = @import("owner.zig");
 
 pub const Error = error{ NotRunning, Timeout, BadReply, OutOfMemory, Canceled };
 
-fn connect(io: Io, socket: []const u8) Error!net.Stream {
+pub fn connect(io: Io, socket: []const u8) Error!net.Stream {
+    // The socket must be ours. One made by another user could answer anything.
+    if (!owner.isMine(socket)) return error.NotRunning;
     const addr = net.UnixAddress.init(socket) catch return error.NotRunning;
     return addr.connect(io) catch |err| switch (err) {
         error.Canceled => error.Canceled,
