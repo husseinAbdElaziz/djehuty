@@ -22,6 +22,7 @@ pub fn build(b: *std.Build) void {
     });
     mod.addOptions("build_options", options);
     addPlugins(b, mod, target);
+    if (target.result.os.tag == .windows) addDetails(b, mod, version);
     const exe = b.addExecutable(.{ .name = "djehuty", .root_module = mod });
     b.installArtifact(exe);
 
@@ -72,10 +73,47 @@ pub fn build(b: *std.Build) void {
     b.step("replay", "Measure how many key presses the grey text saves on a real history").dependOn(&replay.step);
 }
 
+/// What Windows shows in the "Details" tab of the program and in the Task Manager.
+/// An antivirus trusts a program without them less.
+fn addDetails(b: *std.Build, mod: *std.Build.Module, version: []const u8) void {
+    // CI builds have the version "ci", and Windows wants numbers.
+    const v = std.SemanticVersion.parse(version) catch std.SemanticVersion{ .major = 0, .minor = 0, .patch = 0 };
+    const text = b.fmt(
+        \\1 VERSIONINFO
+        \\FILEVERSION {d},{d},{d},0
+        \\PRODUCTVERSION {d},{d},{d},0
+        \\FILEOS 0x40004
+        \\FILETYPE 1
+        \\{{
+        \\  BLOCK "StringFileInfo" {{
+        \\    BLOCK "040904b0" {{
+        \\      VALUE "CompanyName", "The Djehuty authors"
+        \\      VALUE "FileDescription", "Djehuty shell assistant"
+        \\      VALUE "FileVersion", "{s}"
+        \\      VALUE "InternalName", "djehuty"
+        \\      VALUE "LegalCopyright", "Copyright (c) 2026 The Djehuty authors. MIT License."
+        \\      VALUE "OriginalFilename", "djehuty.exe"
+        \\      VALUE "ProductName", "Djehuty"
+        \\      VALUE "ProductVersion", "{s}"
+        \\    }}
+        \\  }}
+        \\  BLOCK "VarFileInfo" {{ VALUE "Translation", 0x409, 1200 }}
+        \\}}
+        \\
+    , .{ v.major, v.minor, v.patch, v.major, v.minor, v.patch, version, version });
+    mod.addWin32ResourceFile(.{ .file = b.addWriteFiles().add("djehuty.rc", text) });
+}
+
 /// The shell plugins that go inside the program.
 fn addPlugins(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarget) void {
     if (target.result.os.tag == .windows) {
         mod.addAnonymousImport("djehuty.ps1", .{ .root_source_file = b.path("shell/djehuty.ps1") });
+        // PowerShell compiles the C# part of its plugin.
+        const compile = b.addSystemCommand(&.{"sh"});
+        compile.setCwd(b.path("."));
+        compile.addFileArg(b.path("scripts/predictor.sh"));
+        compile.addFileArg(b.path("helper/powershell/predictor.cs"));
+        mod.addAnonymousImport("predictor.dll", .{ .root_source_file = compile.addOutputFileArg("predictor.dll") });
         return;
     }
     mod.addAnonymousImport("djehuty.zsh", .{ .root_source_file = b.path("shell/djehuty.zsh") });

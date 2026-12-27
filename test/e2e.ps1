@@ -1,12 +1,14 @@
 # End-to-end tests for PowerShell: a real daemon and the real plugin.
 # Usage: pwsh -NoProfile -File test/e2e.ps1 <path-to-djehuty>
 # Nothing here touches your real config or history.
-param([Parameter(Mandatory)] [string] $Program)
+# On Linux, djehuty has no PowerShell plugin inside. Give the DLL from scripts/predictor.sh as the second one.
+param([Parameter(Mandatory)] [string] $Program, [string] $Predictor)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $Program = (Resolve-Path $Program).Path
 $root = Split-Path $PSScriptRoot
+$plugin = Get-Content -Raw "$root/shell/djehuty.ps1"
 $script:failed = 0
 $script:passed = 0
 function Check($name, $good, $got) {
@@ -35,8 +37,13 @@ try {
     $null = & $Program nope 2>&1
     Check 'unknown command fails' ($LASTEXITCODE -eq 1) $LASTEXITCODE
     if ($IsWindows) {
+        $details = (Get-Item $Program).VersionInfo
+        Check 'Windows shows the name and version' ("$($details.ProductName) $($details.ProductVersion)" -eq (& $Program version)) $details
         $printed = (& $Program init powershell) -join "`n"
-        Check 'init prints the plugin' ($printed.Trim() -eq (Get-Content -Raw "$root/shell/djehuty.ps1").Replace("`r", '').Trim())
+        $dll = @(Get-ChildItem "$t/local/djehuty/predictor-*.dll")
+        Check 'init writes the DLL' ($dll.Count -eq 1) $dll
+        Check 'init prints the plugin' ($printed.Trim() -eq $plugin.Replace('@PREDICTOR@', $dll[0].Name).Replace("`r", '').Trim())
+        $plugin = $printed
         # The setup asks questions, so it needs a terminal.
         $out = 'x' | & $Program init 2>&1
         Check 'the setup finds PowerShell' ("$out" -match 'in a terminal') "$out"
@@ -53,7 +60,12 @@ try {
     'x' > 'my notes.md'
     'x' > 'src/main.zig'
     function global:prompt { "mine $?> " }
-    . "$root/shell/djehuty.ps1"
+    if (-not $IsWindows) {
+        $null = New-Item -ItemType Directory -Force "$t/local/djehuty"
+        Copy-Item $Predictor "$t/local/djehuty/predictor-test.dll"
+        $plugin = $plugin.Replace('@PREDICTOR@', 'predictor-test.dll')
+    }
+    $plugin | Invoke-Expression
     Check 'the plugin loads' ($null -ne $_dj.Predictor) ($Error | Select-Object -First 1)
     $p = $_dj.Predictor
     $p.Wait()

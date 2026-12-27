@@ -475,7 +475,7 @@ djehuty init
 
 This takes about a minute and installs into `~/.local/bin`. If the script says that `~/.local/bin` isn't on your `PATH`, add the line it prints to your shell start file and open a new terminal.
 
-On Windows, run `zig build -Doptimize=safe` instead of the script. The program is `zig-out\bin\djehuty.exe`.
+On Windows, run `zig build -Doptimize=safe` in Git Bash instead of the script. The program is `zig-out\bin\djehuty.exe`. A build for Windows downloads PowerShell 7.4.0 into `.zig-cache` the first time (up to 110 MB), because it compiles the C# part of the plugin.
 
 | Option | How |
 | --- | --- |
@@ -560,7 +560,7 @@ The files are in other folders too:
 | `%APPDATA%\djehuty\config.yaml` | Your settings |
 | `%LOCALAPPDATA%\djehuty\` | History, stats, the socket and the plugin, with the same names as in [Files](#files) |
 | `%LOCALAPPDATA%\djehuty\plugin.ps1` | The PowerShell plugin |
-| `%LOCALAPPDATA%\djehuty\predictor-*.dll` | The part of the plugin that talks to the daemon. PowerShell compiles it the first time, which takes about a second. |
+| `%LOCALAPPDATA%\djehuty\predictor-*.dll` | The part of the plugin that talks to the daemon. It comes from inside `djehuty.exe`. |
 
 ### WSL
 
@@ -656,6 +656,7 @@ Djehuty is written in [Zig](https://ziglang.org) 0.17.1 and has no third-party d
 | `shell/djehuty.zsh` | The zsh plugin |
 | `shell/djehuty.bash` | The bash plugin |
 | `shell/djehuty.ps1` | The PowerShell plugin |
+| `helper/powershell/predictor.cs` | The C# part of it. `scripts/predictor.sh` compiles it into a DLL, and that goes inside `djehuty.exe`. |
 | `src/live.zig`, `src/live/` | The library for live suggestions in bash |
 
 ```sh
