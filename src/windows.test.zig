@@ -180,6 +180,35 @@ test "a unix socket works on Windows" {
     try testing.expectEqualStrings("hello", (try r.interface.takeDelimiter('\n')).?);
 }
 
+test "the plugin and its DLL are written together" {
+    if (!platform.is_windows) return error.SkipZigTest;
+    const io = testing.io;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = std.process.Environ.Map.init(arena);
+    try env.put("USERPROFILE", platform.plainSlashes(try tmp.dir.realPathFileAlloc(io, ".", arena)));
+    const paths = try Paths.init(arena, &env);
+    const cwd = Io.Dir.cwd();
+
+    try paths.makeStateDir(io);
+    // An older version left this one.
+    const old = try std.fmt.allocPrint(arena, "{s}/predictor-7.4-0A1B.dll", .{paths.state_dir});
+    try cwd.writeFile(io, .{ .sub_path = old, .data = "old" });
+    try plugin.write(io, &paths, testing.allocator);
+    try testing.expectError(error.FileNotFound, cwd.access(io, old, .{}));
+
+    // The plugin has the name of the DLL that's there.
+    const text = try cwd.readFileAlloc(io, paths.plugin_file, arena, .limited(1 << 20));
+    try testing.expectEqualStrings(plugin.script(.powershell), text);
+    const start = std.mem.indexOf(u8, text, "$dir/predictor-").? + "$dir/".len;
+    const name = text[start..std.mem.indexOfScalarPos(u8, text, start, '"').?];
+    const dll = try cwd.readFileAlloc(io, try std.fmt.allocPrint(arena, "{s}/{s}", .{ paths.state_dir, name }), arena, .limited(1 << 20));
+    try testing.expectEqualStrings("MZ", dll[0..2]);
+}
+
 test "the daemon keeps its history after a restart" {
     if (!platform.is_windows) return error.SkipZigTest;
     const io = testing.io;

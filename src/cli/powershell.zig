@@ -45,7 +45,11 @@ pub fn profilePath(ctx: *const Ctx) ![]const u8 {
 
 pub fn run(ctx: *const Ctx) !void {
     if (ctx.args.len > 0) {
-        if (Shell.parse(ctx.args[0])) |shell| return ctx.out.writeAll(plugin.script(shell));
+        if (Shell.parse(ctx.args[0])) |shell| {
+            // The plugin loads a DLL from the state folder, so write it first.
+            plugin.write(ctx.io, &ctx.paths, ctx.gpa) catch {};
+            return ctx.out.writeAll(plugin.script(shell));
+        }
         return ctx.fail("on Windows only PowerShell is supported. Usage: djehuty init", .{});
     }
     const shell = try find(ctx);
