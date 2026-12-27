@@ -1,7 +1,5 @@
-//! The drop-down list under the cursor.
-//! It collects what could come next: commands, sub-commands, flags,
-//! files, git branches and package.json scripts.
-//! Everything is read from this machine. Nothing here talks to a model.
+//! The menu under the cursor: commands, sub-commands, flags, files, git branches
+//! and package.json scripts. All of it comes from this machine, without a model.
 
 const std = @import("std");
 const Io = std.Io;
@@ -32,23 +30,23 @@ pub const Menu = struct {
     /// Length of the word under the cursor. The picked item replaces it.
     token_len: usize = 0,
     /// The first item is a sure guess, like the current branch after "git push origin".
-    /// It stays first and is also shown as grey text.
+    /// It stays first and is also the grey text.
     strong: bool = false,
-    /// Words the user typed at this place before may be added as rows.
-    /// False where the list is complete by itself, like the branches of this repo.
+    /// We can add words you typed here before.
+    /// False when the menu already has everything, like the branches of this repo.
     open: bool = false,
-    /// "cd" to a folder somewhere else: the letters to look for in its name.
-    /// Empty when a jump makes no sense here.
+    /// For "cd" to a folder in another place: the letters to look for in its name.
+    /// Empty when that makes no sense here.
     jump: []const u8 = "",
-    /// The rows are all that fits here, like the branches of this repo.
-    /// A word that is not one of them is wrong at this place.
+    /// The rows are everything that's valid here, like the branches of this repo.
+    /// Any other word is wrong.
     exact: bool = false,
 };
 
-/// At most this many rows come from words the user typed before.
+/// Max rows from words you typed before.
 const max_learned = 6;
 
-/// True when the list for this line wants to show changed files ("git add ").
+/// True for lines like "git add ", where the menu shows changed files.
 pub fn needsGitStatus(spec_list: []const specs.Cmd, buffer: []const u8) bool {
     const ctx = specs.contextIn(spec_list, buffer);
     if (ctx.where != .argument or !std.mem.eql(u8, ctx.root, "git")) return false;
@@ -74,7 +72,7 @@ pub fn build(arena: Allocator, src: Sources, buffer: []const u8) Allocator.Error
                 try files.addPaths(&list, src, partial, false);
             } else {
                 try commands.addCommands(&list, src, partial);
-                // Aliases and shell functions are not in PATH. The history knows them.
+                // Aliases and shell functions aren't in PATH, but the history has them.
                 open = true;
             }
         },
@@ -85,7 +83,7 @@ pub fn build(arena: Allocator, src: Sources, buffer: []const u8) Allocator.Error
         .argument => {
             if (partial.len > 0 and partial[0] == '-') {
                 if (ctx.cmd) |cmd| try commands.addFlags(&list, cmd, partial);
-                // A tool we have no spec for: the flags used before are all we know.
+                // There's no spec for this tool, so we only know the flags you used before.
                 open = ctx.cmd == null;
             } else {
                 const root = ctx.root;
@@ -101,7 +99,7 @@ pub fn build(arena: Allocator, src: Sources, buffer: []const u8) Allocator.Error
                 }
                 // Places where a file name makes no sense.
                 var no_files = false;
-                // True where the rows come from this project. Words from other places do not fit.
+                // The rows come from this project, so words from other places don't fit.
                 var closed = false;
                 if (std.mem.eql(u8, root, "git") and ctx.cmd != null) {
                     const before = list.items.items.len;
@@ -115,8 +113,8 @@ pub fn build(arena: Allocator, src: Sources, buffer: []const u8) Allocator.Error
                 {
                     const before = list.items.items.len;
                     try project.addScripts(&list, src, partial);
-                    // After "run" only a script of this project fits.
-                    // Without "run" the tool's own commands fit too, and we do not know them all.
+                    // After "run" only the scripts of this project fit.
+                    // Without it the tool's own commands fit too, and we don't know them all.
                     closed = std.mem.eql(u8, leaf, "run");
                     exact = closed and list.items.items.len > before;
                 } else if (std.mem.eql(u8, root, "ssh") and ctx.args == 0) {
@@ -126,12 +124,12 @@ pub fn build(arena: Allocator, src: Sources, buffer: []const u8) Allocator.Error
                     try project.addMakeTargets(&list, src, partial);
                     closed = true;
                 }
-                // File names come from the folder, not from the past.
+                // File names come from the folder, so skip the ones from the history.
                 open = !closed and !isFileTool(root) and !looksLikePath(partial);
                 if (wantsJump(root) and ctx.args == 0 and partial.len >= 2 and partial[0] != '-' and !looksLikePath(partial)) jump = partial;
 
-                // A file list that pops up after every space is noise.
-                // Show it when the tool works on files, or when the user started a name.
+                // Files after every space are noise. Only show them when the tool works on files,
+                // or when you started a name.
                 const show_files = if (looksLikePath(partial))
                     true
                 else if (no_files or has_subs)
@@ -154,14 +152,14 @@ pub fn build(arena: Allocator, src: Sources, buffer: []const u8) Allocator.Error
     };
 }
 
-/// The branch of the repo around the folder in `src`. Empty when there is none.
+/// Empty outside a repo.
 pub fn currentBranch(arena: Allocator, src: Sources) Allocator.Error![]const u8 {
     const repo = try git.findRepo(arena, src, src.cwd) orelse return "";
     return git.currentBranch(arena, src, repo);
 }
 
-/// "cd dje" can go to a folder somewhere else that the user works in a lot.
-/// `spots` are such folders, best first. They get their own rows, after the folders here.
+/// "cd dje" can also go to a folder in another place. `spots` has the ones you use most,
+/// best first. They go after the folders here.
 pub fn addJumps(arena: Allocator, m: *Menu, src: Sources, spots: []const history.Spot) Allocator.Error!void {
     var out: std.ArrayList(Item) = .empty;
     try out.ensureTotalCapacity(arena, m.items.len + spots.len);
@@ -177,7 +175,7 @@ pub fn addJumps(arena: Allocator, m: *Menu, src: Sources, spots: []const history
         const name = std.fs.path.basename(spot.path);
         var text: std.ArrayList(u8) = .empty;
         if (std.mem.eql(u8, parent, src.cwd)) {
-            // Right below us: the short name is enough.
+            // It's in this folder, so the short name is enough.
         } else if (below(spot.path, src.home)) |rest| {
             try text.appendSlice(arena, "~/");
             try shell_words.escape(arena, &text, rest[0 .. rest.len - name.len]);
@@ -202,21 +200,21 @@ pub fn addJumps(arena: Allocator, m: *Menu, src: Sources, spots: []const history
     m.items = out.items;
 }
 
-/// The part of `path` after `dir` and its slash. Null when `path` is not inside `dir`.
+/// The part of `path` after `dir` and its slash. Null when `path` isn't inside `dir`.
 fn below(path: []const u8, dir: []const u8) ?[]const u8 {
     if (dir.len < 2 or path.len <= dir.len + 1) return null;
     if (!std.mem.startsWith(u8, path, dir) or path[dir.len] != '/') return null;
     return path[dir.len + 1 ..];
 }
 
-/// Put what the user really uses on top, and add what only the history knows.
-/// Whole lines come first, then the rows by how much they are used at this place.
+/// Sorts the rows by how much you use them here, and adds rows from the history.
+/// Whole lines from the history go on top.
 pub fn applyHistory(arena: Allocator, m: *Menu, hist: *History, buffer: []const u8, q: history.Query) Allocator.Error!void {
     if (m.token_len > buffer.len) return;
     const head = buffer[0 .. buffer.len - m.token_len];
     const pinned: usize = if (m.strong) 1 else 0;
 
-    // Find a row by its text. "src/" and "src" are the same use.
+    // Finds a row by its text. "src/" and "src" count as the same.
     var by_text: std.StringHashMapUnmanaged(u32) = .empty;
     try by_text.ensureTotalCapacity(arena, @intCast(m.items.len));
     for (m.items, 0..) |item, i| {
@@ -237,7 +235,7 @@ pub fn applyHistory(arena: Allocator, m: *Menu, hist: *History, buffer: []const 
             weights[i] += word.w;
             continue;
         }
-        // A word typed once can be a typo. Twice is a habit.
+        // A word you typed only once can be a typo.
         if (!m.open or word.uses < 2) continue;
         if (word.text.len <= m.token_len or word.text.len > 60 or !shell_words.isSafe(word.text)) continue;
         if (n_learned == max_learned and word.w <= learned[n_learned - 1].w) continue;
@@ -248,7 +246,7 @@ pub fn applyHistory(arena: Allocator, m: *Menu, hist: *History, buffer: []const 
     }
     for (learned[0..n_learned]) |word| {
         weights[rows.items.len] = word.w;
-        // A copy: the history can change once its lock is let go.
+        // Copy it, the history can change after we unlock it.
         rows.appendAssumeCapacity(.{ .kind = .learned, .text = try arena.dupe(u8, word.text), .desc = "history" });
     }
 
@@ -274,13 +272,13 @@ pub fn applyHistory(arena: Allocator, m: *Menu, hist: *History, buffer: []const 
     out.appendSliceAssumeCapacity(items[0..pinned]);
     for (lines) |line| {
         if (line.len > 200 or std.mem.indexOfScalar(u8, line, '\n') != null) continue;
-        // The same as a plain row: that row is enough.
+        // We already have a row for this.
         var dup = false;
         for (items) |item| {
             if (std.mem.eql(u8, item.text, line[head.len..])) dup = true;
         }
         if (dup) continue;
-        // A line that can not work here, like "cd" to a folder that is not here, is left out.
+        // Skip a line that can't work here, like "cd" to a folder that isn't here.
         if (q.check) |check| {
             if (!check.ok(line)) continue;
         }
@@ -291,8 +289,8 @@ pub fn applyHistory(arena: Allocator, m: *Menu, hist: *History, buffer: []const 
     m.items = out.items;
 }
 
-/// The row a word from the history counts for.
-/// "src/menu.zig" in the history also counts for the folder row "src/".
+/// Finds the row that a word from the history counts for.
+/// "src/menu.zig" also counts for the folder "src/".
 fn rowFor(by_text: *const std.StringHashMapUnmanaged(u32), word: []const u8) ?u32 {
     if (by_text.get(std.mem.trimEnd(u8, word, "/"))) |i| return i;
     var from: usize = 0;
@@ -302,14 +300,14 @@ fn rowFor(by_text: *const std.StringHashMapUnmanaged(u32), word: []const u8) ?u3
     return null;
 }
 
-/// The part that all rows share after what was typed. Null when there is none.
+/// What all rows have in common after the typed text, or null.
 /// "cat src/me" with the rows "src/menu/" and "src/menu.zig" gives "nu".
-/// Rows from the history and jump rows do not count: they are guesses, not the full set.
+/// Rows from the history or from other places don't count, they are only guesses.
 pub fn commonRest(m: *const Menu, typed: []const u8) ?[]const u8 {
-    // A cut list does not show all there is.
+    // The list was cut, so we don't see all the rows.
     if (m.items.len >= max_items) return null;
-    // "." and ".." are whole words: the folder here, the folder above.
-    // "git add ." must not get a grey "git" from ".git/" and ".gitignore".
+    // "." and ".." are whole words. Without this, "git add ." gets a grey "git"
+    // from ".git/" and ".gitignore".
     if (std.mem.eql(u8, typed, ".") or std.mem.eql(u8, typed, "..")) return null;
     var common: ?[]const u8 = null;
     for (m.items) |item| {

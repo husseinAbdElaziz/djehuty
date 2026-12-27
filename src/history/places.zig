@@ -1,7 +1,5 @@
-//! The folders the user works in, and which commands are run where.
-//! It answers two questions:
-//!   "what is usually run in this folder?"   (for the grey text and the list)
-//!   "which folder has this in its name?"    (to jump there with "cd")
+//! The folders you work in, and which commands you run where.
+//! We use it for the grey text, the menu, and to jump to a folder with "cd".
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -10,27 +8,27 @@ const Allocator = std.mem.Allocator;
 pub const half: f32 = 2000;
 const max_places = 2048;
 const max_uses = 512;
-/// The number of a command that is gone. See `remap`.
+/// Number of a command that was dropped. See `remap`.
 pub const gone = std.math.maxInt(u32);
 
 /// How much of a count is left after `age` commands: 2^(-age / half_life).
 pub fn fade(age: u64, half_life: f32) f32 {
     const x = @as(f32, @floatFromInt(@min(age, 1 << 24))) / half_life;
-    // Never all the way to zero: a very old count is still more than none.
+    // Never reach zero, a very old count is still better than none.
     return @exp2(-@min(x, 120));
 }
 
 /// One command that was run in a folder.
 pub const Use = struct {
     id: u32,
-    /// Fading count. This is the value at `last_seq`.
+    /// Fading count, as of `last_seq`.
     w: f32,
     last_seq: u64,
 };
 
 pub const Place = struct {
     path: []const u8,
-    /// Fading count of all commands run here. This is the value at `last_seq`.
+    /// Fading count of all commands run here, as of `last_seq`.
     total: f32 = 0,
     last_seq: u64 = 0,
     uses: std.ArrayList(Use) = .empty,
@@ -68,7 +66,7 @@ pub const Places = struct {
         return &self.list.items[i];
     }
 
-    /// Command number `id` was run in `path`, as command number `seq` overall.
+    /// Command number `id` ran in `path`. `seq` counts all commands.
     pub fn bump(self: *Places, path: []const u8, id: u32, seq: u64) Allocator.Error!void {
         if (path.len == 0 or path[0] != '/') return;
         const at = self.index.get(path) orelse blk: {
@@ -93,7 +91,7 @@ pub const Places = struct {
         try p.uses.append(self.gpa, .{ .id = id, .w = 1, .last_seq = seq });
     }
 
-    /// Keep the half of the commands that is used most in this folder.
+    /// Keeps the half of the commands you use most in this folder.
     fn dropWeakUses(p: *Place, seq: u64) void {
         std.mem.sort(Use, p.uses.items, seq, struct {
             fn heavier(s: u64, a: Use, b: Use) bool {
@@ -103,17 +101,17 @@ pub const Places = struct {
         p.uses.shrinkRetainingCapacity(p.uses.items.len / 2);
     }
 
-    /// Keep the half of the folders that is used most. Memory stays bounded.
+    /// Keeps the half of the folders you use most.
     fn dropWeak(self: *Places, seq: u64) Allocator.Error!void {
         const gpa = self.gpa;
         const n = self.list.items.len;
-        // Everything that can fail comes first. Nothing of ours changes if memory runs out.
+        // Everything that can fail comes first, so running out of memory changes nothing.
         const weights = try gpa.alloc(f32, n);
         defer gpa.free(weights);
         for (self.list.items, weights) |*p, *w| w.* = p.weight(seq);
         std.mem.sort(f32, weights, {}, std.sort.desc(f32));
         const cut = weights[n / 2];
-        // Folders with exactly the weight of the cut fill the places that are left.
+        // Folders with exactly the weight of `cut` fill the places that are left.
         var above: usize = 0;
         while (above < n and weights[above] > cut) above += 1;
         var ties_left = n / 2 - @min(above, n / 2);
@@ -153,7 +151,7 @@ pub const Places = struct {
         self.arena = arena;
     }
 
-    /// The commands got new numbers. `new_ids[old]` is the new one, or `gone`.
+    /// The history renumbered its commands. `new_ids[old]` is the new number, or `gone`.
     pub fn remap(self: *Places, new_ids: []const u32) void {
         for (self.list.items) |*p| {
             var kept: usize = 0;
@@ -167,15 +165,15 @@ pub const Places = struct {
         }
     }
 
-    /// The most used folders that have `needle` in their name. Big and small letters are the same.
-    /// Fills `out`, best first. Returns how many. The paths live until the next `bump`.
+    /// Finds the folders you use most with `needle` in their name, ignoring case.
+    /// Fills `out`, best first, and returns how many. The paths are valid until the next `bump`.
     pub fn jump(self: *const Places, needle: []const u8, seq: u64, out: []Spot) usize {
         if (needle.len == 0 or out.len == 0) return 0;
         var n: usize = 0;
         for (self.list.items) |*p| {
             const name = std.fs.path.basename(p.path);
             const at = indexOfIgnoreCase(name, needle) orelse continue;
-            // A name that starts with what was typed is the better match.
+            // A name that starts with it is a better match.
             const w = p.weight(seq) * @as(f32, if (at == 0) 2 else 1);
             if (n == out.len and w <= out[n - 1].w) continue;
             var i: usize = @min(n, out.len - 1);

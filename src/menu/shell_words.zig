@@ -1,9 +1,8 @@
-//! Words as the shell reads them: what must be escaped and what is safe to insert.
+//! Shell words: what we have to escape, and what is safe to insert.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-/// Characters the shell would read as something else.
 pub fn needsEscape(c: u8) bool {
     return switch (c) {
         ' ', '\t', '!', '"', '#', '$', '&', '\'', '(', ')', '*', ';', '<', '>', '?', '[', '\\', ']', '^', '`', '{', '|', '}', '~' => true,
@@ -13,14 +12,14 @@ pub fn needsEscape(c: u8) bool {
 
 pub fn escape(arena: Allocator, out: *std.ArrayList(u8), name: []const u8) Allocator.Error!void {
     for (name, 0..) |c, i| {
-        // zsh turns a word that starts with "=" into the path of a program: "=ls" is "/bin/ls".
+        // zsh turns "=ls" into "/bin/ls".
         if (needsEscape(c) or (i == 0 and c == '=')) try out.append(arena, '\\');
         try out.append(arena, c);
     }
 }
 
-/// Add a file name that is in the folder of the shell, as a whole word.
-/// A name like "-rf" or "+cmd" would be read as an option. "./-rf" is a file again.
+/// Adds a file name from the current folder as one word.
+/// "-rf" or "+cmd" would be an option, so it becomes "./-rf".
 pub fn escapeHere(arena: Allocator, out: *std.ArrayList(u8), name: []const u8) Allocator.Error!void {
     if (looksLikeOption(name)) try out.appendSlice(arena, "./");
     try escape(arena, out, name);
@@ -42,8 +41,8 @@ pub fn unescape(arena: Allocator, text: []const u8) Allocator.Error![]u8 {
     return out.items;
 }
 
-/// True when a name has a control character, like a newline, or bytes that are no text.
-/// The shell would not read such a name back as one word, so we never offer it.
+/// True when a name has control characters or broken UTF-8.
+/// The shell wouldn't read it back as one word, so we never suggest it.
 pub fn hasControl(name: []const u8) bool {
     for (name) |c| {
         if (c < ' ' or c == 0x7f) return true;
@@ -51,8 +50,7 @@ pub fn hasControl(name: []const u8) bool {
     return !std.unicode.utf8ValidateSlice(name);
 }
 
-/// True for a name that can go on the command line as it is.
-/// A name with odd characters could change the command.
+/// True when a name is safe on the command line without escaping.
 pub fn isSafe(name: []const u8) bool {
     if (name.len == 0 or name[0] == '=') return false;
     for (name) |c| {

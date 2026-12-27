@@ -104,12 +104,12 @@ test "files and folders" {
     try expectTexts(m, &.{ "src/main.zig", "src/My\\ File.txt" });
     try testing.expectEqualStrings("main.zig", m.items[0].display);
     try testing.expectEqual(@as(usize, 5), m.token_len);
-    // What was typed with a backslash is found again.
+    // A name typed with a backslash still matches.
     try expectTexts(try f.menu("cat src/My\\ F"), &.{"src/My\\ File.txt"});
     try expectTexts(try f.menu("cat ~/no"), &.{"~/notes.md"});
-    // A tool with sub-commands shows files only for something that looks like a path.
+    // Tools with sub-commands only show files for something that looks like a path.
     try expectTexts(try f.menu("git ./s"), &.{"./src/"});
-    // Things the shell expands are left alone.
+    // No rows for text the shell expands.
     try expectTexts(try f.menu("cat $HOME/"), &.{});
 }
 
@@ -130,7 +130,7 @@ test "a file name with a newline is never offered" {
 test "a file name that looks like an option is offered as a file" {
     var f = try Fixture.init();
     defer f.deinit();
-    // Taken as it is, "-rf" would be an option of rm, and "+cmd" a command for vim.
+    // Without "./", rm would read "-rf" as an option, and vim would run "+cmd".
     try f.write("-rf", "x");
     try f.write("+cmd", "x");
     // zsh would turn "=ls" into the path of the ls program.
@@ -202,22 +202,22 @@ test "git push suggests the remote, then the current branch" {
     try testing.expect(m.strong);
     try testing.expectEqualStrings("current branch", m.items[0].desc);
 
-    // Flags in between do not change the position.
+    // Flags in between don't count.
     m = try f.menu("git push -u origin fe");
     try expectTexts(m, &.{"feat/test123"});
     try testing.expect(m.strong);
 
-    // Not the current branch: no sure guess.
+    // Not the current branch, so not a sure guess.
     m = try f.menu("git push origin m");
     try expectTexts(m, &.{"main"});
     try testing.expect(!m.strong);
 
-    // The current branch can not be checked out again: it goes last.
+    // You're already on the current branch, so it goes last.
     m = try f.menu("git checkout ");
     try expectTexts(m, &.{ "main", "feat/test123" });
     try testing.expect(!m.strong);
 
-    // After the branch there is nothing more to offer.
+    // Nothing to suggest after the branch.
     try expectTexts(try f.menu("git push origin main "), &.{});
 }
 
@@ -244,7 +244,7 @@ test "git add lists changed files" {
     try testing.expectEqualStrings("changed", m.items[0].desc);
     try testing.expectEqualStrings("new file", m.items[1].desc);
 
-    // A started name also finds plain files and folders.
+    // After a letter, normal files and folders show up too.
     m = try f.menu("git add s");
     try expectTexts(m, &.{ "src/a.zig", "src/" });
 
@@ -264,7 +264,7 @@ test "files do not pop up where they make no sense" {
     try f.write("notes.md", "x");
     // A known tool, nothing typed yet.
     try expectTexts(try f.menu("git status "), &.{});
-    // An unknown tool that is not about files.
+    // An unknown tool that isn't about files.
     try expectTexts(try f.menu("echo "), &.{});
     try expectTexts(try f.menu("echo n"), &.{"notes.md"});
     try expectTexts(try f.menu("cat "), &.{"notes.md"});
@@ -296,7 +296,7 @@ test "history puts the last used on top" {
     try testing.expectEqualStrings("git push origin main", m.items[0].display);
     try testing.expectEqualStrings("history", m.items[0].desc);
 
-    // "git stash" as a line is the same as the item "stash": shown once.
+    // "git stash" from the history and the row "stash" are the same, so only show one.
     for (m.items[0..2]) |it| try testing.expect(!std.mem.eql(u8, it.text, "stash"));
 
     // The word being typed is replaced, so the text starts at that word.
@@ -331,7 +331,7 @@ test "words typed before become rows" {
         _ = try h.record(.{ .cmd = cmd, .cwd = "/x" });
     }
 
-    // We know nothing about "mytool". The history does.
+    // There's no spec for "mytool", so the rows come from the history.
     var m = try f.menu("mytool ");
     try testing.expect(m.open);
     try applyHistory(f.arena.allocator(), &m, &h, "mytool ", .{});
@@ -339,8 +339,8 @@ test "words typed before become rows" {
     for (m.items) |it| {
         if (it.kind != .learned) continue;
         learned += 1;
-        // Typed twice. "beta" was typed once: that can be a typo.
-        // "a;b" would change the command: it is never a row.
+        // "beta" was only typed once, so it can be a typo.
+        // "a;b" would change the command, so it's never a row.
         try testing.expectEqualStrings("alpha", it.text);
     }
     try testing.expectEqual(@as(usize, 1), learned);
@@ -364,7 +364,7 @@ test "no rows from the history where the names come from the project" {
     for (m.items) |it| try testing.expect(it.kind != .learned);
 }
 
-/// Says no to every line with "gone" in it.
+/// Fails every line with "gone" in it.
 fn noGone(_: *anyopaque, line: []const u8) bool {
     return std.mem.indexOf(u8, line, "gone") == null;
 }
@@ -392,7 +392,7 @@ test "cd offers folders from somewhere else" {
     try f.write("far/my work/x", "x");
     const arena = f.arena.allocator();
 
-    // Two letters are needed. And only "cd" can jump.
+    // Needs two letters, and only works for "cd".
     try testing.expectEqualStrings("", (try f.menu("cd w")).jump);
     try testing.expectEqualStrings("", (try f.menu("cat wo")).jump);
     try testing.expectEqualStrings("", (try f.menu("cd ./wo")).jump);
@@ -403,11 +403,11 @@ test "cd offers folders from somewhere else" {
     try menu.addJumps(arena, &m, src, &.{
         .{ .path = try std.fs.path.join(arena, &.{ f.root, "far", "work-a" }), .w = 3 },
         .{ .path = try std.fs.path.join(arena, &.{ f.root, "far", "my work" }), .w = 2 },
-        // Gone by now.
+        // Doesn't exist any more.
         .{ .path = try std.fs.path.join(arena, &.{ f.root, "far", "work-gone" }), .w = 2 },
-        // The folder we are in.
+        // The current folder.
         .{ .path = f.root, .w = 1 },
-        // Right below us: it is a row already.
+        // Already a row, because it's in the current folder.
         .{ .path = try std.fs.path.join(arena, &.{ f.root, "work-here" }), .w = 1 },
     });
     try expectTexts(m, &.{ "work-here/", "~/far/work-a/", "~/far/my\\ work/" });
@@ -427,10 +427,10 @@ test "the part all rows share" {
     try testing.expectEqualStrings("DME.md", menu.commonRest(&m, "REA").?);
     m = try f.menu("cat no");
     try testing.expectEqualStrings("tes.", menu.commonRest(&m, "no").?);
-    // Nothing more is shared.
+    // The rows have nothing more in common.
     m = try f.menu("cat notes.");
     try testing.expect(menu.commonRest(&m, "notes.") == null);
-    // The file is found without looking at big and small letters. The grey text can not fix them.
+    // The menu ignores case, but grey text can't fix the letters you typed.
     m = try f.menu("cat rea");
     try testing.expectEqual(@as(usize, 1), m.items.len);
     try testing.expect(menu.commonRest(&m, "rea") == null);
@@ -438,7 +438,7 @@ test "the part all rows share" {
     m = try f.menu("cat zz");
     try testing.expect(menu.commonRest(&m, "zz") == null);
 
-    // A dot alone is a whole word: the folder here. "git add ." must stay as it is.
+    // "." is the current folder, so "git add ." must stay as it is.
     try f.write(".gitignore", "x");
     try f.write(".gitattributes", "x");
     m = try f.menu("cat .");
@@ -459,7 +459,7 @@ test "package.json scripts" {
     for (m.items) |it| try testing.expect(!std.mem.eql(u8, it.text, "bad name"));
     // After "run" only a script fits.
     try testing.expect(m.exact and !m.open);
-    // "yarn build" runs a script too, but "yarn add" is yarn's own. We do not know all of those.
+    // "yarn build" runs a script too, but "yarn add" is yarn's own. We don't know all of those.
     const short = try f.menu("yarn ");
     try testing.expect(!short.exact and short.open);
 }
@@ -488,7 +488,7 @@ test "command index reads PATH" {
     }.lt));
     var saw: usize = 0;
     for (index.names) |n| {
-        // A name the shell would not read as one word stays out.
+        // Skip names the shell would split.
         try testing.expect(std.mem.indexOfAny(u8, n, " ;") == null);
         if (std.mem.eql(u8, n, "zz-tool") or std.mem.eql(u8, n, "aa-tool") or std.mem.eql(u8, n, "cd")) saw += 1;
     }
@@ -503,6 +503,6 @@ test "a file of mine is mine, a missing file is not" {
     const path = try std.fs.path.join(f.arena.allocator(), &.{ f.root, "mine.txt" });
     try testing.expect(owner.isMine(path));
     try testing.expect(!owner.isMine(try std.fs.path.join(f.arena.allocator(), &.{ f.root, "gone.txt" })));
-    // The top folder belongs to root.
+    // "/" belongs to root.
     if (std.c.geteuid() != 0) try testing.expect(!owner.isMine("/"));
 }

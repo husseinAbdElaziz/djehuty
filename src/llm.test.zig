@@ -29,10 +29,10 @@ test "secrets are hidden, but not for the Apple model" {
     const sent = try prepare(arena, &cfg, &cloud, req);
     try std.testing.expectEqualStrings("why does DB_PASSWORD=[REDACTED] ./run fail", sent.messages[0].content);
     try std.testing.expectEqual(Role.assistant, sent.messages[1].role);
-    // A program may send the text anywhere: it gets the same care as a cloud.
+    // A program can send the text anywhere, so treat it like a cloud.
     try std.testing.expectEqualStrings(sent.messages[0].content, (try prepare(arena, &cfg, &program, req)).messages[0].content);
 
-    // A local server is a port on this machine. Who listens there is not known.
+    // A local server is just a port, and we don't know who listens there.
     try std.testing.expectEqualStrings(sent.messages[0].content, (try prepare(arena, &cfg, &local, req)).messages[0].content);
     try std.testing.expectEqualStrings(req.messages[0].content, (try prepare(arena, &cfg, &on_device, req)).messages[0].content);
 
@@ -51,13 +51,13 @@ test "a stored key is not sent over plain http" {
     try std.testing.expect(try llm.resolveKey(gpa, &env, &p) == null);
     try std.testing.expect(!llm.keySourceEnv(&env, &p));
 
-    // The config names the variable for this provider: the user asked for it.
+    // The config names the variable, so the user asked for it.
     p.key_env_in_file = true;
     const key = (try llm.resolveKey(gpa, &env, &p)).?;
     defer gpa.free(key);
     try std.testing.expectEqualStrings("sk-real-key", key);
 
-    // https is not held back.
+    // https is always fine.
     p.key_env_in_file = false;
     p.base_url = "https://api.openai.com/v1";
     const sent = (try llm.resolveKey(gpa, &env, &p)).?;

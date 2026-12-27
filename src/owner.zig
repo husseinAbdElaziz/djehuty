@@ -1,10 +1,9 @@
-//! Who owns a file. A file of another user is not trusted.
+//! Don't trust a file that belongs to another user.
 
 const std = @import("std");
 const builtin = @import("builtin");
 
-/// True when `path` belongs to the user who runs this program. A link is followed.
-/// False when the file can not be looked at.
+/// Follows links. False when we can't check the file.
 pub fn isMine(path: []const u8) bool {
     var buf: [std.posix.PATH_MAX]u8 = undefined;
     if (path.len >= buf.len) return false;

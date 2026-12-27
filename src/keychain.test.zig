@@ -7,7 +7,7 @@ const get = keychain.get;
 
 test "missing key reads as null" {
     const got = get(std.testing.allocator, "djehuty-test-account-that-does-not-exist") catch |err| switch (err) {
-        // No Keychain in this session (CI, sandbox). Nothing to check.
+        // There's no Keychain in CI or a sandbox.
         error.KeychainFailed => return error.SkipZigTest,
         else => return err,
     };

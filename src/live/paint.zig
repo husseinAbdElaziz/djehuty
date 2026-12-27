@@ -1,5 +1,5 @@
-//! Draws the grey text after the cursor and the list under it.
-//! The same look as `_dj_render` in shell/djehuty.zsh.
+//! Draws the grey text after the cursor and the menu under it.
+//! Looks the same as `_dj_render` in shell/djehuty.zsh.
 //!
 //! One row:   ▌▸ src/        folder ▐
 //!            | |  |           |     +- scroll bar
@@ -11,7 +11,7 @@ const std = @import("std");
 const Writer = std.Io.Writer;
 const State = @import("state.zig").State;
 
-/// The C library knows how wide a letter is. bash asks it too, so both agree.
+/// bash uses this function too, so we agree on how wide a letter is.
 extern fn wcwidth(c_int) c_int;
 
 pub const Color = union(enum) {
@@ -31,7 +31,7 @@ pub const Color = union(enum) {
         return .none;
     }
 
-    /// `layer` is 38 for letters and 48 for what is behind them.
+    /// `layer` is 38 for the text and 48 for the background.
     fn write(self: Color, w: *Writer, layer: u8) Writer.Error!void {
         switch (self) {
             .none => {},
@@ -109,7 +109,7 @@ fn icon(kind: u8) struct { []const u8, u8 } {
     };
 }
 
-/// One letter of a text and how many cells it takes.
+/// Walks over a text letter by letter, with the width of each one.
 const Letters = struct {
     text: []const u8,
     at: usize = 0,
@@ -119,7 +119,7 @@ const Letters = struct {
     fn next(self: *Letters) ?Letter {
         if (self.at >= self.text.len) return null;
         const c = self.text[self.at];
-        // Half a letter, or a byte that is no letter at all.
+        // Broken UTF-8.
         const bad: Letter = .{ .bytes = "?", .cells = 1 };
         const len = std.unicode.utf8ByteSequenceLength(c) catch {
             self.at += 1;
@@ -137,7 +137,7 @@ const Letters = struct {
         if (c < 0x80) return .{ .bytes = bytes, .cells = 1 };
         const letter = std.unicode.utf8Decode(bytes) catch return bad;
         const width = wcwidth(letter);
-        // Less than 0: the C library does not know it.
+        // wcwidth returns -1 for a letter it doesn't know.
         return .{ .bytes = bytes, .cells = if (width < 0) 1 else @intCast(width) };
     }
 };
@@ -149,8 +149,8 @@ pub fn cells(text: []const u8) usize {
     return n;
 }
 
-/// Write `text` in at most `width` cells, with "…" when it is cut. Returns the cells used.
-/// The color changes from `first` to `rest` after `mark` bytes.
+/// Writes at most `width` cells, with "…" when the text is cut. Returns the cells used.
+/// After `mark` bytes the color changes to `rest`.
 fn writeCut(w: *Writer, text: []const u8, width: usize, mark: usize, rest: Color) Writer.Error!usize {
     if (width == 0) return 0;
     const room = if (cells(text) > width) width - 1 else width;
@@ -176,20 +176,20 @@ fn writeCut(w: *Writer, text: []const u8, width: usize, mark: usize, rest: Color
     return used + 1;
 }
 
-/// Everything after the cursor is ours. Take it off the screen.
+/// Clears everything after the cursor, because it's all ours.
 pub const wipe = "\x1b[J";
 
-/// Draw the grey text and the list. The cursor ends where it was.
+/// The cursor ends where it was.
 pub fn draw(w: *Writer, s: *State, theme: *const Theme, screen: Screen) Writer.Error!void {
-    // ?2026: the terminal shows all of it at once. One that does not know it does nothing.
+    // With ?2026 the terminal shows it all at once. Terminals that don't know it ignore it.
     try w.writeAll("\x1b[?2026h" ++ wipe);
     const box = layout(s, theme, screen);
     if (box) |b| {
-        // Make room first. On the last line of the screen this moves everything up.
+        // Make room first. At the bottom of the screen this scrolls up.
         for (0..b.rows) |_| try w.writeAll("\x1bD");
         try w.print("\x1b[{d}A", .{b.rows});
     }
-    // Save the cursor, and no line wrap: a wrong width can not break the lines under it.
+    // Save the cursor and turn off line wrap, so a wrong width can't break the lines below.
     try w.writeAll("\x1b7\x1b[?7l");
     if (s.ghost().len > 0 and screen.col < screen.cols) {
         try theme.ghost.write(w);
@@ -202,7 +202,7 @@ pub fn draw(w: *Writer, s: *State, theme: *const Theme, screen: Screen) Writer.E
 
 const Box = struct { rows: usize, name: usize, desc: usize, gap: usize, indent: usize, bar_from: usize, bar_to: usize };
 
-/// Where the box goes and how big it is. Null when it does not fit.
+/// Null when the box doesn't fit.
 fn layout(s: *State, theme: *const Theme, screen: Screen) ?Box {
     const n = s.n_rows;
     const rows = @min(n, theme.rows, screen.lines -| @max(3, screen.used + 1));
@@ -211,7 +211,7 @@ fn layout(s: *State, theme: *const Theme, screen: Screen) ?Box {
     if (s.sel > s.top + rows) s.top = s.sel - rows;
     s.top = @min(s.top, n - rows);
 
-    // The columns only grow while one word is typed, so the box does not jump.
+    // The columns only grow while you type a word, so the box doesn't jump.
     var name = s.min_name;
     var desc = s.min_desc;
     for (s.list()[s.top..][0..rows]) |row| {
@@ -258,7 +258,7 @@ fn drawRow(w: *Writer, s: *const State, theme: *const Theme, box: Box, i: usize)
     try w.writeAll(pic);
     try w.writeAll(" ");
 
-    // The part that is already typed has its own color.
+    // The part you typed has its own color.
     const mark = @min(typedPart(s, row.kind, row.label), row.label.len);
     if (mark > 0) {
         try w.writeAll("\x1b[1m");
@@ -275,7 +275,7 @@ fn drawRow(w: *Writer, s: *const State, theme: *const Theme, box: Box, i: usize)
     try w.writeAll("\x1b[0m");
 }
 
-/// How many bytes of the name the user typed already.
+/// How many bytes of the name are already typed.
 fn typedPart(s: *const State, kind: u8, label: []const u8) usize {
     const word = s.word();
     if (word.len > 0 and std.mem.startsWith(u8, label, word)) return word.len;

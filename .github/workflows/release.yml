@@ -5,21 +5,21 @@ on:
   push:
     tags: ["v*"]
 
-# Only the last job may write. It runs no code from outside.
+# Only the last job can write, and it doesn't run code from outside.
 permissions:
   contents: read
 
 jobs:
   macos:
     runs-on: macos-26
-    # A stuck run must not burn hours.
+    # Stop a run that hangs.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
-          # A tag never finds a cache from an older tag.
+          # A tag can't use the cache of an older tag.
           use-cache: false
       - name: Unit tests
         run: zig build test --summary all
@@ -35,14 +35,12 @@ jobs:
 
   linux:
     runs-on: ubuntu-latest
-    # A stuck run must not burn hours.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
-          # A tag never finds a cache from an older tag.
           use-cache: false
       - name: Linux release builds
         run: scripts/release.sh "${GITHUB_REF_NAME#v}" linux
@@ -79,7 +77,7 @@ jobs:
         run: gh release create "$GITHUB_REF_NAME" *.tar.gz *.tar.gz.sha256 djehuty.rb --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
       - name: Put the formula in the Homebrew tap
         env:
-          # A token that can write to the tap only.
+          # This token can only write to the tap.
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           FILE: repos/husseinAbdElaziz/homebrew-tap/contents/Formula/djehuty.rb
         working-directory: dist
@@ -88,7 +86,7 @@ jobs:
             echo "::error::The secret HOMEBREW_TAP_TOKEN is not set. The release is made, but brew can't see it."
             exit 1
           fi
-          # To replace a file GitHub wants the id of the old one. The first time there is none.
+          # To replace a file GitHub wants the sha of the old one. The first time there's none.
           old=$(gh api "$FILE" --jq .sha 2>/dev/null) || old=
           gh api -X PUT "$FILE" -f message="djehuty ${GITHUB_REF_NAME#v}" \
             -f content="$(base64 -w0 djehuty.rb)" ${old:+-f sha="$old"} > /dev/null

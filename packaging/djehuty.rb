@@ -1,5 +1,5 @@
-# Homebrew formula. It installs ready programs. Nothing is built on your machine.
-# Made by scripts/release.sh from packaging/djehuty.rb: change it there.
+# Homebrew formula. It installs the prebuilt binaries.
+# scripts/release.sh makes it from packaging/djehuty.rb, so change it there.
 class Djehuty < Formula
   desc "Fast, private AI help in the terminal"
   homepage "https://github.com/husseinAbdElaziz/djehuty"

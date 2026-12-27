@@ -17,18 +17,18 @@ pub const Paths = struct {
     state_dir: []const u8,
     socket: []const u8,
     history_file: []const u8,
-    /// Counts of what the user took. Numbers only.
+    /// What the user accepted, per day. Only numbers.
     stats_file: []const u8,
     lock_file: []const u8,
-    /// A copy of the zsh plugin. Sourcing a file is faster than starting a program.
+    /// A copy of the zsh plugin. Sourcing a file is faster than running djehuty.
     plugin_file: []const u8,
     /// The same for bash.
     bash_plugin_file: []const u8,
     /// The library that bash loads for live suggestions.
     live_file: []const u8,
 
-    /// Work out all paths from the environment. Nothing is created here.
-    /// Every path starts with "/": the daemon does not stay in the folder it was started in.
+    /// Doesn't create anything. All paths are full paths, because the daemon
+    /// doesn't stay in the folder it started in.
     pub fn init(arena: Allocator, env: *const EnvMap) Allocator.Error!Paths {
         const home = absolute(env.get("HOME")) orelse "/";
         const join = std.fs.path.join;
@@ -64,7 +64,6 @@ pub const Paths = struct {
         };
     }
 
-    /// The plugin file for `shell`.
     pub fn pluginFile(self: *const Paths, shell: Shell) []const u8 {
         return switch (shell) {
             .zsh => self.plugin_file,
@@ -72,9 +71,8 @@ pub const Paths = struct {
         };
     }
 
-    /// Create the state folder and close it to other users.
-    /// The socket, the history and the plugin live there.
-    /// Fails when the folder belongs to someone else. Then we must not use it.
+    /// Creates the state folder and closes it to other users. The socket, the history and
+    /// the plugin live there. Fails when the folder belongs to someone else.
     pub fn makeStateDir(self: *const Paths, io: Io) !void {
         const cwd = Io.Dir.cwd();
         try cwd.createDirPath(io, self.state_dir);
@@ -82,8 +80,7 @@ pub const Paths = struct {
     }
 };
 
-/// A value that does not start with "/" is ignored, as the XDG rules say.
-/// It would mean another place in every folder.
+/// The XDG rules say to ignore relative paths.
 fn absolute(v: ?[]const u8) ?[]const u8 {
     const s = v orelse return null;
     return if (std.fs.path.isAbsolute(s)) s else null;

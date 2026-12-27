@@ -1,6 +1,5 @@
-//! Apple on-device model.
-//! The model has a Swift-only API, so we talk to the small "djehuty-apple" program.
-//! It is started once and kept warm. One JSON line per message, both ways.
+//! The Apple on-device model. Its API is Swift only, so we talk to a small program,
+//! "djehuty-apple". We start it once and keep it warm. One JSON line per message, both ways.
 
 const std = @import("std");
 const Io = std.Io;
@@ -11,7 +10,7 @@ const platform = @import("../platform.zig");
 
 pub const helper_name = "djehuty-apple";
 
-/// Find the helper program. Null when it is not installed.
+/// Null when the helper isn't installed.
 pub fn findHelper(arena: Allocator, io: Io, env: *const EnvMap) Allocator.Error!?[]const u8 {
     if (env.get("DJEHUTY_APPLE_HELPER")) |p| {
         if (p.len > 0 and exists(io, p)) return try arena.dupe(u8, p);
@@ -88,7 +87,7 @@ pub const Helper = struct {
             .stdout = .pipe,
             .stderr = .ignore,
         }) catch |err| {
-            diag.set("apple: can not start the helper: {s}", .{@errorName(err)});
+            diag.set("apple: can't start the helper: {s}", .{@errorName(err)});
             return error.ProviderFailed;
         };
         self.reader = self.child.?.stdout.?.readerStreaming(self.io, self.rbuf);
@@ -102,7 +101,7 @@ pub const Helper = struct {
         try w.flush();
     }
 
-    /// Ask the helper if the model can be used. On false, `diag` says why.
+    /// When this is false, `diag` says why.
     pub fn available(self: *Helper, arena: Allocator, diag: *llm.Diag) !bool {
         try self.mutex.lock(self.io);
         defer self.mutex.unlock(self.io);
@@ -112,7 +111,7 @@ pub const Helper = struct {
             const line = try self.readLine(arena, diag);
             const status = line.status orelse continue;
             if (std.mem.eql(u8, status, "available")) return true;
-            diag.set("apple: {s}", .{line.reason orelse "the model is not available"});
+            diag.set("apple: {s}", .{line.reason orelse "the model isn't available"});
             return false;
         }
     }
@@ -139,10 +138,10 @@ pub const Helper = struct {
             .max_tokens = req.max_tokens,
             .temperature = @as(f64, 0.2),
         }) catch |err| {
-            // The writer only says "failed". It keeps the real reason.
+            // The writer only says "failed", so get the real reason from it.
             const real = self.writer.err orelse return self.broken(err, diag);
             if (real != error.Canceled) return self.broken(real, diag);
-            // Half a request may be in the pipe. The next one needs a new helper.
+            // There can be half a request in the pipe, so the next one needs a new helper.
             self.stop();
             return error.Canceled;
         };
@@ -150,20 +149,20 @@ pub const Helper = struct {
         while (true) {
             const line = self.readLine(arena, diag) catch |err| {
                 if (err == error.Canceled) {
-                    // Tell the helper to stop. Its late lines carry the old id and are skipped.
+                    // Its late lines still have the old id, so we skip them.
                     self.send(.{ .op = "cancel", .id = id }) catch self.stop();
                 }
                 return err;
             };
             if (line.id == null) {
-                // The helper could not read our request at all.
+                // The helper couldn't read our request at all.
                 if (line.@"error") |msg| {
                     diag.set("apple: {s}", .{msg});
                     return error.ProviderFailed;
                 }
                 continue;
             }
-            // A line from a request that was stopped before.
+            // From a request we already stopped.
             if (line.id.? != id) continue;
             if (line.@"error") |msg| {
                 diag.set("apple: {s}", .{msg});
@@ -204,7 +203,7 @@ pub const Helper = struct {
     }
 };
 
-/// The on-device API takes one prompt. A chat becomes a short script.
+/// The on-device API takes one prompt, so a chat becomes a short script.
 pub fn flatten(arena: Allocator, messages: []const llm.Message) Allocator.Error![]const u8 {
     if (messages.len == 1) return messages[0].content;
     var out: std.ArrayList(u8) = .empty;

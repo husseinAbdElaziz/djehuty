@@ -12,8 +12,8 @@ pub const Fit = struct {
 };
 
 /// `head` is what was typed, up to the last space.
-/// The old line fits when it starts with the same words, but one, and then goes on.
-/// The first word is the program. It must be the same.
+/// The old line has to start with the same words except one, and then continue.
+/// The first word is the program, so that one has to be the same.
 pub fn fit(old_line: []const u8, head: []const u8) ?Fit {
     var old_words = std.mem.tokenizeScalar(u8, old_line, ' ');
     var typed_words = std.mem.tokenizeScalar(u8, head, ' ');
@@ -33,8 +33,8 @@ pub fn fit(old_line: []const u8, head: []const u8) ?Fit {
     return found;
 }
 
-/// True when two words start or end with the same two letters: "users/1" and "users/2".
-/// A flag is never like another flag: "-m" and "-a" want different things after them.
+/// Same two letters at the start or the end, like "users/1" and "users/2".
+/// Flags never match, because "-m" and "-a" need different things after them.
 pub fn alike(a: []const u8, b: []const u8) bool {
     if (a.len < 2 or b.len < 2) return false;
     if (a[0] == '-' or b[0] == '-') return false;

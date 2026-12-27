@@ -1,5 +1,4 @@
-//! The HTTP side shared by the cloud providers:
-//! send a JSON body, read the answer as a stream of events.
+//! HTTP for the cloud providers: send a JSON body, read the answer as a stream of events.
 
 const std = @import("std");
 const Io = std.Io;
@@ -15,9 +14,9 @@ pub const Stream = struct {
     diag: *llm.Diag,
     /// Provider name, for error messages.
     name: []const u8,
-    /// The server said that the answer ended. A lost connection does not say so.
+    /// The server said the answer is complete. A lost connection never does.
     complete: bool = false,
-    /// The answer ended at the token limit, not where the model wanted.
+    /// The token limit cut the answer.
     cut: bool = false,
 
     /// Half a command must never look like a whole one.
@@ -51,7 +50,7 @@ pub fn writeMessage(js: *std.json.Stringify, role: []const u8, content: []const 
     try js.endObject();
 }
 
-/// Read one stream event as JSON. Null for an event we do not know.
+/// Read one stream event as JSON. Null for an event we don't know.
 /// Free the result with deinit().
 pub fn parseEvent(comptime T: type, gpa: Allocator, data: []const u8) ?std.json.Parsed(T) {
     return std.json.parseFromSlice(T, gpa, data, .{ .ignore_unknown_fields = true }) catch null;
@@ -84,18 +83,17 @@ pub fn errorText(arena: Allocator, body: []const u8) []const u8 {
 
 pub const Header = std.http.Header;
 
-/// The HTTP client. It keeps a connection open for the next request: a new one costs a TLS handshake.
+/// Keeps a connection open for the next request, to save a TLS handshake.
 pub const Client = struct {
     inner: std.http.Client,
     /// When the last request ended, in seconds.
     used_at: std.atomic.Value(i64) = .init(0),
 
-    /// A connection that was not used for this long is not used again.
-    /// The laptop slept or the network changed: it can be dead, and nothing says so.
+    /// Don't reuse a connection that was idle for longer than this.
+    /// After sleep or a network change it can be dead, and nothing tells us.
     const keep_s = 20;
 
-    /// Only the newest connection waits for the next request.
-    /// `used_at` is one time, so it can speak for one connection only.
+    /// We only keep the newest connection, because `used_at` is for one.
     pub fn init(gpa: Allocator, io: Io) Client {
         return .{ .inner = .{ .allocator = gpa, .io = io, .connection_pool = .{ .free_size = 1 } } };
     }
@@ -104,8 +102,7 @@ pub const Client = struct {
         return Io.Clock.boot.now(self.inner.io).toSeconds();
     }
 
-    /// Close the connection that waits for the next request.
-    /// A stop request cannot end this half way.
+    /// Closes the idle connection. A cancel can't stop this half way.
     fn dropIdle(self: *Client) void {
         const io = self.inner.io;
         const pool = &self.inner.connection_pool;
@@ -126,9 +123,9 @@ pub const Client = struct {
     }
 };
 
-/// Send the request and wait for the start of the answer.
+/// Sends the request and waits for the start of the answer.
 fn send(req: *std.http.Client.Request, body: []const u8) !std.http.Client.Response {
-    // After a request that failed half way, the next one would get its answer.
+    // Don't reuse a connection that failed half way, the next request would get this answer.
     errdefer if (req.connection) |c| {
         c.closing = true;
     };
@@ -140,8 +137,8 @@ fn send(req: *std.http.Client.Request, body: []const u8) !std.http.Client.Respon
     return req.receiveHead(&.{});
 }
 
-/// True when the server hung up before it answered anything.
-/// It does that with a connection that nobody used for some time.
+/// True when the server hung up before it answered.
+/// Servers do that with idle connections.
 fn hungUp(req: *const std.http.Client.Request, err: anyerror) bool {
     const conn = req.connection orelse return false;
     const real: anyerror = switch (err) {
@@ -153,8 +150,8 @@ fn hungUp(req: *const std.http.Client.Request, err: anyerror) bool {
     return real == error.ConnectionResetByPeer or real == error.BrokenPipe or real == error.SocketUnconnected;
 }
 
-/// Read what comes after the last event, so the connection can be used again.
-/// A server that sends no end does not hold us up.
+/// Reads the rest of the stream, so we can use the connection again.
+/// Doesn't wait forever for a server that never ends it.
 fn readRest(io: Io, r: *Io.Reader) void {
     const Outcome = union(enum) {
         read: Io.Reader.ShortError!usize,
@@ -165,11 +162,11 @@ fn readRest(io: Io, r: *Io.Reader) void {
     defer select.cancelDiscard();
     select.concurrent(.timeout, Io.sleep, .{ io, .fromMilliseconds(100), .awake }) catch return;
     select.concurrent(.read, Io.Reader.discardShort, .{ r, 4096 }) catch return;
-    // A stop request is given only once. Hand it back.
+    // Cancel is only reported once, so put it back.
     _ = select.await() catch io.recancel();
 }
 
-/// POST a JSON body and read the answer as an SSE stream.
+/// Sends a JSON body and reads the answer as an SSE stream.
 /// `on_event` returns true to stop early.
 pub fn postSse(
     client: *Client,
@@ -199,12 +196,12 @@ pub fn postSse(
     if (client.now() - client.used_at.load(.monotonic) > Client.keep_s) client.dropIdle();
     const kept = try client.hasIdle();
     var req = try client.inner.request(.POST, uri, options);
-    // Leaving early closes the connection. That is how a request is stopped.
+    // Leaving early closes the connection, and that stops the request.
     defer req.deinit();
 
     var resp = send(&req, body) catch |err| again: {
         if (!kept or !hungUp(&req, err)) return err;
-        // It was a connection from before. Try once more, on a new one.
+        // That was an old connection. Try once more on a new one.
         client.dropIdle();
         const fresh = try client.inner.request(.POST, uri, options);
         req.deinit();

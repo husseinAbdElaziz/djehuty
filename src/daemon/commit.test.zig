@@ -16,16 +16,16 @@ test "the message of a commit is found while it is open" {
     try expectSpot("git commit -m 'fix", "fix", '\'', false);
     try expectSpot("git commit --message \"", "", '"', false);
     try expectSpot("git commit --message=\"add", "add", '"', false);
-    // The quote is not typed yet.
+    // The quote isn't typed yet.
     try expectSpot("git commit -m ", "", 0, false);
-    // "-a" in any form: git also takes the files that are not staged.
+    // "-a" in any form also commits files that aren't staged.
     try expectSpot("git commit -am \"", "", '"', true);
     try expectSpot("git commit -a -m \"", "", '"', true);
     try expectSpot("git commit --all --no-verify -m \"up", "up", '"', true);
     // Only the last command of the line counts.
     try expectSpot("git add . && git commit -m \"", "", '"', false);
     try expectSpot("npm test; git commit -m \"a b", "a b", '"', false);
-    // A quote inside the message, written the shell way.
+    // An escaped quote inside the message.
     try expectSpot("git commit -m \"say \\\"hi", "say \\\"hi", '"', false);
     // Two commits in one line: the second one is being typed.
     try expectSpot("git commit -m \"one\" && git commit -am \"tw", "tw", '"', true);
@@ -50,7 +50,7 @@ test "other lines are not a commit message" {
         "git -C other commit -m \"",
         "echo git commit -m \"",
         "git commit -m \"a\" && echo \"",
-        // The shell fills this in.
+        // The shell expands this.
         "git commit -m \"$(date",
         "git commit -m \"one\ntwo",
         "git log --grep \"",
@@ -71,18 +71,17 @@ test "only a model on this Mac gets the changes" {
     try testing.expect(commit.spotFor(&local, line, line) != null);
     try testing.expect(commit.spotFor(&cloud, line, line) == null);
 
-    // An alias: the line as typed is shorter, the message is the same.
+    // With an alias the typed line is shorter, but the message is the same.
     const typed = commit.spotFor(&apple, "gcmsg \"fix", "git commit --message \"fix").?;
     try testing.expectEqual(@as(usize, 3), typed.typed_len);
     try testing.expectEqual(@as(u8, '"'), typed.quote);
     const empty = commit.spotFor(&apple, "gcmsg ", "git commit --message ").?;
     try testing.expectEqual(@as(usize, 0), empty.typed_len);
     try testing.expectEqual(@as(u8, 0), empty.quote);
-    // The two lines do not end the same way: something is off, so nothing is offered.
+    // The two lines end differently, so something is wrong.
     try testing.expect(commit.spotFor(&apple, "gcmsg \"abc", "git commit --message \"fix") == null);
 }
 
-/// The grey text after the cut.
 fn cut(arena: std.mem.Allocator, provider: *const config.Provider, line: []const u8, ghost: []const u8) ![]const u8 {
     return (try commit.cutOldMessage(provider, arena, line, ghost)).ghost;
 }
@@ -94,7 +93,7 @@ test "grey text from the history stops where an old message starts" {
     const apple: config.Provider = .{ .name = "apple", .kind = .apple };
     const cloud: config.Provider = .{ .name = "anthropic", .kind = .anthropic, .base_url = config.anthropic_url };
 
-    // The model writes the new message, so the old one is cut off after its quote.
+    // The model writes a new message, so cut the old one after its quote.
     try testing.expectEqualStrings("it -m \"", try cut(arena, &apple, "git comm", "it -m \"old words\""));
     try testing.expectEqualStrings("git commit -am '", try cut(arena, &apple, "", "git commit -am 'old words'"));
     try testing.expectEqualStrings(" && git commit -m \"", try cut(arena, &apple, "git add .", " && git commit -m \"old\" && git push"));
@@ -106,10 +105,10 @@ test "grey text from the history stops where an old message starts" {
     try testing.expectEqualStrings("it --amend -m \"old\"", try cut(arena, &apple, "git comm", "it --amend -m \"old\""));
     try testing.expectEqualStrings(" -m \"body\"", try cut(arena, &apple, "git commit -m \"subject\"", " -m \"body\""));
     try testing.expectEqualStrings("", try cut(arena, &apple, "git comm", ""));
-    // No model on this Mac will write a new one: the history stays as it is.
+    // There's no local model to write a new one, so keep the old message.
     try testing.expectEqualStrings("it -m \"old words\"", try cut(arena, &cloud, "git comm", "it -m \"old words\""));
 
-    // It also says that a commit message comes next, so the subject can be written ahead.
+    // This also tells us that a commit message comes next.
     try testing.expectEqual(false, (try commit.cutOldMessage(&apple, arena, "git comm", "it -m \"old words\"")).all);
     try testing.expectEqual(true, (try commit.cutOldMessage(&apple, arena, "", "git commit -am 'old words'")).all);
     try testing.expectEqual(false, (try commit.cutOldMessage(&apple, arena, "git comm", "it -m ")).all);
@@ -125,32 +124,32 @@ test "a subject is kept for the same changes" {
     defer ready.deinit(gpa);
     try testing.expect(commit.keyOf("one change") != commit.keyOf("another change"));
 
-    // Nothing is known about a folder at first.
+    // Nothing is cached yet.
     try testing.expect(!ready.soon(io, "/repo", false, ""));
     const slot = try ready.enter(io, gpa, "/repo", false, true);
-    // A task works ahead of the user: the subject is on its way.
+    // A task is writing ahead, so the subject is on its way.
     try testing.expect(ready.soon(io, "/repo", false, "anything"));
     ready.keep(io, gpa, slot, commit.keyOf("one change"), "feat: add logout");
     ready.leave(io, slot);
 
-    // Kept. It is good for a line that starts the same way.
+    // Cached now, and also good for a line that starts the same.
     try testing.expect(ready.soon(io, "/repo", false, ""));
     try testing.expect(ready.soon(io, "/repo", false, "Feat: a"));
     try testing.expect(!ready.soon(io, "/repo", false, "fix"));
-    // "-a" commits other changes. And another folder is another repo.
+    // "-a" commits other changes, and another folder is another repo.
     try testing.expect(!ready.soon(io, "/repo", true, ""));
     try testing.expect(!ready.soon(io, "/other", false, ""));
 
-    // The next task for the folder finds what was kept.
+    // The next task finds the cached subject.
     const again = try ready.enter(io, gpa, "/repo", false, false);
     try testing.expectEqualStrings("feat: add logout", again.subject);
     try testing.expectEqual(commit.keyOf("one change"), again.key);
     ready.leave(io, again);
 
-    // Only a few folders are kept. The one used longest ago goes.
+    // We only cache a few folders, and drop the oldest one.
     for ([_][]const u8{ "/a", "/b", "/c", "/d" }) |cwd| {
         const s = try ready.enter(io, gpa, cwd, false, false);
-        // A task of a key press does not count as "on its way".
+        // A task from a key press doesn't count as "on its way".
         try testing.expect(!ready.soon(io, cwd, false, ""));
         ready.keep(io, gpa, s, 1, "subject");
         ready.leave(io, s);
@@ -159,7 +158,7 @@ test "a subject is kept for the same changes" {
     try testing.expect(ready.soon(io, "/d", false, ""));
     try testing.expect(!ready.soon(io, "/repo", false, ""));
 
-    // An empty subject forgets the old one.
+    // An empty subject clears the old one.
     const last = try ready.enter(io, gpa, "/d", false, false);
     ready.keep(io, gpa, last, 2, "");
     ready.leave(io, last);
@@ -198,8 +197,8 @@ test "the changes are cut down for the model" {
         \\+lock line
         \\
     ;
-    // The numbers of git go, the name of the function stays. An empty line is left out.
-    // The text of a deleted file and of a lock file is left out.
+    // Removes line numbers, empty lines, and the text of deleted files and lock files.
+    // Function names stay.
     const want =
         \\3 files changed, 5 insertions(+), 2 deletions(-)
         \\
@@ -217,7 +216,7 @@ test "the changes are cut down for the model" {
     ;
     try testing.expectEqualStrings(want, try commit.trim(arena, raw));
 
-    // A new file and a file with a new name say so.
+    // New and renamed files are marked.
     const more =
         \\diff --git a/a.txt b/b.txt
         \\similarity index 100%
@@ -245,7 +244,7 @@ test "the changes are cut down for the model" {
         \\
     , try commit.trim(arena, more));
 
-    // Nothing changed: nothing to tell.
+    // No changes.
     try testing.expectEqualStrings("", try commit.trim(arena, ""));
     try testing.expectEqualStrings("", try commit.trim(arena, "warning: not a diff\n"));
 }
@@ -274,7 +273,7 @@ test "the main file comes first" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    // git lists files from A to Z. The docs and a big test would come before the code.
+    // git sorts files by name, so the docs and a big test would come before the code.
     var raw: std.ArrayList(u8) = .empty;
     try addedFile(arena, &raw, "README.md", 2);
     try addedFile(arena, &raw, "package-lock.json", 500);
@@ -285,7 +284,7 @@ test "the main file comes first" {
         try order(arena, try commit.trim(arena, raw.items)),
     );
 
-    // The same size of change: code, then docs, then tests. Equal ones stay in the order of git.
+    // With the same size: code, then docs, then tests. Equal ones keep git's order.
     raw = .empty;
     for ([_][]const u8{ "FooTest.java", "CHANGELOG", "docs/guide.html", "spec/user_spec.rb", "src/specs_data.zig", "tests/a.py" }) |name| {
         try addedFile(arena, &raw, name, 1);
@@ -295,7 +294,7 @@ test "the main file comes first" {
         try order(arena, try commit.trim(arena, raw.items)),
     );
 
-    // Much more docs than code: the change is about the docs.
+    // Much more docs than code, so the commit is about the docs.
     raw = .empty;
     try addedFile(arena, &raw, "README.md", 200);
     try addedFile(arena, &raw, "src/version.ts", 1);
@@ -312,17 +311,17 @@ test "a big change stays small" {
     const text = try commit.trim(arena, raw.items);
     try testing.expect(text.len <= commit.max_told + 100);
     try testing.expect(std.mem.startsWith(u8, text, "20 files changed, 6000 insertions(+), 0 deletions(-)\n"));
-    // One big file does not take all the room. The first one gets a third of it.
+    // The first file gets a third of the space, so a big one can't take it all.
     const first = std.mem.indexOf(u8, text, "File: src/file0.ts").?;
     const second = std.mem.indexOf(u8, text, "File: src/file1.ts").?;
     try testing.expect(second - first > 1000 and second - first < 1500);
     try testing.expect(std.mem.indexOf(u8, text, "File: src/file4.ts") != null);
     try testing.expect(std.mem.indexOf(u8, text, "...\n") != null);
-    // The files with no room left are named.
+    // Files that don't fit are only listed by name.
     try testing.expect(std.mem.indexOf(u8, text, "\nAlso changed: src/file") != null);
     try testing.expect(std.mem.endsWith(u8, text, " more\n"));
 
-    // One file alone gets all the room.
+    // A single file gets all the space.
     raw = .empty;
     try addedFile(arena, &raw, "src/big.ts", 1000);
     const alone = try commit.trim(arena, raw.items);
@@ -340,7 +339,7 @@ test "the style of a project is read from its subjects" {
     try testing.expect(!commit.usesTypes("Add one\nFix two\nfeat: three\n"));
     try testing.expect(!commit.usesTypes("Note: a sentence\nUpdate: another\n"));
     try testing.expect(!commit.usesTypes("wip\nwip\n"));
-    // One commit is not a style yet.
+    // One commit isn't a style yet.
     try testing.expect(!commit.usesTypes("feat: the first commit\n"));
     try testing.expect(!commit.usesTypes(""));
 }
@@ -351,16 +350,16 @@ test "the answer becomes the rest of the message and the closing quote" {
     const arena = arena_state.allocator();
 
     try testing.expectEqualStrings("add logout\"", (try commit.suffix(arena, "", '"', "add logout")).?);
-    // No quote on the line yet: both are added.
+    // No quote on the line yet, so we add both.
     try testing.expectEqualStrings("\"add logout\"", (try commit.suffix(arena, "", 0, "add logout\n")).?);
-    // The user typed the start. Their letters stay.
+    // Keep the start as the user typed it.
     try testing.expectEqualStrings(" logout'", (try commit.suffix(arena, "Add", '\'', "add logout")).?);
-    // The wrapping of the model and a last period go. Only the first line counts.
+    // Only the first line counts, without the quotes around it and the last period.
     try testing.expectEqualStrings("fix: page count\"", (try commit.suffix(arena, "", '"', "  \"`fix: page count.`\"\nmore text")).?);
 
-    // The answer does not go on from what is typed.
+    // The answer doesn't start with what was typed.
     try testing.expect((try commit.suffix(arena, "docs", '"', "fix: page count")) == null);
-    // Nothing is left to add.
+    // Nothing left to add.
     try testing.expect((try commit.suffix(arena, "fix: page count", '"', "fix: page count")) == null);
     try testing.expect((try commit.suffix(arena, "", '"', "")) == null);
     // Too long for a subject line.
@@ -373,10 +372,10 @@ test "the answer can not leave the quotes" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    // A model that was tricked by the text of a change.
+    // A diff can trick the model into an answer like this.
     const evil = "fix\"; rm -rf ~; echo \"`id` $(id) $HOME \\ !!";
     const double = (try commit.suffix(arena, "", '"', evil)).?;
-    // The only double quote is the one we put at the end.
+    // The only quote left is the one we add at the end.
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, double, "\""));
     try testing.expectEqual(@as(u8, '"'), double[double.len - 1]);
     for ("`$\\!") |c| try testing.expect(std.mem.indexOfScalar(u8, double, c) == null);
@@ -385,11 +384,11 @@ test "the answer can not leave the quotes" {
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, single, "'"));
     try testing.expectEqual(@as(u8, '\''), single[single.len - 1]);
 
-    // No quote typed: we add the two, the answer adds none.
+    // No quote typed, so there are only our two.
     const none = (try commit.suffix(arena, "", 0, evil)).?;
     try testing.expectEqual(@as(usize, 2), std.mem.count(u8, none, "\""));
 
-    // Control bytes are dropped, so no escape code gets to the terminal.
+    // No escape codes in the terminal.
     try testing.expectEqualStrings("fix [31mred\"", (try commit.suffix(arena, "", '"', "fix \x1b[31mred\x07")).?);
 }
 
@@ -415,16 +414,16 @@ test "odd input never breaks the scanner or the quotes" {
             try line.appendSlice(arena, pieces[random.uintLessThan(usize, pieces.len)]);
         }
 
-        // A spot is always inside the line.
+        // The message is always inside the line.
         if (commit.find(line.items)) |spot| try testing.expect(spot.typed_len < line.items.len);
 
-        // Any split into a typed part and a grey part: the grey part only gets shorter.
+        // Wherever we split the line, the grey text can only get shorter.
         const at = random.uintAtMost(usize, line.items.len);
         const ghost = line.items[at..];
         const kept = try cut(arena, &apple, line.items[0..at], ghost);
         try testing.expect(std.mem.startsWith(u8, ghost, kept));
 
-        // The same text as an answer of the model: it stays inside the quotes.
+        // The same text as a model answer has to stay inside the quotes.
         const quote: u8 = ([_]u8{ 0, '"', '\'' })[random.uintLessThan(usize, 3)];
         if (try commit.suffix(arena, "", quote, line.items)) |text| {
             const close: u8 = if (quote == 0) '"' else quote;
@@ -435,7 +434,7 @@ test "odd input never breaks the scanner or the quotes" {
             if (close == '"') try testing.expect(std.mem.indexOfAny(u8, body, "`$\\!") == null);
         }
 
-        // And as the answer of git.
+        // And the same text as git output.
         _ = try commit.trim(arena, line.items);
     }
 }

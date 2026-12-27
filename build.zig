@@ -17,7 +17,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .strip = if (optimize == .debug) null else true,
-        // macOS links libc anyway. Linux must be told.
+        // macOS always links libc, Linux has to be told.
         .link_libc = true,
     });
     mod.addOptions("build_options", options);
@@ -49,7 +49,7 @@ pub fn build(b: *std.Build) void {
     run_cmd.addPassthruArgs();
     b.step("run", "Run djehuty").dependOn(&run_cmd.step);
 
-    // The unit tests sit next to the code as name.test.zig. src/tests.zig lists them.
+    // Every name.test.zig must be listed in src/tests.zig, or it never runs.
     const test_mod = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = optimize, .link_libc = true });
     test_mod.addOptions("build_options", options);
     test_mod.addAnonymousImport("djehuty.zsh", .{ .root_source_file = b.path("shell/djehuty.zsh") });
@@ -70,35 +70,38 @@ pub fn build(b: *std.Build) void {
     bench.has_side_effects = true;
     b.step("bench", "Measure suggestion and startup speed").dependOn(&bench.step);
 
-    // How good is the grey text? Plays a real history back: zig build replay -- ~/.zsh_history
+    // Checks the grey text against a real history: zig build replay -- ~/.zsh_history
     const replay_mod = b.createModule(.{ .root_source_file = b.path("src/replay.zig"), .target = target, .optimize = .fast });
     const replay = b.addRunArtifact(b.addExecutable(.{ .name = "djehuty-replay", .root_module = replay_mod }));
     replay.addPassthruArgs();
     b.step("replay", "Measure how many key presses the grey text saves on a real history").dependOn(&replay.step);
 }
 
-/// The library that bash loads for the grey text and the list. Linux only: elsewhere the file is empty.
+/// The library bash loads for live suggestions.
 fn liveModule(b: *std.Build, target: std.Build.ResolvedTarget) std.Build.LazyPath {
-    if (target.result.os.tag != .linux) return b.addWriteFiles().add("live.so", "");
     var query = target.query;
-    // No C library: bash brings its own, and that can be glibc or musl.
-    query.os_tag = .linux;
-    query.cpu_arch = target.result.cpu.arch;
-    query.abi = .none;
-    query.glibc_version = null;
+    const linux = target.result.os.tag == .linux;
+    if (linux) {
+        // Don't link libc. bash already has one, and it can be glibc or musl.
+        query.os_tag = .linux;
+        query.cpu_arch = target.result.cpu.arch;
+        query.abi = .none;
+        query.glibc_version = null;
+    }
     const lib = b.addLibrary(.{
         .name = "djehuty-live",
         .linkage = .dynamic,
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/live.zig"),
             .target = b.resolveTargetQuery(query),
-            // Always with checks. A bug then stops the suggestions and not the shell.
+            // With safety checks a bug turns off the suggestions instead of crashing the shell.
             .optimize = .safe,
             .strip = true,
             .pic = true,
+            .link_libc = !linux,
         }),
     });
-    // The missing names are in bash.
+    // The missing symbols come from bash.
     lib.linker_allow_shlib_undefined = true;
     return lib.getEmittedBin();
 }

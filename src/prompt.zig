@@ -7,8 +7,8 @@ const redact = @import("redact.zig");
 const sanitize = @import("sanitize.zig");
 const Shell = @import("shell.zig").Shell;
 
-// The prompts name the system: a command for a Mac can fail on Linux.
-// Some name the shell too. One text per shell, made at build time.
+// The prompts name the system, because a command for a Mac can fail on Linux.
+// Some also name the shell. There's one text per shell, made at build time.
 
 pub fn systemCmd(shell: Shell) []const u8 {
     return switch (shell) {
@@ -40,16 +40,16 @@ pub const system_commit =
     \\Say what the change does, not which lines changed. At most 60 letters.
 ;
 
-/// One more line for `system_commit`: how the project starts a subject.
-/// The model is not shown old subjects: a small model copies their words.
+/// Added to `system_commit` when the project uses "fix: text".
+/// We don't show the model old subjects, because a small model copies their words.
 pub const commit_with_type =
     \\This project writes subjects like "type: short phrase". The type is one of: feat (something new), fix (a bug fix), docs, test, refactor, chore. Lower case.
 ;
 pub const commit_with_verb =
     \\Start with one verb and no colon: Add (something new), Fix (a bug), Remove, Rename or Update.
 ;
-/// The last line of the prompt for a commit message.
-/// It must come last: tests with the Apple model gave "added" and wrong types with it further up.
+/// Has to be the last line of the prompt. Further up, the Apple model gave "added"
+/// and wrong types.
 pub const commit_order =
     \\Write it as an order: "add", not "added" or "adds".
 ;
@@ -75,15 +75,15 @@ pub fn systemExplain(shell: Shell) []const u8 {
     };
 }
 
-/// A folder path in a prompt is at most this long. The end of a path says the most.
+/// Max length of a folder path. We keep the end, because it says the most.
 const max_folder = 200;
 
-/// Add "Folder: <path>" as one line.
-/// A folder name can hold anything, also a line break. With one, the name could
-/// add lines of its own to the prompt. So control bytes are taken out.
+/// Adds "Folder: <path>" as one line.
+/// A folder name can have a line break, and then it could add its own lines to the prompt.
+/// So we remove control characters.
 fn addFolder(gpa: Allocator, out: *std.ArrayList(u8), cwd: []const u8) Allocator.Error!void {
     var from = cwd.len -| max_folder;
-    // Not in the middle of a letter.
+    // Don't start in the middle of a letter.
     while (from < cwd.len and cwd[from] & 0xC0 == 0x80) from += 1;
     try out.appendSlice(gpa, "Folder: ");
     const at = out.items.len;
@@ -95,8 +95,7 @@ fn addFolder(gpa: Allocator, out: *std.ArrayList(u8), cwd: []const u8) Allocator
     try out.append(gpa, '\n');
 }
 
-/// Build the user message for a "cmd" request.
-/// `cwd` is empty when the model must not know the folder.
+/// `cwd` is empty when the model shouldn't know the folder.
 pub fn userCmd(gpa: Allocator, request: []const u8, cwd: []const u8) Allocator.Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
@@ -106,8 +105,7 @@ pub fn userCmd(gpa: Allocator, request: []const u8, cwd: []const u8) Allocator.E
     return out.toOwnedSlice(gpa);
 }
 
-/// Build the user message for an inline suggestion.
-/// `around` is more about the folder, as ready-made lines. It may be empty.
+/// `around` has more lines about the folder. It can be empty.
 pub fn userSuggest(
     gpa: Allocator,
     buffer: []const u8,
@@ -133,15 +131,14 @@ pub fn userSuggest(
     return out.toOwnedSlice(gpa);
 }
 
-/// Build the user message for a commit message.
 /// `changes` is what git is about to commit.
-/// `typed` is the start of the message that is on the line already. It may be empty.
+/// `typed` is the start of the message, and can be empty.
 pub fn userCommit(gpa: Allocator, changes: []const u8, typed: []const u8) Allocator.Error![]u8 {
     if (typed.len == 0) return std.fmt.allocPrint(gpa, "The changes to commit:\n{s}", .{changes});
     return std.fmt.allocPrint(gpa, "The changes to commit:\n{s}\nThe subject line must start with: {s}", .{ changes, typed });
 }
 
-/// `hide`: the text goes to a cloud, so secrets are hidden.
+/// `hide` removes secrets from the text.
 pub fn userExplain(
     gpa: Allocator,
     cmd: []const u8,
@@ -149,11 +146,11 @@ pub fn userExplain(
     output: []const u8,
     hide: bool,
 ) Allocator.Error![]u8 {
-    // Secrets are hidden before the cut. A cut can take away the start of a secret,
-    // like the BEGIN line of a key, and then the rest of it is not found any more.
+    // Hide secrets before the cut. The cut can remove the start of a secret, like the
+    // BEGIN line of a key, and then we don't find the rest.
     const clean = if (hide) try redact.redact(gpa, output) else output;
     defer if (hide) gpa.free(clean);
-    // The end of the output has the error. Keep only that, from the start of a line.
+    // The error is at the end of the output, so keep only that, from a full line on.
     const max_output = 6000;
     var tail = clean;
     if (tail.len > max_output) {
@@ -169,18 +166,17 @@ pub fn userExplain(
     });
 }
 
-/// Models like to wrap the command in ``` or `. Take the real command out.
-/// Returns a slice of `text`.
+/// Models like to wrap the command in ``` or `. Returns the command inside, as a slice of `text`.
 pub fn cleanCommand(text: []const u8) []const u8 {
     var t = std.mem.trim(u8, text, " \t\r\n");
     if (std.mem.startsWith(u8, t, "```")) {
-        // Drop the fence line, keep what is inside.
+        // Drop the fence line and keep what's inside.
         const first_nl = std.mem.indexOfScalar(u8, t, '\n') orelse return "";
         t = t[first_nl + 1 ..];
         if (std.mem.indexOf(u8, t, "```")) |end| t = t[0..end];
         t = std.mem.trim(u8, t, " \t\r\n");
     }
-    // First line that has text.
+    // The first line with text.
     var lines = std.mem.splitScalar(u8, t, '\n');
     var line: []const u8 = "";
     while (lines.next()) |l| {
@@ -194,13 +190,13 @@ pub fn cleanCommand(text: []const u8) []const u8 {
     return line;
 }
 
-/// The model returned a full line. Give back only the part after `buffer`.
-/// Null when the answer does not continue what the user typed.
+/// The model returns a full line, and this gives the part after `buffer`.
+/// Null when the answer doesn't continue what the user typed.
 pub fn suffixFor(buffer: []const u8, completion_raw: []const u8) ?[]const u8 {
     const completion = cleanCommand(completion_raw);
     if (completion.len <= buffer.len or completion.len > 400) return null;
     if (!std.mem.startsWith(u8, completion, buffer)) {
-        // Some models drop a trailing space of the input. Allow that.
+        // Some models drop the space at the end of the input. That's fine.
         const trimmed = std.mem.trimEnd(u8, buffer, " ");
         if (trimmed.len == buffer.len or !std.mem.startsWith(u8, completion, trimmed)) return null;
         const rest = completion[trimmed.len..];

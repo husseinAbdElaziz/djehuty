@@ -29,7 +29,7 @@ pub const Ctx = struct {
 
     pub fn fail(self: *const Ctx, comptime fmt: []const u8, args: anytype) Reported {
         self.out.flush() catch {};
-        // The text may come from a model or a server: no escape codes on the terminal.
+        // The text can come from a model or a server, so remove escape codes.
         if (std.fmt.allocPrint(self.arena, "djehuty: " ++ fmt ++ "\n", args)) |text| {
             self.err.writeAll(sanitize.inPlace(text)) catch {};
         } else |_| {}
@@ -46,12 +46,11 @@ pub const Ctx = struct {
         return Shell.of(self.env);
     }
 
-    /// The first argument, or `default` when there is none.
     pub fn action(self: *const Ctx, default: []const u8) []const u8 {
         return if (self.args.len > 0) self.args[0] else default;
     }
 
-    /// All arguments as one text. A leading "--" is dropped.
+    /// Drops a leading "--".
     pub fn joinArgs(self: *const Ctx) ![]const u8 {
         var rest = self.args;
         if (rest.len > 0 and std.mem.eql(u8, rest[0], "--")) rest = rest[1..];
@@ -68,7 +67,7 @@ pub const Ctx = struct {
         return self.arena.dupe(u8, buf[0..n]) catch "";
     }
 
-    /// Read one line from the user. Null at end of input.
+    /// Null at end of input.
     pub fn readLine(self: *const Ctx) !?[]const u8 {
         const line = self.in.takeDelimiter('\n') catch |err| switch (err) {
             error.StreamTooLong => return self.fail("that line is too long", .{}),
@@ -77,14 +76,13 @@ pub const Ctx = struct {
         return try self.arena.dupe(u8, std.mem.trim(u8, line, " \t\r"));
     }
 
-    /// Show a question and read the answer.
     pub fn ask(self: *const Ctx, comptime fmt: []const u8, args: anytype) !?[]const u8 {
         try self.out.print(fmt, args);
         try self.out.flush();
         return self.readLine();
     }
 
-    /// Read a line without showing it on screen.
+    /// Like `readLine`, but hides what you type.
     pub fn readSecret(self: *const Ctx, label: []const u8) !?[]const u8 {
         const stdin = Io.File.stdin();
         if (!self.stdinIsTty()) return self.readLine();
@@ -102,7 +100,7 @@ pub const Ctx = struct {
         return self.readLine();
     }
 
-    /// Everything piped into djehuty. Empty when stdin is the keyboard.
+    /// Empty when stdin is the keyboard.
     pub fn readPiped(self: *const Ctx) ![]const u8 {
         if (self.stdinIsTty()) return "";
         return self.in.allocRemaining(self.arena, .limited(max_piped)) catch |err| switch (err) {

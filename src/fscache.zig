@@ -1,44 +1,43 @@
 //! Small files and folder listings, kept in memory.
 //!
-//! On some Macs opening a file is slow: security tools look at every open.
-//! Asking a file for its change time is fast (about 200 times faster there).
-//! So we ask for the change time on every key press, and read again only when
-//! the file or folder really changed.
+//! Opening a file is slow on some Macs, because security tools check every open.
+//! Reading its change time is about 200 times faster there. So we check that on
+//! every key press, and only read again when the file changed.
 
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
-/// Folders bigger than this are not read to the end.
+/// We stop reading a folder after this many names.
 pub const max_dir_entries = 5000;
-/// A file bigger than this is not read at all.
+/// We don't read bigger files.
 const max_file_bytes = 4 << 20;
-/// The cache holds at most this many files and folders, and this many bytes.
+/// Limits of the cache: files and folders, and bytes.
 const max_slots = 128;
 const max_bytes = 32 << 20;
 
 pub const DirItem = struct {
     name: []const u8,
-    /// True for a folder, and for a link to a folder.
+    /// Also true for a link to a folder.
     is_dir: bool,
 };
 
-/// Tells one state of a file from the next.
+/// Changes when the file changes.
 const Stamp = struct {
     inode: Io.File.INode,
     size: u64,
     mtime: Io.Timestamp,
 };
 
-/// A file or a folder listing as it was when it was read.
+/// One cached file or folder listing.
 const Snapshot = struct {
     refs: std.atomic.Value(u32) = .init(1),
-    /// Owns everything here, this struct too.
+    /// Owns everything here, even this struct.
     arena: std.heap.ArenaAllocator,
     path: []const u8,
     stamp: Stamp,
     used: u64 = 0,
-    /// Memory this snapshot takes, more or less.
+    /// Rough memory use.
     bytes: usize = 0,
     data: []const u8 = "",
     items: []const DirItem = &.{},
@@ -50,7 +49,7 @@ const Snapshot = struct {
     }
 };
 
-/// The snapshots one request is looking at. They stay alive until `release`.
+/// Snapshots that one request is using. They stay alive until `release`.
 pub const Held = struct {
     list: std.ArrayList(*Snapshot) = .empty,
 
@@ -66,9 +65,8 @@ pub const FsCache = struct {
     slots: std.StringHashMapUnmanaged(*Snapshot) = .empty,
     bytes: usize = 0,
     tick: u64 = 0,
-    /// A file that changed less than this long ago is read again each time.
-    /// Some disks keep the change time only to the second: a second change in that
-    /// second would look like no change.
+    /// A file that just changed is always read again. Some disks only store the
+    /// change time in seconds, so we would miss a second change right after it.
     settle_ns: i96 = 2 * std.time.ns_per_s,
 
     pub fn deinit(self: *FsCache) void {
@@ -77,20 +75,20 @@ pub const FsCache = struct {
         self.slots.deinit(self.gpa);
     }
 
-    /// A small file as text. Null when it can not be read.
-    /// The text is good until `held` is released. `arena` only holds the list in `held`.
+    /// Null when the file can't be read. The text is valid until `held` is released.
+    /// `arena` only holds the list in `held`.
     pub fn file(self: *FsCache, io: Io, arena: Allocator, held: *Held, path: []const u8) ?[]const u8 {
         return (self.get(io, arena, held, path, false) orelse return null).data;
     }
 
-    /// The names in a folder. Null when it can not be read.
+    /// The names in a folder, or null when it can't be read.
     pub fn dir(self: *FsCache, io: Io, arena: Allocator, held: *Held, path: []const u8) ?[]const DirItem {
         return (self.get(io, arena, held, path, true) orelse return null).items;
     }
 
     fn get(self: *FsCache, io: Io, arena: Allocator, held: *Held, path: []const u8, want_dir: bool) ?*Snapshot {
         const st = Io.Dir.cwd().statFile(io, path, .{}) catch return null;
-        // Only a plain file is read. A named pipe would keep us waiting forever.
+        // Only read plain files. A named pipe would wait forever.
         if (st.kind != @as(Io.File.Kind, if (want_dir) .directory else .file)) return null;
         if (!want_dir and st.size > max_file_bytes) return null;
         const stamp: Stamp = .{ .inode = st.inode, .size = st.size, .mtime = st.mtime };
@@ -109,7 +107,7 @@ pub const FsCache = struct {
                 }
             }
         }
-        // New, or changed. Reading can be slow, so it happens outside the lock.
+        // New or changed. Reading can be slow, so do it outside the lock.
         const fresh = load(self.gpa, io, path, stamp, want_dir) orelse return null;
         // The caller gets the reference that `load` made.
         held.list.appendAssumeCapacity(fresh);
@@ -119,11 +117,11 @@ pub const FsCache = struct {
         return fresh;
     }
 
-    /// Put a snapshot in the cache, in place of an older one for the same path.
+    /// Replaces an older snapshot of the same path.
     fn keep(self: *FsCache, fresh: *Snapshot) void {
         if (self.slots.fetchRemove(fresh.path)) |old| self.forget(old.value);
         while (self.slots.count() >= max_slots or (self.bytes + fresh.bytes > max_bytes and self.slots.count() > 0)) self.dropOldest();
-        // The key is text that lives as long as the snapshot.
+        // The key lives as long as the snapshot.
         self.slots.put(self.gpa, fresh.path, fresh) catch return;
         self.bytes += fresh.bytes;
         self.tick += 1;
@@ -142,7 +140,7 @@ pub const FsCache = struct {
         self.forget(snap);
     }
 
-    /// The cache lets go of a snapshot. A request that still reads it keeps it alive.
+    /// Drops it from the cache. A request that still reads it keeps it alive.
     fn forget(self: *FsCache, snap: *Snapshot) void {
         self.bytes -= snap.bytes;
         snap.release();
@@ -157,7 +155,7 @@ fn load(gpa: Allocator, io: Io, path: []const u8, stamp: Stamp, want_dir: bool) 
         return null;
     };
     snap.bytes = arena_state.queryCapacity();
-    // Copied last: every allocation above changed the arena.
+    // Copy this last, because every allocation above changed the arena.
     snap.arena = arena_state;
     return snap;
 }
@@ -173,7 +171,7 @@ fn loadInto(arena: Allocator, io: Io, path: []const u8, stamp: Stamp, want_dir: 
     return snap;
 }
 
-/// Read the names in a folder into `arena`. Null when it can not be read.
+/// Null when the folder can't be read.
 pub fn scanDir(arena: Allocator, io: Io, path: []const u8) ?[]const DirItem {
     var folder = Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return null;
     defer folder.close(io);
@@ -186,7 +184,7 @@ pub fn scanDir(arena: Allocator, io: Io, path: []const u8) ?[]const DirItem {
         if (entry.name.len == 0) continue;
         var is_dir = entry.kind == .directory;
         if (entry.kind == .sym_link or entry.kind == .unknown) {
-            // A link to a folder acts like a folder. Some disks do not say what an entry is.
+            // A link to a folder counts as a folder. Some disks also don't say what an entry is.
             if (folder.statFile(io, entry.name, .{})) |st| is_dir = st.kind == .directory else |_| {}
         }
         const name = arena.dupe(u8, entry.name) catch return null;

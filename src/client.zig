@@ -10,7 +10,7 @@ const owner = @import("owner.zig");
 pub const Error = error{ NotRunning, Timeout, BadReply, OutOfMemory, Canceled };
 
 pub fn connect(io: Io, socket: []const u8) Error!net.Stream {
-    // The socket must be ours. One made by another user could answer anything.
+    // Don't trust a socket made by another user.
     if (!owner.isMine(socket)) return error.NotRunning;
     const addr = net.UnixAddress.init(socket) catch return error.NotRunning;
     return addr.connect(io) catch |err| switch (err) {
@@ -40,14 +40,14 @@ fn writeLine(io: Io, stream: net.Stream, line: []const u8) Error!void {
     w.interface.flush() catch return error.NotRunning;
 }
 
-/// Send one line. Don't wait for an answer.
+/// Doesn't wait for an answer.
 pub fn send(io: Io, socket: []const u8, line: []const u8) Error!void {
     const stream = try connect(io, socket);
     defer stream.close(io);
     try writeLine(io, stream, line);
 }
 
-/// Send one line and wait for one line back. Caller frees the reply.
+/// Sends one line and waits for one line back. Caller frees the reply.
 pub fn request(gpa: Allocator, io: Io, socket: []const u8, line: []const u8, timeout_ms: i64) Error![]u8 {
     const stream = try connect(io, socket);
     defer stream.close(io);
@@ -66,7 +66,7 @@ pub fn isRunning(gpa: Allocator, io: Io, socket: []const u8) bool {
     return true;
 }
 
-/// Start the daemon in the background and wait until it answers.
+/// Starts the daemon in the background and waits until it answers.
 pub fn start(gpa: Allocator, io: Io, socket: []const u8) !void {
     var buf: [Io.Dir.max_path_bytes]u8 = undefined;
     const self = buf[0..try std.process.executablePath(io, &buf)];
@@ -76,7 +76,7 @@ pub fn start(gpa: Allocator, io: Io, socket: []const u8) !void {
         .stdout = .ignore,
         .stderr = .ignore,
     });
-    // An old daemon can need 2 seconds to leave. The new one waits for it.
+    // The old daemon can take 2 seconds to exit, and the new one waits for it.
     var waited: usize = 0;
     while (waited < 70) : (waited += 1) {
         if (isRunning(gpa, io, socket)) return;
@@ -85,7 +85,7 @@ pub fn start(gpa: Allocator, io: Io, socket: []const u8) !void {
     return error.NotRunning;
 }
 
-/// Ask the daemon to stop and wait until the socket is quiet.
+/// Asks the daemon to stop and waits until the socket is quiet.
 pub fn stop(gpa: Allocator, io: Io, socket: []const u8) !bool {
     const reply = request(gpa, io, socket, "q", 1000) catch return false;
     gpa.free(reply);

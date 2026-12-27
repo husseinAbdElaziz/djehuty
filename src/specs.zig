@@ -1,6 +1,6 @@
-//! Completion specs: what sub-commands and flags a tool has.
-//! The data lives in specs_data.zig. This file is the lookup engine.
-//! No allocation, no I/O. It runs on every key press.
+//! Completion specs: the sub-commands and flags of each tool.
+//! The data is in specs_data.zig, and this file does the lookup.
+//! It runs on every key press, so no allocation and no I/O.
 
 const std = @import("std");
 
@@ -15,7 +15,7 @@ pub const Opt = struct {
 pub const Cmd = struct {
     name: []const u8,
     desc: []const u8 = "",
-    /// Most used first. The first match becomes the ghost text.
+    /// Most used first. The first match becomes the grey text.
     subs: []const Cmd = &.{},
     opts: []const Opt = &.{},
 };
@@ -30,7 +30,7 @@ pub const Hint = struct {
 };
 
 pub const Result = struct {
-    /// Text to add after the cursor. Empty when there is nothing good.
+    /// Text to add after the cursor, or empty.
     ghost: []const u8 = "",
     hints: [max_hints]Hint = undefined,
     hint_count: usize = 0,
@@ -78,7 +78,7 @@ fn lastSegment(buffer: []const u8) ?[]const u8 {
             '\'', '"' => quote = c,
             '\\' => i += 1,
             '|', ';', '\n', '(' => start = i + 1,
-            // The "&" in "2>&1" and "&>file" is part of a redirect. It ends nothing.
+            // The "&" in "2>&1" and "&>file" is a redirect, so the command goes on.
             '&' => {
                 const after_arrow = i > 0 and (buffer[i - 1] == '>' or buffer[i - 1] == '<');
                 const before_arrow = i + 1 < buffer.len and buffer[i + 1] == '>';
@@ -87,14 +87,14 @@ fn lastSegment(buffer: []const u8) ?[]const u8 {
             else => {},
         }
     }
-    // Inside an open quote we know nothing useful.
+    // We can't suggest anything inside an open quote.
     if (quote != 0) return null;
     if (start > buffer.len) return null;
     return buffer[start..];
 }
 
 pub const Where = enum {
-    /// Nothing useful is known (empty line, open quote).
+    /// An empty line or an open quote.
     nothing,
     /// The command name itself is being typed.
     command,
@@ -118,7 +118,7 @@ pub const Context = struct {
     args: usize = 0,
 };
 
-/// The last word of `segment`. A space after a backslash does not end a word.
+/// The last word of `segment`. A space after a backslash doesn't end a word.
 fn trailingWord(segment: []const u8) []const u8 {
     var start = segment.len;
     while (start > 0) : (start -= 1) {
@@ -128,7 +128,7 @@ fn trailingWord(segment: []const u8) []const u8 {
     return segment[start..];
 }
 
-/// Words that stand in front of the real command.
+/// Words that go before the real command, like "sudo".
 fn isWrapper(word: []const u8) bool {
     const list = [_][]const u8{ "sudo", "doas", "env", "time", "nohup", "exec", "command", "builtin", "noglob", "nocorrect" };
     for (list) |w| {
@@ -137,8 +137,8 @@ fn isWrapper(word: []const u8) bool {
     return false;
 }
 
-/// ">out.txt", "2>&1", "<in", "&>log": where input and output go.
-/// Null for a normal word. True when the file name is the next word, like after a lone ">".
+/// Redirects like ">out.txt", "2>&1", "<in" and "&>log". Null for a normal word.
+/// True when the file name is the next word, like after a lone ">".
 fn redirect(word: []const u8) ?bool {
     var i: usize = 0;
     while (i < word.len and std.ascii.isDigit(word[i])) i += 1;
@@ -161,8 +161,8 @@ pub fn contextIn(list: []const Cmd, buffer: []const u8) Context {
 
     var words = std.mem.tokenizeAny(u8, segment, " \t");
     var first = words.next() orelse return ctx;
-    // Skip what stands in front of the command: "sudo", "time", "VAR=value".
-    // A word that is still being typed is a command name like any other.
+    // Skip what comes before the command: "sudo", "time", "VAR=value".
+    // While you type one of these, it's a command name like any other.
     while (std.mem.indexOfScalar(u8, first, '=') != null or
         (isWrapper(first) and (words.peek() != null or ends_with_space)))
     {
@@ -171,7 +171,7 @@ pub fn contextIn(list: []const Cmd, buffer: []const u8) Context {
     ctx.root = first;
     if (words.peek() == null and !ends_with_space) {
         ctx.where = .command;
-        // Not `first`: "./My\ " is one word, and it goes on after the space.
+        // Not `first`, because "./My\ " is one word that continues after the space.
         ctx.partial = tail;
         return ctx;
     }
@@ -190,7 +190,7 @@ pub fn contextIn(list: []const Cmd, buffer: []const u8) Context {
             skip_next = false;
             continue;
         }
-        // A redirect is not an argument. After a lone ">" the next word is its file.
+        // A redirect isn't an argument. After a lone ">" the next word is its file.
         if (redirect(word)) |file_is_next| {
             skip_next = file_is_next;
             continue;
@@ -216,7 +216,6 @@ pub fn contextIn(list: []const Cmd, buffer: []const u8) Context {
     return ctx;
 }
 
-/// Look at the line so far and say what could come next.
 pub fn complete(buffer: []const u8) Result {
     return completeIn(commands, buffer);
 }
@@ -244,7 +243,7 @@ pub fn completeIn(list: []const Cmd, buffer: []const u8) Result {
     for (cmd.subs) |*s| {
         if (!std.mem.startsWith(u8, s.name, partial)) continue;
         if (s.name.len == partial.len) {
-            // Already complete. Nothing to add.
+            // Already complete.
             result.ghost = "";
             result.hint_count = 0;
             return result;

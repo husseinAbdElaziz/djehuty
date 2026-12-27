@@ -23,7 +23,7 @@ pub fn configCmd(ctx: *const Ctx) !void {
         if (ctx.args.len != 2) return ctx.fail("usage: djehuty config get <key>", .{});
         const text = try config_file.readText(ctx) orelse config.default_text;
         const value = try config.getValue(ctx.arena, text, ctx.args[1]) orelse
-            return ctx.fail("'{s}' is not set", .{ctx.args[1]});
+            return ctx.fail("'{s}' isn't set", .{ctx.args[1]});
         try ctx.print("{s}\n", .{value});
     } else if (eql(u8, action, "set")) {
         if (ctx.args.len != 3) return ctx.fail("usage: djehuty config set <key> <value>   (example: djehuty config set provider anthropic)", .{});
@@ -40,14 +40,14 @@ pub const KeyStatus = struct {
     missing: bool = false,
 };
 
-/// Where the API key of a provider comes from, in words for the user.
+/// Where the API key of a provider comes from, as text for the user.
 pub fn keyStatus(ctx: *const Ctx, p: *const config.Provider) !KeyStatus {
     if (p.kind == .cli or p.kind == .none) return .{ .text = "not needed" };
     if (llm.keySourceEnv(ctx.env, p)) {
         return .{ .text = try std.fmt.allocPrint(ctx.arena, "from ${s}", .{p.api_key_env}) };
     }
     if (!p.maySendKey()) {
-        // Only the anthropic kind can not work with no key.
+        // Only Anthropic can't work without a key.
         if (p.kind != .anthropic) return .{ .text = "not sent (plain http)" };
         return .{ .text = try std.fmt.allocPrint(ctx.arena, "MISSING: {s}", .{try llm.plainHttpHint(ctx.arena, p.name)}), .missing = true };
     }
@@ -68,11 +68,10 @@ fn inKeychain(ctx: *const Ctx, name: []const u8) !bool {
     return true;
 }
 
-/// Save a key in the Keychain and say so.
 pub fn saveKey(ctx: *const Ctx, provider: []const u8, key: []const u8) !void {
-    // A broken key would be saved fine and then count as "no key", with no hint why.
+    // Without this check a broken key is saved, and later looks like "no key".
     if (!llm.keyLooksValid(key)) {
-        return ctx.fail("that does not look like an API key: it has a space or a line break in it. Nothing was saved.", .{});
+        return ctx.fail("that doesn't look like an API key: it has a space or a line break in it. Nothing was saved.", .{});
     }
     keychain.set(provider, key) catch return ctx.fail("the Keychain refused to save the key", .{});
     try ctx.print("Saved the {s} key in the Keychain.\n", .{provider});
@@ -102,15 +101,15 @@ pub fn keyCmd(ctx: *const Ctx) !void {
     }
 
     if (!platform.is_mac) {
-        // Linux has no Keychain. The key comes from the environment, nothing is stored.
+        // There's no Keychain on Linux, the key comes from the environment.
         if (eql(u8, action, "set")) {
-            return ctx.fail("keys are not stored on Linux. {s}", .{try llm.keyHint(ctx.arena, ctx.shell(), name, provider.api_key_env)});
+            return ctx.fail("keys aren't stored on Linux. {s}", .{try llm.keyHint(ctx.arena, ctx.shell(), name, provider.api_key_env)});
         }
-        if (eql(u8, action, "delete")) return ctx.fail("keys are not stored on Linux, so there is nothing to delete", .{});
+        if (eql(u8, action, "delete")) return ctx.fail("keys aren't stored on Linux, so there is nothing to delete", .{});
     }
 
     if (eql(u8, action, "set")) {
-        // The key is typed or piped, never an argument: arguments end up in shell history.
+        // Never take the key as an argument, it would end up in the shell history.
         const key = try ctx.readSecret("Paste the API key (it stays hidden): ") orelse "";
         if (key.len == 0) return ctx.fail("no key given", .{});
         try saveKey(ctx, name, key);

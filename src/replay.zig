@@ -1,12 +1,11 @@
-//! Measures how good the grey text is, on a real shell history.
+//! Measures how good the grey text is on a real shell history.
 //!
 //!   zig build replay -- ~/.zsh_history [how many commands to test]
 //!
-//! It plays the history back. For each of the last commands it "types" the command
-//! letter by letter and counts the key presses a user needs who takes the grey text
-//! whenever it is right. Less keys is better.
+//! It "types" the last commands letter by letter, and counts the key presses you need
+//! when you accept the grey text each time it's right. Fewer is better.
 //! "before" is the old rule: show the newest command that starts with the line.
-//! Only numbers are printed, never a command.
+//! It only prints numbers, never a command.
 
 const std = @import("std");
 const Io = std.Io;
@@ -16,13 +15,13 @@ const History = history.History;
 const redact = @import("redact.zig");
 
 const Keys = struct {
-    /// Keys with Right arrow only: the grey text is taken when all of it is right.
+    /// Keys with only Right arrow, when all of the grey text is right.
     all: u64 = 0,
-    /// Keys with Right arrow and Alt-F: one right word can be taken too.
+    /// Keys with Alt-F too, which takes one word.
     words: u64 = 0,
 };
 
-/// The old rule, kept here only to compare.
+/// The old rule, only here to compare.
 fn newestMatch(h: *const History, prefix: []const u8) []const u8 {
     var best: ?*const history.Entry = null;
     for (h.entries.items) |*e| {
@@ -33,7 +32,7 @@ fn newestMatch(h: *const History, prefix: []const u8) []const u8 {
     return rest[0 .. std.mem.indexOfScalar(u8, rest, '\n') orelse rest.len];
 }
 
-/// The first word of the grey text, with the blanks in front of it. This is what Alt-F takes.
+/// The first word of the grey text with the spaces before it, like Alt-F takes it.
 fn firstWord(ghost: []const u8) []const u8 {
     var i: usize = 0;
     while (i < ghost.len and (ghost[i] == ' ' or ghost[i] == '\t')) i += 1;
@@ -89,7 +88,7 @@ pub fn main(init: std.process.Init) !u8 {
     const want: usize = if (args.len > 2) std.fmt.parseInt(usize, args[2], 10) catch 2500 else 2500;
     const text = try Io.Dir.cwd().readFileAlloc(io, args[1], arena, .limited(64 << 20));
 
-    // The commands in the order they were run. Ones with a secret are left out, like in the daemon.
+    // The commands in the order they ran, without the ones with a secret. Same as in the daemon.
     var cmds: std.ArrayList([]const u8) = .empty;
     var reader = history.ZshReader.init(text);
     defer reader.deinit(gpa);
@@ -104,7 +103,7 @@ pub fn main(init: std.process.Init) !u8 {
         std.debug.print("that history is too short to say anything ({d} commands)\n", .{n});
         return 1;
     }
-    // The first part only fills the history. A guess needs something to go on.
+    // The first part only fills the history, so there's something to guess from.
     const start = @max(n - @min(want, n), n / 4);
 
     var h = History.init(gpa);

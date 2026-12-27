@@ -6,10 +6,9 @@ pub const is_mac = builtin.os.tag == .macos;
 
 /// The system name, for the prompts.
 pub const name = if (is_mac) "macOS" else "Linux";
-/// The family of ls, sed, find and grep that ships with the system.
+/// Which kind of ls, sed, find and grep the system has.
 pub const tools = if (is_mac) "BSD" else "GNU";
-/// How messages call the machine.
+/// For messages.
 pub const this_machine = if (is_mac) "this Mac" else "this computer";
-/// The bash start file.
-/// On a Mac a terminal opens a login shell, and that one skips .bashrc.
+/// On a Mac the terminal opens a login shell, and that doesn't read .bashrc.
 pub const bash_rc = if (is_mac) ".bash_profile" else ".bashrc";

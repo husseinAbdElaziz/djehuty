@@ -1,6 +1,5 @@
-//! The background process.
-//! It keeps history in memory and the model warm, so each key press is cheap.
-//! Shells talk to it over a unix socket with the line protocol in wire.zig.
+//! The background process. It keeps the history in memory and the model warm,
+//! so a key press is cheap. Shells talk to it over a unix socket, see wire.zig.
 
 const std = @import("std");
 const Io = std.Io;
@@ -28,7 +27,7 @@ const Sessions = @import("daemon/sessions.zig").Sessions;
 const store = @import("daemon/store.zig");
 const suggest = @import("daemon/suggest.zig");
 
-/// The PATH list is read again after this many seconds.
+/// Seconds before we read PATH again.
 const commands_keep_s = 60;
 
 var stop_flag: std.atomic.Value(bool) = .init(false);
@@ -51,7 +50,7 @@ pub const Daemon = struct {
     /// What each open shell ran last. Guarded by `history_mutex`.
     sessions: Sessions = .{},
 
-    /// Program names from PATH, for the drop-down list.
+    /// Program names from PATH, for the menu.
     commands: menu.CommandIndex = .{},
     commands_mutex: Io.Mutex = .init,
     commands_loaded: ?Io.Timestamp = null,
@@ -62,13 +61,13 @@ pub const Daemon = struct {
     /// Set when a client asks us to stop.
     stop: Io.Event = .unset,
 
-    /// Last "git status" answer. Typing a file name asks for it on every key.
+    /// The last "git status". Typing a file name needs it on every key.
     git: GitCache = .{},
-    /// Small files and folder listings the list needs on every key.
+    /// Files and folder listings the menu needs on every key.
     fs: FsCache,
-    /// Commit messages the model wrote, for the changes they were written for.
+    /// Commit messages the model already wrote.
     ready: commit.Ready = .{},
-    /// What the user took from us, per day. Numbers only.
+    /// What the user accepted, per day. Only numbers.
     stats: Stats = .{},
     stats_mutex: Io.Mutex = .init,
 
@@ -77,19 +76,19 @@ pub const Daemon = struct {
     requests: std.atomic.Value(u64) = .init(0),
     total_ns: std.atomic.Value(u64) = .init(0),
 
-    /// May the model see what the user types?
+    /// The model for inline suggestions. Null when none is allowed.
     pub fn aiAllowed(self: *const Daemon) ?*const config.Provider {
         if (!self.cfg.suggest_enabled or !self.cfg.suggest_ai) return null;
         const p = self.cfg.active() orelse return null;
         if (p.kind == .none) return null;
-        // A cloud provider only sees key presses when the user said yes.
+        // A cloud only sees what you type if you turned that on.
         if (!p.isLocal() and !self.cfg.cloud_suggestions) return null;
         return p;
     }
 
-    /// The program names for the list. Call with `commands_mutex` held.
-    /// An old list is still given out, while PATH is read again in the background:
-    /// reading it takes too long for a key press. Only the very first list is waited for.
+    /// The program names for the menu. Call with `commands_mutex` held.
+    /// Reading PATH is too slow for a key press, so this returns the old names while
+    /// a task reads PATH again. Only the first call waits.
     pub fn commandNames(self: *Daemon) []const []const u8 {
         const io = self.io;
         const old = if (self.commands_loaded) |t| t.untilNow(io, .awake).toSeconds() > commands_keep_s else true;
@@ -118,7 +117,7 @@ pub const Daemon = struct {
     }
 };
 
-/// Run the daemon until it is told to stop. `detach` cuts it loose from the terminal.
+/// Runs until it's told to stop. `detach` separates it from the terminal.
 pub fn run(
     gpa: Allocator,
     io: Io,
@@ -130,7 +129,7 @@ pub fn run(
     detach: bool,
 ) !void {
     if (detach) _ = std.c.setsid();
-    // What the daemon creates is for the owner only, from the first moment on.
+    // New files are only for the owner.
     _ = std.c.umask(0o077);
 
     const cwd = Io.Dir.cwd();
@@ -141,7 +140,7 @@ pub fn run(
     // One daemon at a time. The lock goes away when the process ends.
     const lock = try cwd.createFile(io, paths.lock_file, .{ .truncate = false, .permissions = paths_mod.private_file });
     defer lock.close(io);
-    // A daemon that was told to stop can hold the lock a bit longer than its socket. Wait for it.
+    // A daemon that's stopping can hold the lock a bit longer than its socket, so wait.
     var tries: usize = 0;
     while (!try lock.tryLock(io, .exclusive)) : (tries += 1) {
         if (tries == 30) return error.AlreadyRunning;
@@ -175,13 +174,13 @@ pub fn run(
     defer d.ready.deinit(gpa);
     defer d.stats.deinit(gpa);
     defer d.engine.deinit();
-    // Tasks use all of the above. When we fail below, they go first.
+    // Tasks use everything above, so stop them first when something below fails.
     errdefer d.group.cancel(io);
 
     store.loadHistory(&d) catch {};
     counts.load(&d);
     defer if (d.history_file) |f| f.close(io);
-    // Read PATH now, so the list is there before the first key press.
+    // Read PATH now, so it's ready before the first key press.
     {
         d.commands_mutex.lockUncancelable(io);
         defer d.commands_mutex.unlock(io);
@@ -191,8 +190,8 @@ pub fn run(
         };
     }
 
-    // Let go of the folder the first shell was in. Its disk could not be ejected otherwise.
-    // All our paths are full paths, and HISTFILE was read above.
+    // Leave the folder of the first shell, or its disk can't be ejected.
+    // All our paths are full paths, and we already read HISTFILE above.
     if (detach) std.process.setCurrentPath(io, "/") catch {};
 
     const act: posix.Sigaction = .{ .handler = .{ .handler = onSignal }, .mask = posix.sigemptyset(), .flags = 0 };
@@ -203,26 +202,25 @@ pub fn run(
     posix.sigaction(.HUP, &ign, null);
 
     var accept_task = try io.concurrent(acceptLoop, .{ &d, &server });
-    // "djehuty daemon stop" ends the wait at once. A signal is seen within a second.
+    // "djehuty daemon stop" wakes this right away. A signal can take a second.
     while (!stop_flag.load(.acquire)) {
         d.stop.waitTimeout(io, .{ .duration = .{ .raw = .fromSeconds(1), .clock = .awake } }) catch |err| switch (err) {
             error.Timeout => {},
             error.Canceled => break,
         };
-        // The settings are read once, at the start. When the file changes, stop.
-        // The next key press starts a new daemon, with the new settings.
-        // Else "do not send to the cloud" would not count until a restart.
+        // Stop when the config changes. The next key press starts a daemon with the new one.
+        // Otherwise turning off cloud suggestions would do nothing until a restart.
         if (!std.meta.eql(config_then, configStamp(io, paths.config_file))) break;
     }
-    // New clients must not find us from now on.
+    // From here on new clients shouldn't find us.
     cwd.deleteFile(io, paths.socket) catch {};
-    // A task stuck in a call that can not be interrupted must not keep us alive.
+    // A task can be stuck in a call we can't interrupt, so exit anyway.
     if (std.Thread.spawn(.{}, exitLater, .{})) |t| t.detach() else |_| {}
     accept_task.cancel(io);
     d.group.cancel(io);
 }
 
-/// Enough of a file to see that it changed. Null: there is no file.
+/// Enough to see that a file changed. Null when there's no file.
 pub const ConfigStamp = ?struct { inode: Io.File.INode, size: u64, mtime_ns: i96 };
 
 pub fn configStamp(io: Io, path: []const u8) ConfigStamp {
@@ -241,7 +239,7 @@ fn acceptLoop(d: *Daemon, server: *net.Server) void {
         const stream = server.accept(d.io) catch |err| switch (err) {
             error.Canceled => return,
             else => {
-                // Too many open files and the like. Wait a bit, then go on.
+                // For example too many open files. Wait a bit and try again.
                 d.io.sleep(.fromMilliseconds(50), .awake) catch return;
                 continue;
             },
@@ -256,9 +254,9 @@ pub const Conn = struct {
     writer: net.Stream.Writer,
     write_mutex: Io.Mutex = .init,
     ai: Ai = .{},
-    /// Tasks that wait for a stopped model request to really end.
+    /// Tasks that wait for stopped model requests to really end.
     reapers: Io.Group = .init,
-    /// The folder the last line came from, and how much of it is the path of its project.
+    /// The last folder, and how much of it is the project path.
     root_cwd: []u8 = &.{},
     root_len: usize = 0,
 
@@ -268,7 +266,7 @@ pub const Conn = struct {
         defer self.write_mutex.unlock(io);
         const w = &self.writer.interface;
         sendInner(w, line) catch {
-            // A stop request is given only once. Hand it back, so the read loop sees it.
+            // Cancel is only reported once, so put it back for the read loop.
             if (self.writer.err) |e| if (e == error.Canceled) {
                 self.writer.err = null;
                 io.recancel();
@@ -282,8 +280,8 @@ pub const Conn = struct {
         try w.flush();
     }
 
-    /// Stop a model request, without waiting for it.
-    /// A slow DNS lookup can not be interrupted, and typing must not wait for it.
+    /// Stops a model request without waiting for it.
+    /// A slow DNS lookup can't be interrupted, and typing shouldn't wait for it.
     pub fn reap(self: *Conn, fut: Io.Future(void)) void {
         const io = self.d.io;
         self.reapers.concurrent(io, stopTask, .{ io, fut }) catch {
@@ -297,9 +295,9 @@ pub const Conn = struct {
         f.cancel(io);
     }
 
-    /// Top folder of the git project around `cwd`. Empty when there is none.
-    /// A shell stays in one folder while a line is typed, so the answer is kept.
-    /// The plugin opens a new connection after every command: nothing here gets old.
+    /// The git project around `cwd`, or empty.
+    /// Cached, because the folder can't change while you type a line.
+    /// The plugin reconnects after every command, so this can't get old.
     pub fn rootFor(self: *Conn, cwd: []const u8) []const u8 {
         if (self.root_cwd.len == 0 or !std.mem.eql(u8, self.root_cwd, cwd)) {
             const len = menu.projectRoot(self.d.io, cwd).len;
@@ -329,9 +327,9 @@ fn handle(d: *Daemon, stream: net.Stream) void {
     defer conn.close();
 
     while (true) {
-        // A line that does not fit ends the connection.
+        // A line that's too long ends the connection.
         const line = (reader.interface.takeDelimiter('\n') catch return) orelse return;
-        // The shell shows only the answer to its newest line. Skip the ones typed over.
+        // The shell only shows the answer to its newest line, so skip the older ones.
         if (std.mem.startsWith(u8, line, "s\t") and wire.suggestWaits(reader.interface.buffered())) continue;
         dispatch(&conn, line) catch |err| switch (err) {
             error.Quit => return,
@@ -370,5 +368,5 @@ fn dispatch(conn: *Conn, line: []const u8) error{ Quit, OutOfMemory }!void {
         d.stop.set(d.io);
         return error.Quit;
     }
-    // Unknown messages are ignored, so old and new versions can talk.
+    // Ignore unknown messages, so old and new versions can talk.
 }

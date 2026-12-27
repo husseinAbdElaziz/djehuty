@@ -9,7 +9,7 @@ fn expectRedacted(input: []const u8, want: []const u8) !void {
     const got = try redact.redact(gpa, input);
     defer gpa.free(got);
     try std.testing.expectEqualStrings(want, got);
-    // Cleaned text can be cleaned again: nothing more changes.
+    // Running it twice changes nothing.
     const again = try redact.redact(gpa, got);
     defer gpa.free(again);
     try std.testing.expectEqualStrings(want, again);
@@ -296,7 +296,7 @@ test "scan: harmless text stays as it is" {
 
 test "random text never breaks the filter" {
     const gpa = std.testing.allocator;
-    // The bytes that the rules look at, so most texts reach a rule.
+    // Characters the rules look for, so most random texts reach a rule.
     const alphabet = "ab-p_u:/@=\"'\\ $({[<>%.\n\x1b;&|,?token password curl mysql -----BEGIN ";
     var prng: std.Random.DefaultPrng = .init(7);
     const random = prng.random();

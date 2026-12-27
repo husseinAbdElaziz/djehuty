@@ -1,11 +1,11 @@
 # Djehuty for bash. Load it with:  eval "$(djehuty init bash)"
 #
-#   Grey text and a list while you type, from a small library that bash loads (Linux).
+#   Grey text and a menu while you type, from a small library that bash loads.
 #   Ctrl-G  turn what you typed into a command
 #   Alt-G   put the best suggestion on the line. Also works without the library.
 #
-# Everything is inside one "if". A "return" here would also stop your own start file.
-# Needs bash 4.4. An older bash does nothing.
+# Everything is inside one "if", because a "return" here would also stop your start file.
+# Needs bash 4.4. On an older bash it does nothing.
 if [[ $- == *i* && -z ${_DJ_LOADED-} ]] && (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
 
 _DJ_LOADED=1
@@ -44,24 +44,24 @@ _dj_precmd() {
       _DJ_LAST_CMD=$_DJ_NEW_TEXT _DJ_SURE=1
       if (( ! _DJ_LIVE )) || ! _dj_live record "$code" "$_DJ_PWD" "$_DJ_NEW_TEXT"; then
         # In the background, so the prompt doesn't wait. The ( ) hides the job number.
-        # The text goes through a pipe. Other users can see the arguments of a program.
+        # Piped, because other users can see the arguments of a program.
         # HISTFILE='' so a new daemon doesn't read the bash file as a zsh file.
         ( builtin printf '%s' "$_DJ_NEW_TEXT" | DJEHUTY_BASH_HISTFILE=${HISTFILE-} HISTFILE='' command djehuty record "$code" "$_DJ_PWD" "$$" >/dev/null 2>&1 & )
       fi
     else
-      # bash didn't keep this line (leading space, a repeat, or HISTIGNORE).
-      # So we don't learn it, and the last command is only a guess.
+      # bash didn't keep this line (leading space, a repeat, or HISTIGNORE),
+      # so we don't learn it, and the last command is only a guess.
       _DJ_LAST_CMD=$_DJ_TEXT _DJ_SURE=0
     fi
   elif (( ! _DJ_BASE )); then
-    # First prompt: bash has loaded its history by now.
+    # First prompt, so bash has loaded its history by now.
     _DJ_BASE=1
     _dj_newest
     _DJ_NUM=$_DJ_NEW_NUM _DJ_TEXT=$_DJ_NEW_TEXT
   fi
   _DJ_PWD=$PWD
   if (( _DJ_LIVE )); then
-    # "c": "cd name" can go to a folder that is not here (CDPATH, or zoxide in place of "cd").
+    # "c": "cd name" can go to a folder that isn't here (CDPATH, or zoxide in place of "cd").
     local letters=''
     if [[ -n ${CDPATH-} ]] || shopt -q cdable_vars || declare -F cd >/dev/null; then letters=c; fi
     _dj_live prompt "$PWD" "$letters" || _DJ_LIVE=0
@@ -79,7 +79,7 @@ _dj_translate() {
   printf 'djehuty: thinking...' >&2
   local out key ok=0
   out=$(builtin printf '%s' "$READLINE_LINE" | DJEHUTY_SHELL=bash command djehuty cmd 2>&1) && ok=1
-  # Drop the keys typed while waiting. An Enter would run a command nobody read.
+  # Drop the keys typed while waiting. An Enter would run a command you didn't read.
   while IFS= read -r -s -n 1 -t 0.01 key; do :; done
   # Wipe "thinking...".
   printf '\r\033[K' >&2
@@ -125,7 +125,7 @@ _dj_bind() {
   [[ $key == \\e* || $key == \\M-* ]] || bind -m vi-insert -x "\"$key\": $3"
 }
 
-# Grey text and the list. When the library can't load, all the rest still works.
+# Grey text and the menu. Without the library the rest still works.
 _dj_live_start() {
   # Keep the paths the same as in src/paths.zig.
   local dir=$HOME/.local/state sock
@@ -133,17 +133,17 @@ _dj_live_start() {
   dir+=/djehuty
   sock=$dir/daemon.sock
   [[ ${DJEHUTY_SOCKET-} == /* ]] && sock=$DJEHUTY_SOCKET
-  # No check of the output here: the start file hides it with "2>/dev/null". The library looks at each prompt.
+  # We can't check the terminal here, because the start file uses "2>/dev/null". The library does it at each prompt.
   [[ ${DJEHUTY_LIVE:-1} == 1 && -t 0 && ${TERM:-dumb} != dumb ]] || return 0
-  # ble.sh has its own editor. And never load a file of another user.
+  # Not with ble.sh, it has its own editor. And never load a file of another user.
   [[ -z ${BLE_VERSION-} && -s $dir/live.so && -O $dir/live.so ]] || return 0
-  # A broken file can stop bash right here, and then no terminal would open any more.
-  # So note each try. After 2 tries that never came back, wait for a new file.
+  # A broken file can stop bash right here, and then you can't open a terminal any more.
+  # So count the tries. After 2 that never came back, wait for a new file.
   local tries='' pid='' then='' now note=$dir/live.tries
   printf -v now '%(%s)T' -1
   [[ -s $note && ! $dir/live.so -nt $note ]] && read -r tries pid then < "$note"
   [[ $tries == [0-9] && -n $pid && -n $then && $pid$then != *[!0-9]* ]] || tries=0
-  # Another shell can be loading it right now. That takes far less than 5 seconds.
+  # Another shell can be loading it right now, which takes far less than 5 seconds.
   (( tries && now - then < 5 )) && kill -0 "$pid" 2>/dev/null && tries=0
   (( tries < 2 )) || return 0
   { echo "$((tries + 1)) $$ $now" >| "$note"; } 2>/dev/null || return 0

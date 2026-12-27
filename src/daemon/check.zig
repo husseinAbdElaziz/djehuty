@@ -1,5 +1,5 @@
-//! Says if a guess from the history can work where the user is right now.
-//! A command that was right in another folder or another project is often wrong here:
+//! Checks if a guess from the history can work in this folder.
+//! What worked in another folder is often wrong here:
 //!   "cd src" when there is no "src" here,
 //!   "cat notes.md" from another project,
 //!   "git checkout old-branch" after that branch is gone,
@@ -19,16 +19,16 @@ const inList = @import("../menu/base.zig").inList;
 pub const Checker = struct {
     arena: Allocator,
     src: menu.Sources,
-    /// The alias the line starts with and what it stands for: "v" and "nvim".
-    /// Both empty when the line starts with a real command.
+    /// The alias at the start of the line and what it stands for, like "v" and "nvim".
+    /// Both are empty when there's no alias.
     alias: []const u8 = "",
     alias_text: []const u8 = "",
-    /// "cd name" can go to a folder that is not here: the shell has a cdpath,
-    /// or zoxide stands in for "cd". The shell tells us.
+    /// The shell has a cdpath, or zoxide in place of "cd".
+    /// Then "cd name" can go to a folder that isn't here.
     cd_anywhere: bool = false,
-    /// At most this many looks at the disk for one key press.
+    /// Max disk lookups per key press.
     budget: u8 = 24,
-    /// The rows for the place that was asked about last. Many guesses share one place.
+    /// The last rows we looked up. Many guesses need the same ones.
     memo_head: []const u8 = "",
     memo: menu.Menu = .{},
 
@@ -36,8 +36,7 @@ pub const Checker = struct {
         return .{ .ctx = self, .func = ok };
     }
 
-    /// The alias part of a line, when the shell told us what the line means.
-    /// `buffer` is the line as typed, `expanded` is the same with the alias written out.
+    /// `buffer` is the line as typed, `expanded` is the same line with the alias replaced.
     pub fn setAlias(self: *Checker, buffer: []const u8, expanded: []const u8) void {
         const word = buffer[0 .. std.mem.indexOfAny(u8, buffer, " \t") orelse buffer.len];
         const rest = buffer[word.len..];
@@ -59,7 +58,7 @@ pub const Checker = struct {
         if (c.where != .argument) return true;
         const word = c.partial;
         if (word.len == 0 or word[0] == '-') return true;
-        // The shell changes these words before the tool sees them. We can not know the result.
+        // The shell expands these, so we can't check them.
         if (std.mem.indexOfAny(u8, word, "$*?[]{}`\"'=<>()") != null) return true;
 
         const wants_folder = inList(&.{ "cd", "pushd", "rmdir" }, c.root);
@@ -72,13 +71,13 @@ pub const Checker = struct {
         return self.pathIsThere(line, word, wants_folder);
     }
 
-    /// A file or folder a tool is asked to read must be there.
+    /// A file that a tool should read has to exist.
     fn pathIsThere(self: *Checker, line: []const u8, word: []const u8, wants_folder: bool) bool {
         if (word[0] == '~' and !std.mem.startsWith(u8, word, "~/")) return true;
         if (!wants_folder) {
-            // "head -n 20 file": 20 is not a file. Only a word that looks like a path is checked.
+            // Only check words that look like a path. In "head -n 20 file", 20 isn't a file.
             if (std.mem.indexOfAny(u8, word, "/.") == null) return true;
-            // "https://site" and "notes.md:12" are more than a path.
+            // "https://site" and "notes.md:12" aren't plain paths.
             if (std.mem.indexOfScalar(u8, word, ':') != null) return true;
             // "--theme one.dark": the word can be the value of the flag before it.
             if (afterLongFlag(line[0 .. line.len - word.len])) return true;
@@ -98,16 +97,15 @@ pub const Checker = struct {
         return !wants_folder or st.kind == .directory;
     }
 
-    /// A name that comes from the project must be a name of this project:
-    /// a branch to switch to, a remote, an npm script.
+    /// Branches, remotes and npm scripts have to exist in this project.
     fn knownHere(self: *Checker, line: []const u8, c: specs.Context) Allocator.Error!bool {
         const word = c.partial;
         // Git reads these in its own way: "main..dev", "HEAD~2", "v1.2", "a:b".
         if (std.mem.indexOfAny(u8, word, ":~^@.") != null) return true;
-        // No branch names, and still fine: "HEAD", and the number of a commit.
+        // "HEAD" and commit hashes are fine too.
         if (std.mem.endsWith(u8, word, "HEAD") or looksLikeCommit(word)) return true;
         if (c.cmd != null and c.args == 1 and std.mem.eql(u8, c.root, "git") and std.mem.eql(u8, c.cmd.?.name, "push")) {
-            // "git push origin X": X is the branch the repo is on, nearly always.
+            // In "git push origin X", X is nearly always the current branch.
             const current = try menu.currentBranch(self.arena, self.src);
             return current.len == 0 or std.mem.startsWith(u8, current, word);
         }
@@ -116,10 +114,10 @@ pub const Checker = struct {
             self.memo = try menu.build(self.arena, self.src, head);
             self.memo_head = try self.arena.dupe(u8, head);
         }
-        // Nothing is known about this place.
+        // We don't know all the names here, so let it pass.
         if (!self.memo.exact) return true;
         if (hasWord(self.memo.items, word)) return true;
-        // Not among the first rows. Look closer. This also finds a file for "git checkout".
+        // Not in the first rows, so search for the word itself. This also finds files for "git checkout".
         const near = try menu.build(self.arena, self.src, line[0 .. line.len - 1]);
         return near.items.len >= menu.max_items or hasWord(near.items, word);
     }
@@ -140,7 +138,7 @@ fn afterLongFlag(head: []const u8) bool {
     return std.mem.startsWith(u8, text[at..], "--");
 }
 
-/// True for text like "3f2a9c1": the start of the number of a commit.
+/// True for text like "3f2a9c1", the start of a commit hash.
 fn looksLikeCommit(word: []const u8) bool {
     if (word.len < 7 or word.len > 40) return false;
     for (word) |ch| {
@@ -149,8 +147,8 @@ fn looksLikeCommit(word: []const u8) bool {
     return true;
 }
 
-/// Tools that read the files they are given. A file that is not there is no use to them.
-/// Not "open": it also takes apps and links. Not "unzip": it can name a folder to make.
+/// Tools that only read files, so the file has to exist.
+/// "open" isn't here because it also takes apps and links, and "unzip" can create a folder.
 const readers = [_][]const u8{
     "ls",     "ll", "la",   "eza", "lsd",  "tree", "cat",  "bat",  "less", "more", "head", "tail", "wc",
     "file",   "du", "stat", "vim", "nvim", "vi",   "nano", "code", "subl", "zed",  "rm",   "diff", "chmod",

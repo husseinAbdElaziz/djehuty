@@ -1,4 +1,4 @@
-//! Start of the unit tests. Each one sits next to its code as name.test.zig.
+//! The list of unit tests. A name.test.zig that isn't here never runs.
 //! Run them with: zig build test
 
 comptime {

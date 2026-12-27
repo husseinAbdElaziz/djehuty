@@ -1,5 +1,5 @@
 //! OpenAI chat completions API.
-//! The same code talks to LM Studio, Ollama, llama.cpp and other servers that copy this API.
+//! Also used for LM Studio, Ollama, llama.cpp and other servers with the same API.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -60,7 +60,7 @@ const Chunk = struct {
     } = null,
 };
 
-/// Handle one stream event. Returns true when the stream is done.
+/// Returns true when the stream is done.
 pub fn onEvent(stream: *http.Stream, event: sse.Event) anyerror!bool {
     if (std.mem.eql(u8, std.mem.trim(u8, event.data, " "), "[DONE]")) {
         stream.complete = true;

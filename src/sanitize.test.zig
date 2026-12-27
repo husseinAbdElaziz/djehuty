@@ -68,12 +68,12 @@ test "a letter that is cut at the very end is left out" {
 }
 
 test "bytes that are left over can not form a new control" {
-    // Take the inner mark away and the outer bytes would be C2 9B: the 8-bit ESC [.
+    // Without the inner mark the outer bytes would be C2 9B, the 8-bit ESC [.
     try expectClean("\xc2\xe2\x80\xaa\x9b2J", "2J");
     try expectClean("\xc2\xe2\x80\xe2\x80\xaa\xaa\x9b2J", "2J");
-    // The same for the "reverse the text" mark.
+    // The same for the text direction mark.
     try expectClean("\xe2\x80\xe2\x80\xae\xae", "");
-    // Bytes that are no letter at all.
+    // Broken UTF-8.
     try expectClean("a\xffb\x80c\xc0\xafd", "abcd");
 }
 

@@ -19,7 +19,7 @@ pub fn addSshHosts(list: *List, src: Sources, partial: []const u8) Allocator.Err
         const key = words.next() orelse continue;
         if (!std.ascii.eqlIgnoreCase(key, "host")) continue;
         while (words.next()) |host| {
-            // Patterns like "*.corp" are rules, not places to go.
+            // Skip patterns like "*.corp".
             if (!isSafe(host)) continue;
             if (extends(host, partial)) try list.add(.{ .kind = .host, .text = host, .desc = "ssh host" });
         }

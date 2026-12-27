@@ -23,7 +23,7 @@ test "default and xdg paths" {
     try std.testing.expectEqualStrings("/st/djehuty/history.tsv", p.history_file);
     try std.testing.expectEqualStrings("/tmp/x.sock", p.socket);
 
-    // A value that is not a full path is ignored.
+    // Relative paths are ignored.
     try env.put("XDG_CONFIG_HOME", "cfg");
     try env.put("XDG_STATE_HOME", "./st");
     try env.put("DJEHUTY_SOCKET", "x.sock");

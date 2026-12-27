@@ -20,7 +20,6 @@ pub const Parser = struct {
     /// True after an event was returned. The next call clears it first.
     emitted: bool = false,
 
-    /// One event may not be bigger than this.
     pub const max_event = 4 * 1024 * 1024;
 
     pub fn deinit(self: *Parser, gpa: Allocator) void {
@@ -41,7 +40,7 @@ pub const Parser = struct {
         try self.buf.appendSlice(gpa, bytes);
     }
 
-    /// Next full event, or null when more bytes are needed.
+    /// Null when we need more bytes.
     /// The slices are valid until the next call to `next` or `feed`.
     pub fn next(self: *Parser, gpa: Allocator) error{ OutOfMemory, EventTooLarge }!?Event {
         if (self.emitted) {
@@ -84,7 +83,7 @@ pub const Parser = struct {
                 self.name.clearRetainingCapacity();
                 try self.name.appendSlice(gpa, value);
             }
-            // "id" and "retry" are not needed.
+            // "id" and "retry" aren't needed.
         }
     }
 };

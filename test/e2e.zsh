@@ -11,12 +11,12 @@ DJ=${1:A}
 ROOT=${0:A:h:h}
 [[ -x $DJ ]] || { print "usage: zsh test/e2e.zsh <path-to-djehuty>"; exit 2 }
 
-# A short path: unix socket paths have a small size limit.
+# A short path, because unix socket paths have a small size limit.
 T=$(mktemp -d /tmp/dj-e2e.XXXXXX)
 export HOME=$T/home XDG_CONFIG_HOME=$T/cfg XDG_STATE_HOME=$T/st HISTFILE=$T/hist ZDOTDIR=$T/home
 export PATH=${DJ:h}:$PATH
 unset DJEHUTY_SOCKET ANTHROPIC_API_KEY OPENAI_API_KEY DJEHUTY_LAST_CMD DJEHUTY_LAST_EXIT DJEHUTY_SHELL
-# The test user has a zsh login. On CI the login shell is bash, and init would set up bash.
+# The test user logs in with zsh. The login shell on CI is bash, and init would set that up.
 export SHELL=${commands[zsh]}
 mkdir -p $HOME
 
@@ -26,12 +26,12 @@ bad()  { (( FAILED++ )); print -r -- "  FAIL  $1"; [[ -n ${2:-} ]] && print -r -
 # has <name> <text> <needle>
 has()  { [[ $2 == *$3* ]] && ok $1 || bad $1 $2 }
 hasnt() { [[ $2 != *$3* ]] && ok $1 || bad $1 $2 }
-# perm <path>: the mode of a file, like 600. The stat program has other flags on Linux.
+# perm <path>: the mode of a file, like 600. stat has other flags on Linux.
 zmodload -F zsh/stat b:zstat
 perm() { local -a m; zstat -A m -o +mode $1 && print -r -- ${m[1][-3,-1]} }
 
-# Linux has no Apple model and no Keychain. A few answers differ there.
-# It starts with no model at all, so its first tests also show that djehuty works without AI.
+# Linux has no Apple model and no Keychain, so a few answers differ there.
+# It starts without a model, so its first tests also check djehuty without AI.
 typeset -i LINUX=0
 DEFAULT_PROVIDER=apple
 if [[ $OSTYPE == linux* ]]; then
@@ -71,7 +71,7 @@ has "help lists commands" "$($DJ help)" "djehuty doctor"
 out=$($DJ nope 2>&1); (( $? == 1 )) && ok "unknown command fails" || bad "unknown command fails" $out
 has "init zsh prints the plugin" "$($DJ init zsh)" "_dj_on_redraw"
 $DJ version >&- 2>$T/closed.err; rc=$?
-[[ $rc == 1 && "$(<$T/closed.err)" == *"can not write the output"* ]] && ok "output that can not be written is an error" || bad "output that can not be written is an error" "rc=$rc $(<$T/closed.err)"
+[[ $rc == 1 && "$(<$T/closed.err)" == *"can't write the output"* ]] && ok "output that can not be written is an error" || bad "output that can not be written is an error" "rc=$rc $(<$T/closed.err)"
 zsh -n =($DJ init zsh) && ok "plugin has valid zsh syntax" || bad "plugin has valid zsh syntax"
 
 # ---------------------------------------------------------------- config
@@ -135,18 +135,18 @@ print "ref: refs/heads/main" > $T/proj/.git/HEAD
 has "menu lists package.json scripts" "$(cd $T/proj && $DJ suggest 'npm run ')" "menu: build  |  tsc -p ."
 has "flag suggestion" "$($DJ suggest 'git commit --am')" "ghost: end"
 has "no suggestion for nonsense" "$($DJ suggest 'qqqq')" $'ghost: \n'
-# A file can be named like an option. Taken as it is, "rm -rf" would not mean the file.
+# A file named like an option must not become one, like in "rm -rf".
 mkdir -p $T/odd; : > $T/odd/-rf; : > $T/odd/plain.txt
 has "a file named like an option gets ./ in front" "$(cd $T/odd && $DJ suggest 'cat ')" "menu: ./-rf  |  file"
-# The daemon reads its settings once. When the file is changed by hand it stops,
-# so the next daemon reads the new file. Else a privacy setting would wait for a restart.
+# The daemon reads its settings once, so it stops when the file changes.
+# Otherwise a privacy setting would wait for a restart.
 print '# changed by hand' >> $T/dotfile.yaml
 repeat 40; do $DJ daemon status >/dev/null 2>&1 || break; sleep 0.1; done
 $DJ daemon status >/dev/null 2>&1 && bad "the daemon stops when the config file is changed by hand" || ok "the daemon stops when the config file is changed by hand"
 $DJ daemon start
 
 # ---------------------------------------------------------------- context
-# A guess must fit the place the user is in. The history has lines from other places.
+# The history has lines from other folders. Only suggest what works here.
 print "context"
 print -r -- ': 1700000010:0;cd gone-folder
 : 1700000011:0;cd src
@@ -156,8 +156,8 @@ print -r -- ': 1700000010:0;cd gone-folder
 : 1700000015:0;mytool alpha --fast
 : 1700000016:0;mytool alpha --slow
 : 1700000017:0;mytool beta' >> $HISTFILE
-# Commands that were run in other folders, as the daemon stores them.
-# "make deep" is what is run in one folder. "make other" was run more lately, somewhere else.
+# Commands from other folders, in the daemon's format.
+# "make deep" belongs to one folder. "make other" is newer, but from somewhere else.
 mkdir -p $HOME/work/deep-project
 for i in 1 2 3; do
   print -r -- "$HOME/work/deep-project"$'\t'"make deep"$'\t'"77" >> $XDG_STATE_HOME/djehuty/history.tsv
@@ -207,14 +207,14 @@ $DJ ask hello there </dev/null 2>$T/head.err | head -c 4 >/dev/null; rc=$pipesta
 has "ask reads piped input" "$(print piped-text | $DJ ask review 2>&1)" "mock answer: review"
 has "the request has piped input" "$(tail -1 $T/requests.log)" "piped-text"
 has "explain uses the last command" "$(print 'fatal: boom' | DJEHUTY_LAST_CMD='git push' DJEHUTY_LAST_EXIT=1 $DJ explain 2>&1)" "mock answer: Command: git push"
-# A server on this machine is a port that anyone here can take. It gets no secrets.
+# Anyone on this machine can take a local port, so a local server gets no secrets.
 $DJ ask 'why does DB_PASSWORD=hunter2secret fail' >/dev/null 2>&1 </dev/null
 hasnt "a local server is not told a secret" "$(tail -1 $T/requests.log)" "hunter2secret"
 has "the secret is hidden, the rest is sent" "$(tail -1 $T/requests.log)" "DB_PASSWORD=[REDACTED]"
 has "doctor says who can listen on a local port" "$($DJ doctor 2>&1)" "another user of this machine"
 has "request uses the new API version" "$(tail -1 $T/requests.log)" '"anthropic-version": "2026-10-21"'
 hasnt "request has no temperature" "$(tail -1 $T/requests.log)" "temperature"
-# --rerun: the fresh result counts, not the exit code from before.
+# --rerun uses the new exit code and not the old one.
 has "explain --rerun sees that the command works now" "$(DJEHUTY_LAST_CMD=true DJEHUTY_LAST_EXIT=1 $DJ explain --rerun 2>&1 </dev/null)" "The last command worked"
 out=$(DJEHUTY_LAST_CMD=false DJEHUTY_LAST_EXIT=0 $DJ explain --rerun 2>&1 </dev/null)
 has "explain --rerun sees that the command fails now" $out "mock answer: Command: false"
@@ -228,13 +228,13 @@ if (( LINUX )); then
   # No Keychain on Linux: the key comes from the environment.
   has "missing key says how to fix it" $out "export MOCK_KEY="
   out=$(print 'some-key' | $DJ key set mock 2>&1); rc=$?
-  has "key set says keys are not stored" $out "keys are not stored on Linux"
+  has "key set says keys are not stored" $out "keys aren't stored on Linux"
   (( rc == 1 )) && ok "key set exits 1" || bad "key set exits 1" $rc
 else
   has "missing key says how to fix it" $out "djehuty key set mock"
   # This stops before the Keychain is asked.
   out=$(print 'two words' | $DJ key set mock 2>&1); rc=$?
-  has "a key with a space in it is refused" $out "does not look like an API key"
+  has "a key with a space in it is refused" $out "doesn't look like an API key"
   (( rc == 1 )) && ok "a refused key exits 1" || bad "a refused key exits 1" $rc
 fi
 has "server error is shown" "$($DJ ask FAIL 2>&1 </dev/null)" "overloaded_error"
@@ -259,7 +259,7 @@ $DJ config set providers.mock2.base_url http://127.0.0.1:$PORT/v1 >/dev/null
 
 # ---------------------------------------------------------------- a program as the model
 print "a program as the model"
-# Stands in for a tool like "claude -p": the prompt comes in, the answer goes out.
+# Works like "claude -p": the prompt comes in, the answer goes out.
 print -r -- '#!/bin/sh
 printf "program answer: "; tail -n 1' > $T/fakecli
 chmod +x $T/fakecli
@@ -269,7 +269,7 @@ $DJ config set provider fake >/dev/null
 has "a program can be the model" "$($DJ ask hello 2>&1 </dev/null)" "program answer: hello"
 has "doctor shows the program" "$($DJ doctor 2>&1)" "fakecli --flag"
 has "a program needs no key" "$($DJ key set fake 2>&1 </dev/null)" "needs no key"
-# A program may send the text anywhere. It is not told the folder.
+# A program can send the text anywhere, so it doesn't get the folder.
 $DJ config set providers.fake.command "tee $T/cmd-prompt.txt" >/dev/null
 $DJ cmd list files >/dev/null 2>&1
 has "cmd sends the request to the program" "$(<$T/cmd-prompt.txt)" "Request: list files"
@@ -323,7 +323,7 @@ wait_for "Show the working tree status" 3 && ok "the list shows under the prompt
 send $'\x15'
 
 # A prompt can show text that someone else wrote, like a git branch name.
-# That text must not run as a command when the width of the prompt is worked out.
+# Measuring the prompt must not run that text as a command.
 send "setopt promptsubst; DJ_BR='\$(print x > $T/pwned)'; PS1='\${DJ_BR} P> '"$'\n'
 PTY_OUT=""
 send 'git st'
@@ -333,7 +333,7 @@ sleep 0.3
 send $'\x15'
 send $'unsetopt promptsubst; PS1="P> "\n'
 
-# Text typed into "vared" is not a command line. It can be a password. It is not sent.
+# Text typed into "vared" can be a password, so it isn't sent.
 send $'vared -p "pw> " -c DJ_VAR\n'
 wait_for "pw> " 3
 PTY_OUT=""
@@ -350,7 +350,7 @@ sleep 0.3
 send $'\x01print -r -- picked: \x05\n'
 wait_for "picked: git stash" 3 && ok "arrow keys and Tab pick a row" || bad "arrow keys and Tab pick a row" $PTY_OUT
 
-# A shell alias is understood: "gst" is "git st" here.
+# Aliases work: "gst" is "git st" here.
 PTY_OUT=""
 send $'alias gg=git\n'
 sleep 0.3
@@ -366,7 +366,7 @@ send 'ggg st'
 wait_for "Show the working tree status" 3 && ok "an alias of an alias is followed" || bad "an alias of an alias is followed" $PTY_OUT
 send $'\x15'
 
-# Ctrl-C must take the list away, and the shell must go on.
+# Ctrl-C clears the menu, and the shell goes on.
 PTY_OUT=""
 send 'git st'
 wait_for "Stash changes" 3
@@ -383,7 +383,7 @@ wait_for "Stash changes" 3
 send $'\n'
 wait_for "typed-25-ok" 3 && ok "Enter runs the line when no row is picked" || bad "Enter runs the line when no row is picked" $PTY_OUT
 
-# Tab still completes the normal way when there is no list.
+# Tab still completes the normal way when there's no menu.
 PTY_OUT=""
 send $'print -r -- tab-$((6*7))-works; : zzzz-none\t\n'
 wait_for "tab-42-works" 3 && ok "Tab falls back when there is no list" || bad "Tab falls back when there is no list" $PTY_OUT
@@ -394,7 +394,7 @@ wait_for "--from-mock" 5 && ok "model suggestion appears after a pause" || bad "
 has "a model on this Mac is told what is in the folder" "$(grep 'zzcmd arg' $T/requests.log | tail -1)" "Files here: "
 send $'\x15'
 
-# A commit message: a model on this Mac reads the staged changes and writes it.
+# A commit message: a local model reads the staged changes and writes it.
 git init -q -b main $T/repo
 print 'first line' > $T/repo/notes.txt
 git -C $T/repo add . && git -C $T/repo -c user.name=e2e -c user.email=e2e@example.com commit -q -m 'first'
@@ -410,7 +410,7 @@ PTY_OUT=""
 send "git commit -m 'Sub"
 wait_for "ject from the mock'" 5 && ok "the message goes on from what is typed" || bad "the message goes on from what is typed" $PTY_OUT
 send $'\x15'
-# The subject is kept for these changes. A new prompt shows it again, and the model is not asked again.
+# The subject is cached, so a new prompt shows it again without asking the model.
 commit_asks() { grep -c 'subject line of a git commit' $T/requests.log }
 asked=$(commit_asks)
 send $'true\n'
@@ -419,7 +419,7 @@ send 'git commit -m "'
 wait_for 'Subject from the mock"' 5 && [[ $(commit_asks) == $asked ]] \
   && ok "the same changes are not sent to the model twice" || bad "the same changes are not sent to the model twice" "asked $(commit_asks), before $asked"
 send $'\x15'
-# The grey text of the history leads to a commit message: the subject is written before the user gets there.
+# The grey text leads to a commit message, so the subject is written ahead.
 PTY_OUT=""
 send $'git commit -m "old words" --dry-run\n'
 wait_for 'Changes to be committed' 5
@@ -436,15 +436,15 @@ send 'it -m "'
 wait_for 'Subject from the mock"' 5 && [[ $(commit_asks) == $asked ]] \
   && ok "the message written ahead is shown, with no second request" || bad "the message written ahead is shown, with no second request" "asked $(commit_asks), before $asked"
 send $'\x15'
-# The second line of a command: the daemon does not see the quote that is open.
-# Text from a model could close that quote, so there is none here.
+# On the second line of a command the daemon can't see the open quote.
+# Text from a model could close it, so there's none here.
 send $'print "open\n'
 wait_for "dquote>" 3
 PTY_OUT=""
 send 'git commit -m "'
 wait_for 'Subject from the mock' 1.5 && bad "no model text on the second line of a command" $PTY_OUT || ok "no model text on the second line of a command"
 send $'\x03'
-# Nothing is staged: there is nothing to write about, so the model is not asked.
+# Nothing is staged, so the model isn't asked.
 git -C $T/repo reset -q
 asked=$(grep -c 'subject line of a git commit' $T/requests.log)
 PTY_OUT=""
@@ -459,7 +459,7 @@ send 'show me the files'
 send $'\x07'
 wait_for "ls -la" 5 && ok "Ctrl-G turns English into a command" || bad "Ctrl-G turns English into a command" $PTY_OUT
 send $'\x15'
-# Enter pressed while the model thinks must not run a command that nobody has read.
+# Enter while the model is thinking must not run a command you didn't read.
 PTY_OUT=""
 send 'SLOW show me the files'
 send $'\x07'
@@ -503,7 +503,7 @@ wait_for 'print step-$((6*7))-two' 3 && ok "an empty line shows the usual next c
 PTY_OUT=""
 send $'\e[C\n'
 wait_for "step-42-two" 3 && ok "Right arrow takes the next command" || bad "Right arrow takes the next command" $PTY_OUT
-# What was taken is counted. That line had 23 letters, and all of them came from the guess.
+# That line had 23 letters, and all of them came from the guess.
 send $'print sync-$((5+5))\n'
 wait_for "sync-10" 3
 sleep 0.2
@@ -512,7 +512,7 @@ counts=$(<$T/st/djehuty/stats.tsv)
 hasnt "the counts hold numbers, not commands" "$counts" "step"
 has "stats shows what was typed for the user" "$($DJ stats 1 2>&1)" "next command"
 has "stats says no when asked for too many days" "$($DJ stats 1000 2>&1)" "not a number of days"
-# The last line again, with one word changed: it ends the same way.
+# The last line with one word changed ends the same way.
 send $'print reuse-one --with $((40+2))\n'
 wait_for "reuse-one --with 42" 3
 PTY_OUT=""
@@ -533,7 +533,7 @@ sleep 0.2
 has "a command is stored with the folder it was typed in" "$(<$XDG_STATE_HOME/djehuty/history.tsv)" "$PWD"$'\t'"cd $T/proj"$'\t'
 send $'cd -\n'
 
-# The daemon dies while the shell is open. The shell must not care.
+# The shell keeps working when the daemon dies.
 $DJ daemon stop >/dev/null
 PTY_OUT=""
 send 'echo typed-while-down'
@@ -578,7 +578,7 @@ PTY_OUT=""
 zpty -b sh "TERM=xterm-256color zsh -i"
 send $'print ready-$((5+5))\n'
 wait_for "ready-10" 5
-# The wizard stopped the daemon. The plugin wakes it when the shell starts.
+# The setup stopped the daemon, and the plugin starts it again with the shell.
 for i in {1..30}; do $DJ daemon status >/dev/null 2>&1 && break; sleep 0.1; done
 has "a new shell wakes the daemon" "$($DJ daemon status 2>&1)" "Running"
 PTY_OUT=""
@@ -600,7 +600,7 @@ EOS
 out=$(zsh -f -i $T/inject.zsh ${PLUGIN:-$ROOT/shell/djehuty.zsh} $T 2>&1 </dev/null)
 has "text from the socket is never run as code" "$out" "safe"
 
-# How the plugin reads the daemon's answers. No daemon is needed for this.
+# How the plugin reads the daemon's answers. This doesn't need a daemon.
 cat > $T/plug.zsh <<'EOS'
 source $1 2>/dev/null
 whence _dj_on_data >/dev/null || { print NOT-LOADED; exit }
@@ -610,7 +610,7 @@ LINES=40 COLUMNS=100
 check() {
   local fd
   local -a rows
-  # The length of the word is a number from the socket too.
+  # The length of the word comes from the socket too.
   _DJ_SEQ=5; BUFFER=x; CURSOR=1
   exec {fd}<<<$'s\t5\t\t\t\tpsvar[$(touch pwned2)]\tf\tx\t\t'
   _dj_on_data $fd
@@ -620,22 +620,22 @@ check() {
   exec {fd}<<<$'s\t6\t\t\t\t3\tf\trésumé.txt\t\tfile'
   _dj_on_data $fd; _dj_insert 1
   print -r -- "insert:[$BUFFER]"
-  # An old answer and a new one in one read. Escapes are undone.
+  # An old answer and a new one in one read, with escapes.
   _DJ_SEQ=7; BUFFER='git st'; CURSOR=$#BUFFER; _DJ_GHOST=""
   exec {fd}<<<$'s\t6\told\thistory\t\ns\t7\tatus\thistory\t\t2\ts\tstatus\t\ta\\\\b\\tc'
   _dj_on_data $fd
   print -r -- "two:[$_DJ_GHOST][${_DJ_LIST[1]//$'\x02'/|}]"
-  # The answer of today: one field for each row.
+  # The new format: one field per row.
   _DJ_SEQ=11; BUFFER='git st'; CURSOR=$#BUFFER; _DJ_GHOST=""
   exec {fd}<<<$'s\t11\tatus\thistory\tp\t2\ts\x02status\x02\x02a\\\\b\\tc\ts\x02stash\x02\x02'
   _dj_on_data $fd
   print -r -- "rows:[$_DJ_GHOST][$#_DJ_LIST][${_DJ_LIST[1]//$'\x02'/|}]"
-  # One more letter: the rows that do not fit any more go away at once.
+  # After one more letter, the rows that don't fit go away right away.
   _dj_filter "stat"; print -r -- "kept:[$#_DJ_LIST][${${_DJ_LIST[1]#*$'\x02'}%%$'\x02'*}]"
-  # A folder somewhere else stays when the letters are anywhere in its name.
+  # A folder in another place matches anywhere in its name.
   _DJ_LIST=($'d\x02work-here/\x02\x02folder' $'j\x02~/far/Work-a/\x02Work-a/\x02~/far' $'j\x02~/x/other/\x02other/\x02~/work' $'F\x02wor\x02\x02file')
   _dj_filter "wor"; print -r -- "jump:[${(j:,:)${(@)${(@)_DJ_LIST#*$'\x02'}%%$'\x02'*}}]"
-  # Letters that mean something in a pattern are just letters here.
+  # Pattern characters are just letters here.
   _DJ_LIST=($'F\x02a\\ b.txt\x02a b.txt\x02file' $'F\x02a*c\x02\x02file' $'F\x02abc\x02\x02file')
   _dj_filter 'a\ '; print -r -- "odd1:[$#_DJ_LIST]"
   _DJ_LIST=($'F\x02a[1].txt\x02\x02file' $'F\x02a*c\x02\x02file' $'F\x02abc\x02\x02file')
@@ -644,7 +644,7 @@ check() {
   functions[_dj_send_real]=$functions[_dj_send]
   _dj_send() { print -r -- "asks:[${1##*$'\t'}]" }
   _dj_clear_all; BUFFER='cd pro'; CURSOR=$#BUFFER
-  # The editor says where it is: "start" is the first line of a command.
+  # "start" means the first line of a command.
   CONTEXT=start
   _dj_on_init; _DJ_SEEN=""; _dj_redraw
   cdpath=(/tmp); _dj_on_init; _DJ_SEEN=""; _dj_redraw; cdpath=()
@@ -654,14 +654,14 @@ check() {
   CONTEXT=start
   _dj_on_init
   functions[_dj_send]=$functions[_dj_send_real]
-  # A line that comes in two parts must not make the shell wait.
+  # A line in two parts must not make the shell wait.
   _dj_clear_all; _DJ_SEQ=8; BUFFER=ls; CURSOR=2
-  # The second part is sent only after the first one was read. No timing is involved.
+  # Send the second part only after the first one was read, so timing doesn't matter.
   exec {fd}< <(printf 's\t8\t -'; repeat 500 { [[ -e go ]] && break; sleep 0.02 }; printf 'la\thistory\t\n')
   _dj_on_data $fd; print -r -- "part1:[$_DJ_GHOST]"
   : > go
   _dj_on_data $fd; print -r -- "part2:[$_DJ_GHOST]"
-  # Ctrl-G puts a command on the line. A late answer for the old text must not show after it.
+  # After Ctrl-G put a command on the line, a late answer for the old text must not show.
   mkdir fakebin; print -r -- $'#!/bin/sh\necho "ls -la"' > fakebin/djehuty; chmod +x fakebin/djehuty
   _dj_clear_all; _DJ_SEQ=10; BUFFER='list all files'; CURSOR=$#BUFFER
   PATH=$PWD/fakebin:$PATH _dj_translate
@@ -693,8 +693,8 @@ has "the rest of the answer completes it" "$out" "part2:[ -la]"
 has "a late answer does not show after Ctrl-G" "$out" "late:[ls -la][]"
 has "wide letters keep the list box even" "$out" "box-even"
 
-# The plugin and the program must look for the socket in the same place.
-# No djehuty in PATH here, so sourcing the plugin starts nothing.
+# The plugin and the binary must use the same socket path.
+# There's no djehuty in PATH here, so sourcing the plugin starts nothing.
 out=$(XDG_STATE_HOME=rel/st DJEHUTY_SOCKET=rel.sock PATH=/usr/bin:/bin zsh -f -i -c "source ${PLUGIN:-$ROOT/shell/djehuty.zsh} 2>/dev/null; print -r -- \$_DJ_SOCK" 2>/dev/null </dev/null)
 [[ $out == $HOME/.local/state/djehuty/daemon.sock ]] && ok "a socket path that is not a full path is ignored" || bad "a socket path that is not a full path is ignored" $out
 
@@ -706,12 +706,12 @@ has "init bash prints the plugin" "$($DJ init bash)" "_dj_precmd"
 bash -n =($DJ init bash) && ok "bash plugin has valid syntax" || bad "bash plugin has valid syntax"
 out=$($DJ init fish 2>&1); (( $? == 1 )) && ok "a shell we do not know is refused" || bad "a shell we do not know is refused" $out
 
-# bash has no sockets. Its plugin runs these two commands.
+# bash has no sockets, so its plugin runs these two commands.
 $DJ daemon start
 $DJ record 0 $T/proj 4242 'bashtool --from-record'
 sleep 0.2
 has "record stores a command" "$(<$XDG_STATE_HOME/djehuty/history.tsv)" "$T/proj"$'\t'"bashtool --from-record"$'\t'"4242"
-# The plugin pipes the text in, so "ps" does not show it. The form above is the one of an older plugin.
+# The plugin pipes the text in, so "ps" doesn't show it. An older plugin uses the form above.
 print -rn -- 'pipetool --from-pipe' | $DJ record 0 $T/proj 4242
 sleep 0.2
 has "record takes a piped command" "$(<$XDG_STATE_HOME/djehuty/history.tsv)" "$T/proj"$'\t'"pipetool --from-pipe"$'\t'"4242"
@@ -743,7 +743,7 @@ fi
 BASH_RC=.bash_profile
 (( LINUX )) && BASH_RC=.bashrc
 mkdir -p $T/bhome $T/oldbash $T/newbash
-# init asks bash for its version. The real one is too old on a Mac, so these two only print one.
+# init checks the bash version, and the one on a Mac is too old. These two only print one.
 print -r -- $'#!/bin/sh\necho 3 2' > $T/oldbash/bash
 print -r -- $'#!/bin/sh\necho 5 2' > $T/newbash/bash
 chmod +x $T/oldbash/bash $T/newbash/bash
@@ -768,7 +768,7 @@ has "doctor says when bash is too old" "$(SHELL=$T/oldbash/bash HOME=$T/bhome ZD
 typeset -i BASH_NEW=0
 bash -c '(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) ))' 2>/dev/null && BASH_NEW=1
 if (( ! BASH_NEW )); then
-  # An old bash, like the one on a Mac: the plugin does nothing and prints nothing.
+  # With an old bash, like on a Mac, the plugin does nothing and prints nothing.
   out=$(bash --noprofile --norc -i -c 'eval "$(djehuty init bash)"; echo "end[${_DJ_LOADED-}][${PROMPT_COMMAND-}][${PS0-}]"' 2>&1 </dev/null)
   [[ ${out//bash: no job control in this shell$'\n'/} == "end[][][]" ]] && ok "an old bash loads nothing and stays quiet" || bad "an old bash loads nothing and stays quiet" $out
   print -r -- "  skip  interactive bash: it needs bash 4.4, this is $(bash -c 'echo $BASH_VERSION')"
@@ -807,7 +807,7 @@ else
   send $'djehuty explain\n'
   wait_for "mock answer: Command: false" 5 && ok "bash: explain knows the last command" || bad "bash: explain knows the last command" $PTY_OUT
   has "the model is told that the shell is bash" "$(tail -1 $T/requests.log)" "with bash"
-  # The second "false" is a repeat. bash doesn't keep it, so the last command is a guess.
+  # bash doesn't keep the second "false", so the last command is a guess.
   send $'false\n'
   send $'false\n'
   PTY_OUT=""
@@ -831,7 +831,7 @@ else
   wait_for "ls -la" 5 && ok "bash: Ctrl-G turns English into a command" || bad "bash: Ctrl-G turns English into a command" $PTY_OUT
   has "the model is asked for a bash command" "$(tail -1 $T/requests.log)" "one shell command for bash"
   send $'\x15'
-  # Enter pressed while the model thinks must not run a command that nobody has read.
+  # Enter while the model is thinking must not run a command you didn't read.
   PTY_OUT=""
   send 'SLOW show me the files'
   send $'\x07'
@@ -847,40 +847,38 @@ else
   wait_for "model crashed" 5 && [[ $PTY_OUT != *"djehuty: djehuty:"* ]] && ok "bash: Ctrl-G shows an error once" || bad "bash: Ctrl-G shows an error once" $PTY_OUT
   send $'\x15'
 
-  if (( LINUX )); then
-    [[ $(perm $XDG_STATE_HOME/djehuty/live.so) == 600 ]] && ok "bash: the library is private to the user" || bad "bash: the library is private to the user"
-    PTY_OUT=""
-    send 'echo bash-r'
-    wait_for 'an-$((1+1))' 3 && ok "bash: grey text while typing" || bad "bash: grey text while typing" $PTY_OUT
-    PTY_OUT=""
-    send $'\n'
-    wait_for $'\rbash-r\r' 3 && ok "bash: Enter runs the line as typed" || bad "bash: Enter runs the line as typed" $PTY_OUT
-    PTY_OUT=""
-    send 'echo bash-r'
-    wait_for 'an-$((1+1))' 3
-    send $'\e[C'
-    send $'\n'
-    wait_for "bash-ran-2" 3 && ok "bash: Right arrow takes the grey text" || bad "bash: Right arrow takes the grey text" $PTY_OUT
-    PTY_OUT=""
-    send 'git statu'
-    wait_for "Show the working tree status" 3 && ok "bash: the list shows while typing" || bad "bash: the list shows while typing" $PTY_OUT
-    send $'\t'
-    send $'--short\n'
-    wait_for "not a git repository" 3 && ok "bash: Tab takes the first row" || bad "bash: Tab takes the first row" $PTY_OUT
-    PTY_OUT=""
-    send 'mybash-never-typed'
-    wait_for " --from-mock" 5 && ok "bash: a late answer of the model shows up" || bad "bash: a late answer of the model shows up" $PTY_OUT
-    has "bash: the model is told which shell it is" "$(grep 'You complete a' $T/requests.log | tail -1)" "complete a bash command line"
-    send $'\x15'
-    print 'line-staged-for-bash' >> $T/repo/notes.txt
-    git -C $T/repo add .
-    send "cd $T/repo"$'\n'
-    PTY_OUT=""
-    send 'git commit -m "'
-    wait_for 'Subject from the mock"' 5 && ok "bash: a commit message is written" || bad "bash: a commit message is written" $PTY_OUT
-    send $'\x03'
-    send "cd $T/bhome"$'\n'
-  fi
+  [[ $(perm $XDG_STATE_HOME/djehuty/live.so) == 600 ]] && ok "bash: the library is private to the user" || bad "bash: the library is private to the user"
+  PTY_OUT=""
+  send 'echo bash-r'
+  wait_for 'an-$((1+1))' 3 && ok "bash: grey text while typing" || bad "bash: grey text while typing" $PTY_OUT
+  PTY_OUT=""
+  send $'\n'
+  wait_for $'\rbash-r\r' 3 && ok "bash: Enter runs the line as typed" || bad "bash: Enter runs the line as typed" $PTY_OUT
+  PTY_OUT=""
+  send 'echo bash-r'
+  wait_for 'an-$((1+1))' 3
+  send $'\e[C'
+  send $'\n'
+  wait_for "bash-ran-2" 3 && ok "bash: Right arrow takes the grey text" || bad "bash: Right arrow takes the grey text" $PTY_OUT
+  PTY_OUT=""
+  send 'git statu'
+  wait_for "Show the working tree status" 3 && ok "bash: the list shows while typing" || bad "bash: the list shows while typing" $PTY_OUT
+  send $'\t'
+  send $'--short\n'
+  wait_for "not a git repository" 3 && ok "bash: Tab takes the first row" || bad "bash: Tab takes the first row" $PTY_OUT
+  PTY_OUT=""
+  send 'mybash-never-typed'
+  wait_for " --from-mock" 5 && ok "bash: a late answer of the model shows up" || bad "bash: a late answer of the model shows up" $PTY_OUT
+  has "bash: the model is told which shell it is" "$(grep 'You complete a' $T/requests.log | tail -1)" "complete a bash command line"
+  send $'\x15'
+  print 'line-staged-for-bash' >> $T/repo/notes.txt
+  git -C $T/repo add .
+  send "cd $T/repo"$'\n'
+  PTY_OUT=""
+  send 'git commit -m "'
+  wait_for 'Subject from the mock"' 5 && ok "bash: a commit message is written" || bad "bash: a commit message is written" $PTY_OUT
+  send $'\x03'
+  send "cd $T/bhome"$'\n'
 
   # The daemon dies while the shell is open. The next command brings it back.
   $DJ daemon stop >/dev/null
@@ -894,18 +892,16 @@ else
   send $'exit\n'
   zpty -d sh
 
-  if (( LINUX )); then
-    PTY_OUT=""
-    zpty -e -b sh "TERM=xterm-256color HOME=$T/bhome DJEHUTY_LIVE=0 HISTFILE=$T/bash_hist bash --noprofile --rcfile $T/bhome/$BASH_RC -i"
-    send $'PS1="B> "; echo loaded-${_DJ_LOADED-no}\n'
-    wait_for "loaded-1" 5
-    PTY_OUT=""
-    send 'echo bash-r'
-    wait_for 'an-$((1+1))' 1 && bad "bash: DJEHUTY_LIVE=0 turns the grey text off" $PTY_OUT || ok "bash: DJEHUTY_LIVE=0 turns the grey text off"
-    send $'\eg'
-    wait_for 'an-$((1+1))' 3 && ok "bash: and Alt-G still works" || bad "bash: and Alt-G still works" $PTY_OUT
-    zpty -d sh
-  fi
+  PTY_OUT=""
+  zpty -e -b sh "TERM=xterm-256color HOME=$T/bhome DJEHUTY_LIVE=0 HISTFILE=$T/bash_hist bash --noprofile --rcfile $T/bhome/$BASH_RC -i"
+  send $'PS1="B> "; echo loaded-${_DJ_LOADED-no}\n'
+  wait_for "loaded-1" 5
+  PTY_OUT=""
+  send 'echo bash-r'
+  wait_for 'an-$((1+1))' 1 && bad "bash: DJEHUTY_LIVE=0 turns the grey text off" $PTY_OUT || ok "bash: DJEHUTY_LIVE=0 turns the grey text off"
+  send $'\eg'
+  wait_for 'an-$((1+1))' 3 && ok "bash: and Alt-G still works" || bad "bash: and Alt-G still works" $PTY_OUT
+  zpty -d sh
 fi
 # The next part needs a daemon.
 $DJ daemon start
@@ -920,12 +916,12 @@ if zsocket $XDG_STATE_HOME/djehuty/daemon.sock; then
   print -r -u $fd -- $'s\t9\t/tmp\tgit st'
   IFS= read -r -t 2 -u $fd line
   has "daemon ignores bad lines and answers the good one" $line $'s\t9\tatus'
-  # Three key presses that arrive together: only the newest gets an answer.
+  # Three key presses at once: only the newest gets an answer.
   print -r -u $fd -- $'s\t21\t/tmp\tgit s\ns\t22\t/tmp\tgit st\ns\t23\t/tmp\tgit sta'
-  # A late model answer to the line before may come first. Step over it.
+  # A late model answer for the line before can come first, so skip it.
   while IFS= read -r -t 2 -u $fd line && [[ $line != $'s\t2'* ]]; do :; done
   has "lines typed over are skipped" $line $'s\t23\ttus'
-  # One huge line must not crash it. The daemon hangs up on us, so ignore SIGPIPE.
+  # A huge line must not crash it. The daemon hangs up on us, so ignore SIGPIPE.
   trap '' PIPE
   print -r -u $fd -- "s"$'\t'"1"$'\t'"/tmp"$'\t'"${(l:200000::x:)}" 2>/dev/null
   exec {fd}>&-

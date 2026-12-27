@@ -1,4 +1,4 @@
-//! The shell plugins. They are built into the program and copied to disk for the shells.
+//! The shell plugins. They are inside the binary, and we copy them to disk for the shells.
 
 const std = @import("std");
 const Io = std.Io;
@@ -14,17 +14,15 @@ pub fn script(shell: Shell) []const u8 {
     };
 }
 
-/// The library for live suggestions in bash. Empty on a Mac.
+/// The library for live suggestions in bash.
 const live = @embedFile("live.so");
-pub const has_live = live.len > 0;
 
-/// Keep the copies on disk the same as the ones inside this program.
-/// After an upgrade the next shell gets the new plugin.
+/// Updates the copies on disk, so the next shell gets the new plugin after an upgrade.
 pub fn write(io: Io, paths: *const Paths, gpa: Allocator) !void {
-    // Shells source these files. Never write them into a folder that is not ours.
+    // Shells source these files, so the folder must be ours.
     try paths.makeStateDir(io);
-    // Before the bash plugin, which loads it.
-    if (has_live) try writeOne(io, paths.live_file, live, gpa);
+    // Goes first, because the bash plugin loads it.
+    try writeOne(io, paths.live_file, live, gpa);
     for (std.enums.values(Shell)) |shell| try writeOne(io, paths.pluginFile(shell), script(shell), gpa);
 }
 
@@ -40,7 +38,7 @@ fn writeOne(io: Io, path: []const u8, text: []const u8, gpa: Allocator) !void {
     });
     defer file.deinit(io);
     try file.file.writePositionalAll(io, text, 0);
-    // On the disk before it gets its name: a power cut must not leave half a file.
+    // Sync before the rename, so a power cut can't leave half a file.
     try file.file.sync(io);
     try file.replace(io);
 }

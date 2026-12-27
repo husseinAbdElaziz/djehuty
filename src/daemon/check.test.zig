@@ -26,7 +26,7 @@ const Fixture = struct {
         try self.tmp.dir.writeFile(testing.io, .{ .sub_path = path, .data = data });
     }
 
-    /// The user is in the test folder. It is their home folder too.
+    /// The test folder is the current folder and also the home folder.
     fn checker(self: *Fixture) Checker {
         return .{ .arena = self.arena.allocator(), .src = .{ .io = testing.io, .cwd = self.root, .home = self.root } };
     }
@@ -48,16 +48,16 @@ test "cd wants a folder that is here" {
     try testing.expect(ok(&c, "cd ~/src"));
     try testing.expect(!ok(&c, "cd gone"));
     try testing.expect(!ok(&c, "cd ~/gone"));
-    // A file is not a folder.
+    // A file isn't a folder.
     try testing.expect(!ok(&c, "cd notes.md"));
-    // The shell works these out itself. We can not know the result.
+    // The shell expands these, so we can't check them.
     try testing.expect(ok(&c, "cd -"));
     try testing.expect(ok(&c, "cd $HOME/gone"));
     try testing.expect(ok(&c, "cd ~other"));
     // No word to check yet.
     try testing.expect(ok(&c, "cd "));
 
-    // With a cdpath, or zoxide as "cd", a name can lead to a folder somewhere else.
+    // With cdpath or zoxide the folder can be somewhere else.
     c.cd_anywhere = true;
     try testing.expect(ok(&c, "cd gone"));
     try testing.expect(!ok(&c, "rmdir gone"));
@@ -75,16 +75,16 @@ test "a tool that reads files wants them to be there" {
     try testing.expect(ok(&c, "vim src/main.zig"));
     try testing.expect(!ok(&c, "cat other.md"));
     try testing.expect(!ok(&c, "vim lib/main.zig"));
-    // Only a word that looks like a path is checked: "20" is not a file.
+    // Only check words that look like a path.
     try testing.expect(ok(&c, "head -n 20"));
     try testing.expect(ok(&c, "cat *.md"));
-    // A flag in front changes nothing.
+    // A flag in between doesn't matter.
     try testing.expect(!ok(&c, "cat -n other.md"));
-    // Other tools may make the file, or mean something else by the word.
+    // Other tools may create the file.
     try testing.expect(ok(&c, "touch other.md"));
     try testing.expect(ok(&c, "echo other.md"));
     try testing.expect(ok(&c, "open other.md"));
-    // More than a path: a place in a file, a link, the value of a flag, text the shell works out.
+    // These aren't plain paths: file:line, a link, a flag value, shell expansion.
     try testing.expect(ok(&c, "code other.md:12"));
     try testing.expect(ok(&c, "code https://example.com/x.html"));
     try testing.expect(ok(&c, "bat --theme one.dark"));
@@ -101,7 +101,7 @@ test "an alias is checked as the command it stands for" {
 
     try testing.expect(ok(&c, "v notes.md"));
     try testing.expect(!ok(&c, "v other.md"));
-    // Another command that only starts with the same letter is not the alias.
+    // "vv" isn't the alias "v".
     try testing.expect(ok(&c, "vv other.md"));
 }
 
@@ -116,14 +116,14 @@ test "git names must be names of this repo" {
     var c = f.checker();
 
     try testing.expect(ok(&c, "git checkout main"));
-    // The start of a branch name is fine too: the grey text grows piece by piece.
+    // Half a branch name is fine, the grey text grows piece by piece.
     try testing.expect(ok(&c, "git checkout feat/"));
     try testing.expect(ok(&c, "git checkout feat/login"));
     try testing.expect(!ok(&c, "git checkout old-branch"));
     try testing.expect(!ok(&c, "git switch old-branch"));
-    // A file or folder can be checked out too.
+    // You can check out a file or folder too.
     try testing.expect(ok(&c, "git checkout src"));
-    // Not a plain name: we can not know.
+    // Not a plain branch name, so we can't tell.
     try testing.expect(ok(&c, "git checkout HEAD~2"));
     try testing.expect(ok(&c, "git checkout v1.2"));
     try testing.expect(ok(&c, "git checkout 3f2a9c1"));
@@ -131,12 +131,12 @@ test "git names must be names of this repo" {
 
     try testing.expect(ok(&c, "git push origin"));
     try testing.expect(!ok(&c, "git push upstream"));
-    // The branch to push is the one the repo is on.
+    // You push the branch you're on.
     try testing.expect(ok(&c, "git push origin feat/login"));
     try testing.expect(!ok(&c, "git push origin main"));
     // Pulling another branch into this one is normal.
     try testing.expect(ok(&c, "git pull origin main"));
-    // Other git commands are not checked.
+    // We don't check other git commands.
     try testing.expect(ok(&c, "git commit -m old-branch"));
 }
 
@@ -144,7 +144,7 @@ test "outside a repo nothing is known about git names" {
     var f = try Fixture.init();
     defer f.deinit();
     var c = f.checker();
-    // The test folder itself can sit inside a repo. The top folder never does.
+    // The test folder can be inside a repo, "/" never is.
     c.src.cwd = "/";
     try testing.expect(ok(&c, "git checkout anything"));
     try testing.expect(ok(&c, "git push origin anything"));
@@ -154,7 +154,7 @@ test "an npm script must be in this package.json" {
     var f = try Fixture.init();
     defer f.deinit();
     var c = f.checker();
-    // No package.json here: we can not know.
+    // No package.json here, so we can't tell.
     try testing.expect(ok(&c, "npm run deploy"));
 
     try f.write("package.json", "{\"scripts\":{\"build\":\"tsc\",\"dev\":\"vite\"}}");
@@ -173,6 +173,6 @@ test "one key press looks at the disk only so many times" {
     defer f.deinit();
     var c = f.checker();
     for (0..24) |_| try testing.expect(!ok(&c, "cd gone"));
-    // After that a guess is let through without a look.
+    // Out of budget, so guesses pass without a check.
     try testing.expect(ok(&c, "cd gone"));
 }

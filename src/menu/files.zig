@@ -11,7 +11,7 @@ const words = @import("shell_words.zig");
 
 pub fn addPaths(list: *List, src: Sources, partial: []const u8, folders_only: bool) Allocator.Error!void {
     const arena = list.arena;
-    // "$HOME/x", "*.txt", "$(...)": the shell changes these. We can not know the result.
+    // The shell expands "$HOME/x", "*.txt" and "$(...)", so we can't list them.
     if (std.mem.indexOfAny(u8, partial, "$*?`") != null) return;
     if (std.mem.eql(u8, partial, "~")) return;
 
@@ -35,7 +35,7 @@ pub fn addPaths(list: *List, src: Sources, partial: []const u8, folders_only: bo
     var found: std.ArrayList(Found) = .empty;
     for (entries) |entry| {
         const name = entry.name;
-        // Hidden files show only when the user asks for them with a dot.
+        // Only show hidden files after a dot.
         if (name[0] == '.' and (prefix.len == 0 or prefix[0] != '.')) continue;
         if (!std.ascii.startsWithIgnoreCase(name, prefix)) continue;
         if (words.hasControl(name)) continue;
@@ -54,7 +54,7 @@ pub fn addPaths(list: *List, src: Sources, partial: []const u8, folders_only: bo
         try text.appendSlice(arena, typed_dir);
         if (typed_dir.len == 0) try words.escapeHere(arena, &text, f.name) else try words.escape(arena, &text, f.name);
         if (f.is_dir) try text.append(arena, '/');
-        // Typed in full already: nothing to add.
+        // Already typed in full.
         if (std.mem.eql(u8, text.items, partial)) continue;
         const display = if (f.is_dir) try std.fmt.allocPrint(arena, "{s}/", .{f.name}) else f.name;
         try list.add(.{ .kind = if (f.is_dir) .folder else .file, .text = text.items, .display = display, .desc = if (f.is_dir) "folder" else "file" });

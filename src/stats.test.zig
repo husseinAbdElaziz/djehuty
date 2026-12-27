@@ -9,9 +9,9 @@ test "what the user took is counted per day" {
 
     // A line of 20 letters: 12 came from the history, the model was shown and not taken.
     try s.add(gpa, 100, "20", "history:1:12,ai:1:0");
-    // The next line: a row of the list gave 5 letters.
+    // The next line: a menu row gave 5 letters.
     try s.add(gpa, 100, "10", "list:0:5");
-    // A line with no help at all still counts as a line.
+    // A line without any help still counts.
     try s.add(gpa, 100, "7", "");
 
     const day = s.total(100, 1);
@@ -34,7 +34,7 @@ test "odd numbers from the shell do no harm" {
     // More letters taken than the line has: the user deleted some again.
     try s.add(gpa, 100, "10", "history:1:8,next:1:8");
     try testing.expectEqual(10, s.total(100, 1).taken());
-    // Not a number, an empty line, a source we do not know.
+    // Not a number, an empty line, a source we don't know.
     try s.add(gpa, 100, "many", "history:1:3");
     try s.add(gpa, 100, "0", "history:1:3");
     try s.add(gpa, 100, "5", "magic:1:3,history:x:y,:::,ai");
@@ -66,7 +66,7 @@ test "the counts go to a file and come back" {
     defer gpa.free(again);
     try testing.expectEqualStrings(text, again);
 
-    // A broken file gives what can be read.
+    // Read what we can from a broken file.
     var broken = try stats.Stats.parse(gpa, "not a day\n\n105\t2\t30\thistory:1:1:4\tfuture:9:9:9\n106\n");
     defer broken.deinit(gpa);
     try testing.expectEqual(1, broken.days.items.len);
@@ -78,12 +78,12 @@ test "a file with huge numbers does no harm" {
     const huge = "\t4294967295\t18446744073709551615\thistory:4294967295:4294967295:18446744073709551615\n";
     var s = try stats.Stats.parse(gpa, "100" ++ huge ++ "101" ++ huge ++ "4294967295" ++ huge);
     defer s.deinit(gpa);
-    // The sums stop at the biggest number. Nothing fails.
+    // Sums stop at the biggest number and don't fail.
     const all = s.total(101, 90);
     try testing.expectEqual(std.math.maxInt(u32), all.lines);
     try testing.expectEqual(std.math.maxInt(u64), all.letters);
     try testing.expectEqual(std.math.maxInt(u64), all.taken());
-    // The last day in the file is far away. Counting goes on in it.
+    // The last day in the file is in the future, so we keep counting in it.
     try s.add(gpa, 102, "10", "history:1:5");
     try testing.expectEqual(3, s.days.items.len);
     _ = s.total(4294967295, 90);
@@ -101,11 +101,11 @@ test "a span of days, and old days go" {
     try testing.expectEqual(1, s.total(106, 1).lines);
     try testing.expectEqual(2, s.total(106, 7).lines);
     try testing.expectEqual(3, s.total(106, 8).lines);
-    // A clock that went back counts into the newest day.
+    // When the clock goes back, count into the newest day.
     try s.add(gpa, 50, "10", "");
     try testing.expectEqual(2, s.total(106, 1).lines);
 
-    // After 90 days a day is dropped.
+    // Days older than 90 days are dropped.
     try s.add(gpa, 99 + stats.keep_days, "10", "");
     try testing.expectEqual(104, s.days.items[0].day);
     try s.add(gpa, 500, "10", "");

@@ -54,7 +54,7 @@ test "flags" {
     var r = completeIn(&test_cmds, "git commit --a");
     try std.testing.expectEqualStrings("mend", r.ghost);
     try std.testing.expectEqual(@as(usize, 2), r.hint_count);
-    // One dash is too little for a ghost, but hints are shown.
+    // One dash isn't enough for grey text, but the menu shows up.
     r = completeIn(&test_cmds, "git commit -");
     try std.testing.expectEqualStrings("", r.ghost);
     try std.testing.expectEqual(@as(usize, 3), r.hint_count);
@@ -77,7 +77,7 @@ test "works after a pipe, sudo and env vars" {
 }
 
 test "a redirect is not an argument and does not split the command" {
-    // The "&" in "2>&1" does not start a new command.
+    // The "&" in "2>&1" doesn't start a new command.
     var c = contextIn(&test_cmds, "git checkout 2>&1 ");
     try testing.expectEqualStrings("git", c.root);
     try testing.expectEqualStrings("checkout", c.cmd.?.name);
@@ -100,7 +100,7 @@ test "words in front of the command are skipped" {
     for ([_][]const u8{ "time git che", "command git che", "env FOO=1 git che", "nohup git che", "doas git che" }) |line| {
         try testing.expectEqualStrings("ckout", completeIn(&test_cmds, line).ghost);
     }
-    // While such a word is typed, it is a command name like any other.
+    // While you type it, it's a command name like any other.
     const c = contextIn(&test_cmds, "time");
     try testing.expectEqual(Where.command, c.where);
     try testing.expectEqualStrings("time", c.partial);
@@ -122,7 +122,7 @@ test "context" {
     try std.testing.expectEqual(Where.command, c.where);
     try std.testing.expectEqualStrings("gi", c.partial);
 
-    // A word with an escaped space in it is one word, also as the command.
+    // A word with an escaped space is one word, even as the command.
     c = contextIn(&test_cmds, "./My\\ ");
     try std.testing.expectEqual(Where.command, c.where);
     try std.testing.expectEqualStrings("./My\\ ", c.partial);

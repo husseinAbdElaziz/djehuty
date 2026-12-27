@@ -1,11 +1,8 @@
 # Djehuty reference
 
-The full reference. For a quick start, see the [README](../README.md).
+This is the full reference. If you're new to Djehuty, start with the [README](../README.md).
 
-Two terms are used on this page:
-
-- **Inline suggestion**: the grey text after the cursor.
-- **Menu**: the list under the cursor.
+On this page, "inline suggestion" is the grey text after the cursor, and "menu" is the list under it.
 
 ## Contents
 
@@ -30,20 +27,18 @@ Two terms are used on this page:
 
 ```
 zsh plugin           --unix socket-->            djehuty daemon  -->  history + tool specs   (about 0.1 ms)
-bash plugin (Linux)  --unix socket-->                            -->  AI model, after you pause typing
-bash plugin (Mac)    --djehuty record / fill-->
+bash plugin          --unix socket-->                            -->  AI model, after you pause typing
 
 djehuty ask / cmd / explain / chat  -->  AI provider (Apple helper, HTTPS, or a local program)
 ```
 
-| Component | Role |
-| --- | --- |
-| Daemon | One per user. It starts on demand and keeps the history, the tool specs and the model session in memory. |
-| zsh plugin | Talks to the daemon over a Unix socket on every key press. No process is started. |
-| bash plugin | bash has no sockets. On Linux the plugin loads a small library that has one, see [bash](#bash). Without the library it runs `djehuty record` after each command. Alt-G runs `djehuty fill`. The text goes through a pipe, so other users do not see it in `ps`. Ctrl-G does the same in both shells. |
-| `djehuty-apple` | macOS only. A small Swift helper that talks to the Apple on-device model. |
+There is one daemon per user. It starts by itself and keeps the history, the tool specs and the model session in memory. On macOS it talks to the Apple on-device model through `djehuty-apple`, a small Swift program.
 
-When the daemon starts, it imports your zsh history file. When bash starts it, it also imports the bash history file. So suggestions work from the first minute.
+The zsh plugin asks the daemon over a Unix socket on every key press, so no process has to start. bash has no sockets, so its plugin loads a small library that has one (see [bash](#bash)). If the library can't load, the plugin runs `djehuty record` after each command instead. Alt-G always runs `djehuty fill`.
+
+Those two commands and Ctrl-G get their text through a pipe, so other users can't see it in `ps`.
+
+When the daemon starts, it imports your zsh history file. If bash started it, it also imports the bash history file. That way you get suggestions from the first minute.
 
 ### Files
 
@@ -51,19 +46,19 @@ When the daemon starts, it imports your zsh history file. When bash starts it, i
 | --- | --- |
 | `~/.config/djehuty/config.yaml` | Your settings |
 | `~/.local/state/djehuty/history.tsv` | The commands Djehuty learned, each with its folder |
-| `~/.local/state/djehuty/stats.tsv` | Usage counts, one line per day. Numbers only. |
+| `~/.local/state/djehuty/stats.tsv` | Usage counts, one line per day, without any commands |
 | `~/.local/state/djehuty/daemon.sock` | The socket between the shell and the daemon |
 | `~/.local/state/djehuty/plugin.zsh` | The zsh plugin |
 | `~/.local/state/djehuty/plugin.bash` | The bash plugin |
-| `~/.local/state/djehuty/live.so` | The library for live suggestions in bash (Linux only) |
-| `~/.local/state/djehuty/live.tries` | Notes when bash starts to load the library, so a broken file is not loaded again and again |
+| `~/.local/state/djehuty/live.so` | The library for live suggestions in bash |
+| `~/.local/state/djehuty/live.tries` | Counts how often bash tried to load the library, so a broken file isn't loaded forever |
 | macOS Keychain | API keys (macOS only) |
 
 `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are respected.
 
 ## What it suggests
 
-This section describes zsh. bash on Linux does the same. The differences are in [bash](#bash).
+This is the same in zsh and bash. The few differences are listed under [bash](#bash).
 
 | You type | You get |
 | --- | --- |
@@ -75,7 +70,7 @@ This section describes zsh. bash on Linux does the same. The differences are in 
 | `ssh `, `make ` | Hosts from `~/.ssh/config`, targets from the `Makefile` |
 | `cd dje` | Also folders in other places that you use a lot |
 | A tool without a spec, then a space | The words you typed there before |
-| Nothing, right after a command | The command you usually run next. Shown only when it is a confident guess. |
+| Nothing, right after a command | The command you usually run next, when Djehuty is sure enough |
 | A line you ran before, with one word changed | The rest of that line. See [Reusing a line](#reusing-a-line). |
 | `git commit -m "` | A subject line for your staged changes. See [Commit messages](#commit-messages). |
 | `find files bigger than 1 GB`, then Ctrl-G | The line becomes a real command. You review it, then press Enter. |
@@ -106,22 +101,23 @@ Each row has an icon:
 | `↺` | Line or word from your history |
 | `↗` | Folder in another place |
 
-- The part you typed is highlighted, and the selected row is marked.
-- The menu filters as you type.
-- What you use most comes first. Whole lines from your history are on top.
-- When no menu is open, every key keeps its normal function: Up and Down walk the history, Tab completes.
+The menu filters as you type and highlights the part you typed. Whole lines from your history are on top, then what you use most.
+
+When no menu is open, your keys do what they always did: Up and Down walk the history, and Tab completes.
 
 ## Ranking
 
-Every command in your history gets a weight. The highest weight wins.
+Every command in your history gets a weight, and the highest weight wins. The weight comes from:
 
-1. **Recency and frequency.** What you ran a minute ago counts most. Old habits still count a little.
-2. **Folder and project.** A command you run in this folder, or in this git project, ranks higher here.
-3. **Previous command.** After `git add .` you usually run `git commit`. Each open shell is tracked separately.
-4. **Confidence.** The inline suggestion stops where your past commands start to differ. So `git checkout ` stays short when you switch between many branches.
-5. **Validity.** No `cd` to a folder that does not exist here, no branch that this repository does not have, no `npm run` script that is not in this `package.json`.
+- How recently and how often you ran it. A command from a minute ago counts most, but old habits still count a little.
+- Where you ran it. A command you use in this folder or this git project ranks higher here.
+- What you ran just before. After `git add .` you usually run `git commit`. Each open shell is tracked separately.
 
-The AI model is asked last: only when your history and the specs have no answer, and only after you pause typing. The one exception is a [commit message](#commit-messages), which always comes from the model.
+The inline suggestion stops where your past commands start to differ. If you switch between many branches, `git checkout ` doesn't guess one for you.
+
+Djehuty also drops guesses that can't work here, like `cd` to a folder that doesn't exist, a branch this repository doesn't have, or an `npm run` script that isn't in this `package.json`.
+
+The AI model comes last. Djehuty asks it only when your history and the specs have no answer, and only after you pause typing. [Commit messages](#commit-messages) are the exception: they always come from the model.
 
 ### Reusing a line
 
@@ -132,10 +128,10 @@ A new line is often an old line with one word changed:
 ~/my-app ❯ curl api.test/users/2 │-H "Accept: text/plain"
 ```
 
-Djehuty then suggests the rest of the old line. This applies in two cases:
+Djehuty then suggests the rest of the old line. It does this in two cases:
 
-- **The line you ran just before.** The new word must look like the old one, like `users/1` and `users/2`. A changed flag does not count.
-- **A line you ran many times with different words.** After `kubectl logs api -n prod` and `kubectl logs web -n prod`, the line `kubectl logs db ` gets `-n prod`.
+- You ran the old line just before. The new word must look like the old one, like `users/1` and `users/2`. A changed flag doesn't count.
+- You ran the line many times with different words. After `kubectl logs api -n prod` and `kubectl logs web -n prod`, the line `kubectl logs db ` gets `-n prod`.
 
 Each word of the suggestion must still be valid here, as for any other suggestion.
 
@@ -147,23 +143,23 @@ Type `git commit -m "` and pause. A model on your machine reads the staged chang
 ~/my-app ❯ git commit -m "│feat: add logout function"
 ```
 
-| Topic | Behavior |
-| --- | --- |
-| Where it works | `-m`, `-am`, `--message`, with or without an opening quote. Also with an alias like `gcmsg`, and after `git add . && `. |
-| What the model reads | The staged changes. With `-a`, also the changed files that are not staged. Of a large change it reads a part, the biggest changes first. |
-| Style | When most recent subjects in the project look like `fix: text`, the new one follows that style. |
-| Your own start | If you already typed the start of the message, the model continues from it. |
-| Latency | The model starts early, for example right after `git add .`. The message is cached while the changes stay the same. |
+It works with `-m`, `-am` and `--message`, with or without an opening quote. It also works with an alias like `gcmsg`, and after `git add . && `.
+
+With `-a` the model also reads changed files that aren't staged. If the change is large it reads only a part, starting with the biggest changes.
+
+If most recent subjects in the project look like `fix: text`, the new one follows that style. If you already typed the start of the message, the model continues from there.
+
+The model starts early, for example right after `git add .`, so the message is often ready when you get to it. It's cached as long as the changes stay the same.
 
 No message is suggested when:
 
-- Nothing is staged, or the folder is not a git repository.
+- Nothing is staged, or the folder isn't a git repository.
 - The line has `--amend`, a second `-m`, or a message without quotes.
-- The provider is a cloud. Your changes are never sent there.
+- You use a cloud provider. Your changes are never sent to a cloud.
 
-The model cannot break out of the quotes. Djehuty adds the closing quote itself and removes `"`, `` ` ``, `$`, `\` and `!` from the answer.
+The model can't break out of the quotes. Djehuty adds the closing quote itself and removes `"`, `` ` ``, `$`, `\` and `!` from the answer.
 
-To turn this off: `djehuty config set suggest.ai false`. This disables all suggestions from the model.
+To turn this off, run `djehuty config set suggest.ai false`. It turns off every other suggestion from the model too.
 
 ## Command reference
 
@@ -199,7 +195,7 @@ djehuty config set suggest.next false    # change one
 | `suggest.enabled` | `true` | Inline suggestions and the menu. `false` turns both off. |
 | `suggest.ai` | `true` | Ask the model when your history has no match. |
 | `suggest.debounce_ms` | `350` | How long to wait after the last key before the model is asked. |
-| `suggest.min_chars` | `4` | Do not ask the model for shorter lines. |
+| `suggest.min_chars` | `4` | Don't ask the model for shorter lines. |
 | `suggest.hints` | `true` | Show the menu. |
 | `suggest.next` | `true` | On an empty line, suggest the command you usually run next. |
 | `privacy.redact` | `true` | Remove passwords, tokens and keys before a cloud request. |
@@ -216,7 +212,7 @@ djehuty config set suggest.next false    # change one
 
 Set them before the Djehuty line in your shell start file.
 
-**zsh**
+For zsh:
 
 | Variable | Default | Description |
 | --- | --- | --- |
@@ -233,7 +229,7 @@ Set them before the Djehuty line in your shell start file.
 
 Colors are numbers from the 256-color table.
 
-**bash**
+For bash:
 
 | Variable | Default | Description |
 | --- | --- | --- |
@@ -241,9 +237,9 @@ Colors are numbers from the 256-color table.
 | `DJEHUTY_TRANSLATE_KEY` | `\C-g` (Ctrl-G) | The key for natural language to command. |
 | `DJEHUTY_LIVE` | `1` | `0` turns off suggestions while you type. Alt-G still works. |
 
-On Linux, bash also uses the menu and color variables of zsh above.
+bash also uses the menu and color variables of zsh above.
 
-**Both shells**
+For both shells:
 
 | Variable | Description |
 | --- | --- |
@@ -270,7 +266,7 @@ djehuty key set anthropic          # macOS: paste the key, it goes to the Keycha
 
 An environment variable takes priority over the Keychain. On Linux there is no Keychain, so only the variable is used. See [Linux](#linux).
 
-Without a model, inline suggestions from your history and the menu still work. Only Ctrl-G, `ask`, `explain` and `chat` need a model.
+Suggestions from your history and the menu work without a model. Ctrl-G, `ask`, `explain`, `chat` and commit messages need one.
 
 ### A local server
 
@@ -284,7 +280,7 @@ djehuty config set provider lmstudio
 
 ### A program as the model
 
-Djehuty can ask a local program instead of a server. The program handles its own login, so Djehuty needs no API key.
+Djehuty can ask a local program instead of a server. The program does its own login, so Djehuty doesn't need an API key.
 
 The `claude` provider is built in, for users of Claude Code:
 
@@ -298,9 +294,7 @@ It runs this command for each question:
 claude -p --tools "" --no-session-persistence --model haiku --safe-mode
 ```
 
-- `--tools ""`: the program only answers. It cannot read files or run commands.
-- `--safe-mode`: it skips your `CLAUDE.md`, hooks, plugins and MCP servers. It also starts faster.
-- An answer takes about 2 seconds.
+With `--tools ""` the program can only answer. It can't read files or run commands. `--safe-mode` skips your `CLAUDE.md`, hooks, plugins and MCP servers, and makes it start faster. An answer takes about 2 seconds.
 
 To use another model, or another program:
 
@@ -312,56 +306,50 @@ djehuty config set providers.mine.command 'my-program --some-flag'
 djehuty config set provider mine
 ```
 
-The contract for a program:
+Your program gets one text on standard input: the instructions, then your question. What it prints on standard output is the answer, and standard error is ignored. It must exit with code 0. The command runs with `/bin/sh -c`, so quotes and pipes work.
 
-- It receives one text on standard input: the instructions, then your question.
-- Standard output is the answer. Standard error is discarded.
-- The command runs with `/bin/sh -c`, so quotes and pipes work.
-- Exit code 0 means success.
-
-A program is treated as a cloud provider, because Djehuty cannot know where it sends the text. So secrets are redacted first, inline suggestions do not use it unless `privacy.cloud_suggestions` is on, and it writes no commit messages.
+Djehuty can't know where a program sends the text, so it counts as a cloud provider. Secrets are redacted first, it doesn't write commit messages, and inline suggestions don't use it unless you turn on `privacy.cloud_suggestions`.
 
 ## Privacy and security
 
 ### Defaults
 
-- Nothing leaves your machine. No account, no telemetry, no network.
-- On macOS the model runs on the device. On Linux there is no model until you pick one.
-- `djehuty doctor` shows exactly what leaves your machine with your settings.
-- `djehuty stats` stores numbers only, never a command.
+With the default settings nothing leaves your machine. There is no account and no telemetry. On macOS the model runs on the device, and on Linux there is no model until you pick one.
+
+`djehuty doctor` lists what leaves your machine with your current settings. `djehuty stats` stores only numbers.
 
 ### Cloud providers
 
-- API keys live in the macOS Keychain. Never in a file, never in a command argument. On Linux Djehuty stores no key: it reads it from an environment variable.
-- Before a cloud request, passwords, tokens, keys and `user:password@` URLs are replaced with `[REDACTED]`. This is a best effort, not a guarantee. Do not paste secrets on purpose.
-- **What you type at the prompt is never sent to a cloud provider**, unless you set `privacy.cloud_suggestions` to `true`. Then each suggestion also sends the folder path and your last 5 commands.
-- A cloud model is never told the git branch, your file names, or your changes. `djehuty cmd` and Ctrl-G do not tell it the folder either.
-- A change to the config file takes effect within a second or two.
+- A cloud provider gets only what you send with Ctrl-G, `djehuty cmd`, `ask`, `explain` or `chat`. Everything else you type stays on your machine, unless you set `privacy.cloud_suggestions` to `true`. Then each suggestion also sends the folder path and your last 5 commands.
+- A cloud model never gets the git branch, your file names or your changes. With `djehuty cmd` and Ctrl-G it doesn't get the folder either.
+- Before a request, passwords, tokens, keys and `user:password@` URLs are replaced with `[REDACTED]`. It can miss some, so don't paste secrets on purpose.
+- API keys are kept in the macOS Keychain and are never written to a file or passed as a command argument. On Linux Djehuty stores no key and reads it from an environment variable.
+- When you change the config file, the new settings apply within a second or two.
 
 ### Local servers and programs
 
-- A program as the model (`kind: cli`, like `claude`) is treated as a cloud provider. Where it sends your text is up to the program.
-- A server on `localhost` is treated as local. If it forwards to a cloud, that promise does not hold.
+- A [program as the model](#a-program-as-the-model), like `claude`, counts as a cloud provider.
+- A server on `localhost` is treated as local. If that server forwards to a cloud, your text goes there too.
 - Secrets are redacted for a local server too. Only the Apple model receives the text unchanged.
-- A stored API key is not sent over plain `http://`, unless you set `api_key_env` for that provider yourself.
+- A stored API key isn't sent over plain `http://`, unless you set `api_key_env` for that provider yourself.
 - A local model is also told the git branch, up to 30 file names of the folder, and your changes while you write a commit message.
 
 ### Untrusted repositories
 
-This applies to folders you did not create, such as a clone or an unpacked archive.
+This is about folders you didn't create, like a clone or an unpacked archive.
 
-- Djehuty runs `git status`, `git diff` and `git log` while you type. Git settings in a repository can name programs to run. Djehuty disables those (`core.fsmonitor`, hooks, signature checks) and does not enter submodules.
-- A git filter cannot be disabled from outside. In a repository whose own config has a `[filter ...]` or `[include ...]` section (git-lfs per repository, git-crypt), Djehuty runs no git at all. There you get no changed-file rows and no commit message.
+- Djehuty runs `git status`, `git diff` and `git log` while you type. Git settings in a repository can name programs to run. Djehuty disables those (`core.fsmonitor`, hooks, signature checks) and doesn't go into submodules.
+- A git filter can't be disabled from outside. In a repository whose own config has a `[filter ...]` or `[include ...]` section (git-lfs per repository, git-crypt), Djehuty doesn't run git at all, so you get no changed files in the menu and no commit message.
 - A `.git` folder that belongs to another user is ignored.
-- A name is never suggested in a way that changes the command: a file named `-rf` is suggested as `./-rf`, a branch named `--hard` is not suggested.
+- A name is never suggested in a way that changes the command: a file named `-rf` is suggested as `./-rf`, and a branch named `--hard` isn't suggested.
 - Text typed into `vared` or `read` is never sent to the daemon.
 
 ### Stored data
 
-- Commands that contain a secret, and commands that start with a space, are not stored.
-- A stored command is saved with its folder. This is what makes suggestions folder-aware. The file stays on your machine.
+- Commands that contain a secret, and commands that start with a space, aren't stored.
+- Each command is saved with its folder, so Djehuty knows what you run where. The file stays on your machine.
 - The socket, the history and the config are readable only by you.
-- Control bytes are removed from model output, so it cannot send escape codes to your terminal.
+- Control bytes are removed from model output, so it can't send escape codes to your terminal.
 
 ## Performance
 
@@ -375,21 +363,17 @@ Measured on an Apple Silicon Mac.
 
 `zig build bench -Doptimize=fast` checks these numbers. It fails when p99 exceeds 10 ms, or the plugin load exceeds 5 ms. CI runs the same check on the release build on every change.
 
-Why it is fast:
+`PATH` and `git status` are read in the background. The model is asked only after you pause typing for 350 ms, and nothing else waits for it.
 
-- One daemon keeps everything in memory. No process is started per key press.
-- `PATH` and `git status` are read in the background.
-- The model is asked only after you pause typing for 350 ms. Nothing else waits for it.
-
-A commit message takes the on-device model about 0.5 to 1.5 seconds. It starts early, so you usually do not wait.
+A commit message takes the on-device model about 0.5 to 1.5 seconds. It starts early, so you usually don't wait for it.
 
 ### Typing saved
 
-`zig build replay -- ~/.zsh_history` replays your own history. It types your last commands letter by letter, accepts the inline suggestion when it is right, and counts the key presses. It prints numbers only, never a command.
+`zig build replay -- ~/.zsh_history` replays your own history. It types your last commands letter by letter, accepts the inline suggestion when it is right, and counts the key presses. It prints only numbers, so your commands stay private.
 
 On one real history of about 22,000 commands: 48% fewer key presses with Right arrow only, 53% with Alt-F too.
 
-`djehuty stats` shows what really happened in your shell:
+`djehuty stats` shows how it went in your own shell. The numbers here are an example:
 
 ```
 Last 7 days
@@ -410,9 +394,9 @@ Last 7 days
 | --- | --- |
 | shown | Commands where a suggestion from that source was on screen |
 | taken | How often you accepted some of it |
-| letters | What you did not have to type |
+| letters | Letters you didn't have to type |
 
-The numbers above are an example. Data older than 90 days is removed.
+Data older than 90 days is removed.
 
 ## Installation
 
@@ -447,7 +431,7 @@ curl -fsSL https://raw.githubusercontent.com/husseinAbdElaziz/djehuty/main/scrip
 
 Take the newest version number from the [releases page](https://github.com/husseinAbdElaziz/djehuty/releases).
 
-**macOS** (one archive for Apple Silicon and Intel). Use `curl`, not the browser: macOS can block a program that a browser downloaded.
+On macOS there's one archive for Apple Silicon and Intel. Download it with `curl`, because macOS can block a program that came from a browser.
 
 ```sh
 V=0.1.0
@@ -458,7 +442,7 @@ cp djehuty-$V-macos-universal/djehuty djehuty-$V-macos-universal/djehuty-apple ~
 djehuty init
 ```
 
-**Linux** (one static binary, no dependencies). On ARM use `A=aarch64`.
+On Linux it's one static binary without dependencies. On ARM use `A=aarch64`.
 
 ```sh
 V=0.1.0
@@ -484,7 +468,7 @@ scripts/install-local.sh
 djehuty init
 ```
 
-This takes about a minute and installs into `~/.local/bin`. If the script says that `~/.local/bin` is not on your `PATH`, add the line it prints to your shell start file and open a new terminal.
+This takes about a minute and installs into `~/.local/bin`. If the script says that `~/.local/bin` isn't on your `PATH`, add the line it prints to your shell start file and open a new terminal.
 
 | Option | How |
 | --- | --- |
@@ -494,30 +478,23 @@ This takes about a minute and installs into `~/.local/bin`. If the script says t
 
 ## Linux
 
-Djehuty supports Linux on x86_64 and aarch64. Two things differ from macOS:
+Djehuty runs on x86_64 and aarch64. Two things are different from macOS.
 
-- **No model by default.** The Apple model needs a Mac, so Linux starts with `provider: none`. Inline suggestions and the menu work right away. To add AI, run `djehuty init`. It offers Anthropic, OpenAI, a local server (LM Studio, Ollama, llama.cpp) and the Claude Code CLI.
-- **No Keychain.** Djehuty stores no API key on Linux. It reads the key from an environment variable. To keep it, add the line to `~/.zshenv` (bash: `~/.bashrc`):
+The Apple model needs a Mac, so Linux starts with `provider: none`. Inline suggestions and the menu work right away. To add AI, run `djehuty init` and pick Anthropic, OpenAI, a local server (LM Studio, Ollama, llama.cpp) or the Claude Code CLI.
 
-  ```sh
-  export ANTHROPIC_API_KEY=<your key>
-  ```
+There is also no Keychain, so Djehuty stores no API key and reads it from an environment variable. Add it to `~/.zshenv` (bash: `~/.bashrc`) to keep it:
 
-  `djehuty key status` shows where each key comes from. `djehuty key set` and `djehuty key delete` work on macOS only.
+```sh
+export ANTHROPIC_API_KEY=<your key>
+```
 
-With the Claude Code CLI you need no API key: see [A program as the model](#a-program-as-the-model).
+`djehuty key status` shows where each key comes from. `djehuty key set` and `djehuty key delete` work only on macOS.
 
 Tested on Debian 13 with zsh 5.9 and bash 5.2.
 
 ## bash
 
-| Feature | Linux | macOS |
-| --- | --- | --- |
-| Inline suggestions and the menu while you type | Yes, with the same keys as zsh | No |
-| Alt-G inserts the best suggestion | Yes | Yes |
-| Ctrl-G turns the text you typed into a command | Yes | Yes |
-| Learning after each command. zsh and bash share one history. | Yes | Yes |
-| `djehuty explain`, `ask`, `cmd`, `chat` | Yes | Yes |
+bash has the same features and keys as zsh, and both share one history. bash also has Alt-G, which inserts the best suggestion.
 
 Set it up with `djehuty init`. Or add this as the last line of `~/.bashrc` (on macOS: `~/.bash_profile`):
 
@@ -527,46 +504,46 @@ eval "$(djehuty init bash)"
 
 To change a key, see [Environment variables](#environment-variables).
 
-Notes:
+Good to know:
 
-- **bash 4.4 or newer is required.** The bash 3.2 that ships with macOS is too old. The plugin does nothing there, and `djehuty init` stops and says so. It checks your login shell. To set up another bash: `SHELL=/path/to/bash djehuty init`.
-- **Alt-G does not use AI.** It uses your history and the tool specs, and it works when the cursor is at the end of the line. For AI, use Ctrl-G.
-- **ble.sh has its own line editor.** With ble.sh, only Alt-G and Ctrl-G work.
-- **Djehuty learns only what bash keeps in its history.** With common settings, bash skips a line that starts with a space, and a command repeated twice in a row.
-- **Keep the Djehuty line last.** A later line that sets `PROMPT_COMMAND` or `PS0` turns learning off.
-- **In vi mode, Alt-G is not bound.** Choose another key with `DJEHUTY_SUGGEST_KEY`.
+- You need bash 4.4 or newer. In the bash 3.2 that comes with macOS the plugin does nothing, and `djehuty init` stops and tells you. On a Mac, run `brew install bash`, then `SHELL="$(brew --prefix)/bin/bash" djehuty init`, because the setup checks your login shell.
+- Alt-G uses your history and the tool specs. It doesn't ask the AI model, and it works only when the cursor is at the end of the line. For AI, use Ctrl-G.
+- ble.sh has its own line editor, so only Alt-G and Ctrl-G work with it.
+- Djehuty learns only what bash keeps in its history. With common settings, bash skips lines that start with a space and commands repeated twice in a row.
+- Keep the Djehuty line last. If a later line sets `PROMPT_COMMAND` or `PS0`, Djehuty stops learning.
+- Alt-G isn't bound in vi mode. Pick another key with `DJEHUTY_SUGGEST_KEY`.
 
-### Live suggestions in bash (Linux)
+### Live suggestions in bash
 
-bash can not draw while you type. So Djehuty loads a small library into bash with `enable -f`. It is inside the `djehuty` program and is copied to `~/.local/state/djehuty/live.so`.
+bash can't draw while you type, so Djehuty loads a small library into it with `enable -f`. The library comes inside the `djehuty` program and is copied to `~/.local/state/djehuty/live.so`.
 
-The library runs inside your shell, so it is made to never harm it:
+It runs inside your shell, so it has to be careful:
 
-- It has one hook: the place where bash waits for the next key. No key is bound again, so your own key bindings stay.
-- It never waits for the daemon. When the daemon is slow or gone, bash works as without Djehuty.
-- It works only at the prompt. `read -e`, passwords and running programs do not see it.
-- A bug in the library stops the suggestions in that shell and prints one line. The shell goes on.
-- If bash can not load the library, Alt-G still works. After two starts that never came back, it is not loaded again until the file changes.
-- It loads the file only when it is yours.
+- It hooks into one place, where bash waits for the next key. Your own key bindings stay as they are.
+- It never waits for the daemon. If the daemon is slow or gone, bash works as if Djehuty wasn't there.
+- It's active only at the prompt. `read -e`, passwords and running programs don't go through it.
+- If it hits a bug, it prints one line and stops the suggestions in that shell. The shell keeps running.
+- If bash can't load it, Alt-G still works. After two starts that never came back, it isn't loaded again until the file changes.
+- It's loaded only when the file belongs to you.
 
-To turn it off: `export DJEHUTY_LIVE=0` before the Djehuty line.
+To turn it off, put `export DJEHUTY_LIVE=0` before the Djehuty line.
 
 ## Troubleshooting
 
-Start with `djehuty doctor`. It checks the setup and names the problem.
+Run `djehuty doctor` first. It checks the setup and tells you what is wrong.
 
 | Problem | Fix |
 | --- | --- |
 | No suggestions | `djehuty doctor`, then `djehuty daemon restart` |
 | Nothing happens in bash | `bash --version` must report 4.4 or newer. See [bash](#bash). |
-| bash on Linux: Alt-G works, but nothing shows while you type | Your home folder may not allow programs (`noexec`). Or an old try failed: `rm ~/.local/state/djehuty/live.tries`, then open a new terminal. |
+| bash: Alt-G works, but nothing shows while you type | Your home folder may not allow programs (`noexec`). Or an old try failed: `rm ~/.local/state/djehuty/live.tries`, then open a new terminal. |
 | bash: a problem with live suggestions | `export DJEHUTY_LIVE=0` before the Djehuty line |
-| "the model is not available" | Turn on Apple Intelligence in System Settings, or pick another provider |
+| "the model isn't available" | Turn on Apple Intelligence in System Settings, or pick another provider |
 | Conflict with zsh-autosuggestions | Use one of the two. Both draw text after the cursor. |
 | Ctrl-G is already in use | `export DJEHUTY_TRANSLATE_KEY='^X^G'` before the Djehuty line |
 | Tab or the arrow keys misbehave with another plugin (fzf-tab, ...) | Put the Djehuty line last in `~/.zshrc` |
-| You do not want the menu | `export DJEHUTY_MENU=0` before the Djehuty line, or `djehuty config set suggest.hints false` |
-| You do not want a suggestion on an empty line | `djehuty config set suggest.next false` |
+| You don't want the menu | `export DJEHUTY_MENU=0` before the Djehuty line, or `djehuty config set suggest.hints false` |
+| You don't want a suggestion on an empty line | `djehuty config set suggest.next false` |
 | The inline suggestion is hard to see | `export DJEHUTY_GHOST_STYLE='fg=244'` |
 | Menu colors | See [Environment variables](#environment-variables) |
 
@@ -582,9 +559,9 @@ Start with `djehuty doctor`. It checks the setup and names the problem.
 
 ## Limitations
 
-- Inline suggestions and the menu need zsh, or [bash](#bash) on Linux. Other shells are not supported.
+- Only zsh and [bash](#bash) 4.4 or newer are supported.
 - The Apple on-device model needs macOS 26 or newer.
-- The menu is drawn by the shell under the cursor line. It is not a floating window.
+- The shell draws the menu under the cursor line. It isn't a floating window.
 - Subcommands and flags come from 27 built-in tool specs. Other tools get files, folders, program names, and the words you typed there before.
 - A commit message from the model is one subject line.
 - `explain` sees the output of a failed command only when you pipe it in, or with `explain --rerun`, which runs the command again.
@@ -628,8 +605,8 @@ A release has one archive for macOS (Apple Silicon and Intel), one for each Linu
 
 Notes:
 
-- The workflow needs a secret named `HOMEBREW_TAP_TOKEN`: a token that can write to `homebrew-tap`. Without it the last step fails and Homebrew does not get the new version.
-- The formula is generated from `packaging/djehuty.rb`. Change it there, not in the tap.
-- `scripts/release.sh 0.2.0` builds the same files locally, in `dist/`. It needs a Mac.
-- On GitHub a Mac builds the macOS archive and a Linux machine builds the Linux archives, at the same time. They run `scripts/release.sh 0.2.0 macos` and `scripts/release.sh 0.2.0 linux`. The last job runs `scripts/release.sh 0.2.0 formula`.
-- The macOS archive is signed ad hoc, not with an Apple Developer ID. Homebrew and `curl` accept it. macOS can block a browser download.
+- The workflow needs a secret named `HOMEBREW_TAP_TOKEN`, a token that can write to `homebrew-tap`. Without it the last step fails and Homebrew doesn't get the new version.
+- The formula comes from `packaging/djehuty.rb`, so change it there. The next release overwrites the one in the tap.
+- To build the same files on your Mac, run `scripts/release.sh 0.2.0`. They go into `dist/`.
+- CI splits that in three: `scripts/release.sh 0.2.0 macos` on a Mac, `scripts/release.sh 0.2.0 linux` on Linux, and then `scripts/release.sh 0.2.0 formula`.
+- The macOS archive has only an ad hoc signature, without an Apple Developer ID. Homebrew and `curl` accept it, but macOS can block it after a browser download.

@@ -1,16 +1,16 @@
-//! What the daemon remembers about each open shell: the command it ran last.
-//! "What comes after that command?" is one of the best hints for the next one.
-//! A shell sends its process id with every message. That is its name here.
+//! The last command of each open shell.
+//! What you just ran is one of the best hints for what comes next.
+//! The name of a shell is its pid, which it sends with every message.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 const max_sessions = 64;
-/// A longer name is not a process id. It is ignored.
+/// A longer name isn't a pid, so ignore it.
 const max_name = 32;
 
 const Session = struct {
-    /// Number of the command the shell ran last. Good while `epoch` is the history's.
+    /// Number of the last command. Only valid while `epoch` matches the history.
     last: u32,
     epoch: u32,
     used: u64,
@@ -26,7 +26,7 @@ pub const Sessions = struct {
         self.map.deinit(gpa);
     }
 
-    /// The command that ran last in this shell. Null when we do not know.
+    /// Null when we don't know.
     pub fn last(self: *Sessions, name: []const u8, epoch: u32) ?u32 {
         const s = self.map.getPtr(name) orelse return null;
         self.tick += 1;
@@ -34,7 +34,7 @@ pub const Sessions = struct {
         return if (s.epoch == epoch) s.last else null;
     }
 
-    /// Remember what the shell ran last. Null forgets it.
+    /// A null `id` clears it.
     pub fn set(self: *Sessions, gpa: Allocator, name: []const u8, id: ?u32, epoch: u32) Allocator.Error!void {
         if (name.len == 0 or name.len > max_name) return;
         const new_last = id orelse {
@@ -47,7 +47,7 @@ pub const Sessions = struct {
             s.* = fresh;
             return;
         }
-        // Shells that closed long ago make room.
+        // Make room, the old ones are probably closed.
         if (self.map.count() >= max_sessions) self.dropOldest(gpa);
         const owned = try gpa.dupe(u8, name);
         errdefer gpa.free(owned);

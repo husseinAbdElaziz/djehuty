@@ -12,17 +12,16 @@ const private_file = @import("../paths.zig").private_file;
 const redact = @import("../redact.zig");
 const wire = @import("../wire.zig");
 
-/// Keep at most this many lines in our own history file.
+/// Max lines in our own history file.
 const max_lines = 20_000;
-/// A shell name longer than this is not stored.
+/// We don't store a longer shell name.
 const max_session = 32;
 const max_bytes = 32 * 1024 * 1024;
 
-/// The shell ran a command. Remember it.
-/// `cwd_esc` is the folder it was typed in. `session` is the name of the shell.
+/// `cwd_esc` is the folder the command was typed in, `session` is the name of the shell.
 pub fn onExecuted(d: *Daemon, exit_text: []const u8, cwd_esc: []const u8, cmd_esc: []const u8, session: []const u8) error{OutOfMemory}!void {
     const io = d.io;
-    // 127 is "command not found": a typo, not something to suggest again.
+    // 127 is "command not found", so it's a typo.
     const exit_code = std.fmt.parseInt(i32, exit_text, 10) catch 0;
     if (exit_code == 127) return;
 
@@ -31,14 +30,14 @@ pub fn onExecuted(d: *Daemon, exit_text: []const u8, cwd_esc: []const u8, cmd_es
     const arena = arena_state.allocator();
     const cwd = try wire.unescape(arena, cwd_esc);
     const cmd = try wire.unescape(arena, cmd_esc);
-    // A command with a secret in it is never stored or suggested.
+    // Never store a command with a secret in it.
     const kept = History.wanted(cmd) and std.mem.eql(u8, try redact.redact(arena, cmd), cmd);
     const root = menu.projectRoot(io, cwd);
 
     d.history_mutex.lockUncancelable(io);
     defer d.history_mutex.unlock(io);
     if (!kept) {
-        // We do not know this command, so we do not know what comes after it either.
+        // We didn't keep this command, so we don't know what comes after it either.
         return d.sessions.set(d.gpa, session, null, 0);
     }
     const before = d.sessions.last(session, d.history.epoch);
@@ -70,7 +69,7 @@ pub fn loadHistory(d: *Daemon) !void {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    // Our own file: what was run with this tool on, with the folder and the shell.
+    // Our own file. It also has the folder and the shell.
     var ours: std.ArrayList(Line) = .empty;
     // How often each command is in it.
     var counts: std.StringHashMapUnmanaged(u32) = .empty;
@@ -88,15 +87,15 @@ pub fn loadHistory(d: *Daemon) !void {
             const count = try counts.getOrPutValue(arena, cmd, 0);
             count.value_ptr.* += 1;
         }
-        // The file grew too big: keep only the newest part.
+        // The file got too big, so keep the newest part.
         if (kept.len < text.len or file.cut) rewrite(io, d.paths.history_file, kept) catch {};
     } else |_| {}
 
     d.history.beginLoad();
     defer d.history.endLoad();
 
-    // The shell's own history first: it goes further back.
-    // The runs that our file has too are left out there, so nothing counts twice.
+    // Load the shell's own history first, it goes further back.
+    // Skip the runs that our file has too, so nothing counts twice.
     var path_buf: [Io.Dir.max_path_bytes]u8 = undefined;
     const histfile: []const u8 = d.env.get("HISTFILE") orelse "";
     const zsh_file = if (histfile.len > 0)
@@ -109,7 +108,7 @@ pub fn loadHistory(d: *Daemon) !void {
             try d.history.importZsh(zsh.text, &counts);
         } else |_| {}
     }
-    // Only the bash plugin sets this. Nothing changes for zsh users.
+    // Only the bash plugin sets this.
     const bash_file: []const u8 = d.env.get("DJEHUTY_BASH_HISTFILE") orelse "";
     if (std.fs.path.isAbsolute(bash_file) and !std.mem.eql(u8, bash_file, zsh_file)) {
         if (readTail(io, gpa, bash_file, max_bytes)) |bash| {
@@ -118,7 +117,7 @@ pub fn loadHistory(d: *Daemon) !void {
         } else |_| {}
     }
 
-    // "What ran before" is kept per shell. Old lines have no shell: the line before has to do.
+    // The previous command is per shell. Old lines have no shell, so use the line before.
     var last_of: std.StringHashMapUnmanaged(?u32) = .empty;
     var roots: std.StringHashMapUnmanaged([]const u8) = .empty;
     var last_any: ?u32 = null;
@@ -142,7 +141,7 @@ pub fn loadHistory(d: *Daemon) !void {
     d.history_file = .{ .handle = fd, .flags = .{ .nonblocking = false } };
 }
 
-/// Put new content in the file in one step. A crash in the middle keeps the old file.
+/// Atomic, so a crash can't leave half a file.
 pub fn rewrite(io: Io, path: []const u8, data: []const u8) !void {
     var file = try Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true, .permissions = private_file });
     defer file.deinit(io);
@@ -153,11 +152,11 @@ pub fn rewrite(io: Io, path: []const u8, data: []const u8) !void {
 const Tail = struct {
     /// Caller frees.
     text: []u8,
-    /// True when the file was too big and its start was left out.
+    /// True when the file was too big and we skipped its start.
     cut: bool,
 };
 
-/// Read a file. When it is bigger than `max`, read only the end, from a full line on.
+/// Reads at most the last `max` bytes, from a full line on.
 fn readTail(io: Io, gpa: Allocator, path: []const u8, max: usize) !Tail {
     const file = try Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
@@ -167,7 +166,7 @@ fn readTail(io: Io, gpa: Allocator, path: []const u8, max: usize) !Tail {
     errdefer gpa.free(buf);
     const got = try file.readPositionalAll(io, buf, size - want);
     if (size <= max) return .{ .text = try gpa.realloc(buf, got), .cut = false };
-    // We started in the middle of a line. Drop that piece.
+    // We started in the middle of a line, so drop that part.
     const start = if (std.mem.indexOfScalar(u8, buf[0..got], '\n')) |nl| nl + 1 else got;
     std.mem.copyForwards(u8, buf, buf[start..got]);
     return .{ .text = try gpa.realloc(buf, got - start), .cut = true };

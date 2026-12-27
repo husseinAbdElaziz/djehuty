@@ -3,8 +3,7 @@
 # Best run on a release build: zig build bench -Doptimize=fast
 # Limits: a suggestion must take under 10 ms (p99), loading the plugin under 5 ms.
 # The plugin is loaded the way "djehuty init" sets it up: from the saved copy.
-# bash, when there is one from 5.0 on: loading its plugin under 5 ms,
-# and what it does before each prompt under 2 ms.
+# With bash 5.0 or newer: loading its plugin under 5 ms, and under 2 ms before each prompt.
 
 emulate -L zsh
 zmodload zsh/datetime
@@ -19,7 +18,7 @@ unset DJEHUTY_SOCKET
 mkdir -p $HOME
 trap '$DJ daemon stop >/dev/null 2>&1' EXIT
 
-# A big history: 20000 different commands. Most start like many others, as in real life.
+# 20000 different commands. Many start the same way, like in a real history.
 for i in {1..20000}; do
   case $(( i % 8 )) in
     0) print -r -- ": 17000$i:0;git commit -m \"change number $i\"" ;;
@@ -61,8 +60,8 @@ fail=0
 (( p99 < 10000 )) || { print "FAIL: p99 is over 10 ms"; fail=1 }
 (( load_ms < 5.0 )) || { print "FAIL: plugin load is over 5 ms"; fail=1 }
 
-# bash has its own limits: it starts a program after each command.
-# The clock needs bash 5.0. An older bash is not timed.
+# bash has its own limits, because it starts a program after each command.
+# The clock needs bash 5.0, so we skip an older one.
 if bash -c '(( BASH_VERSINFO[0] >= 5 ))' 2>/dev/null; then
   print "bash: plugin load, and the work before each prompt:"
   # Both in microseconds. Each prompt follows a new command, so each one calls the daemon.

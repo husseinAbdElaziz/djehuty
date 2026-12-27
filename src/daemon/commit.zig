@@ -1,7 +1,6 @@
-//! A commit message from the changes.
-//! While the user types `git commit -m "`, a model on this Mac reads what git is
-//! about to commit, and the subject line it writes becomes the grey text.
-//! A cloud model is never given the changes.
+//! Commit messages from your changes.
+//! While you type `git commit -m "`, a local model reads what git is about to commit
+//! and writes a subject, which becomes the grey text. A cloud model never gets the changes.
 
 const std = @import("std");
 const Io = std.Io;
@@ -11,73 +10,72 @@ const config = @import("../config.zig");
 const sanitize = @import("../sanitize.zig");
 const safe_git = @import("safe_git.zig");
 
-/// The model reads at most this much. It is small, and slow with long text.
+/// Max text for the model. It's small, and slow with long text.
 pub const max_told = 4000;
-/// The next file gets one part in this many of the room that is left.
+/// Each file gets at most 1/share_of of the space that's left.
 const share_of = 3;
-/// With less room than this, the other files are only named.
+/// With less space than this we only list the file names.
 const min_room = 200;
-/// A longer line is cut.
 const max_line = 200;
-/// A longer answer is not a subject line.
+/// A longer answer isn't a subject line.
 const max_subject = 100;
-/// More than this from git is not read.
+/// Don't read more than this from git.
 const max_raw = 4 * 1024 * 1024;
-/// git may take this long. A huge repo is not worth the wait.
+/// A huge repo isn't worth waiting longer for.
 const give_up: Io.Duration = .fromSeconds(3);
 
-/// The user is at the message of `git commit -m "..."`, and the message is still open.
+/// The cursor is in the open message of `git commit -m "..."`.
 pub const Spot = struct {
-    /// How much of the message is typed. It is the end of the line.
+    /// How much of the message is typed. It's always at the end of the line.
     typed_len: usize,
     /// The quote that is open: " or '. 0 when no quote is typed yet.
     quote: u8,
-    /// "-a" is given: git also commits changed files that are not staged.
+    /// With "-a" git also commits changed files that aren't staged.
     all: bool,
 };
 
-/// The spot of a line, when this model may read the changes.
-/// `expanded` is the line with the alias written out. The message is the end of both.
+/// The commit message on this line, when this model may read the changes.
+/// `expanded` is the line with the alias replaced. Both end with the message.
 pub fn spotFor(provider: *const config.Provider, buffer: []const u8, expanded: []const u8) ?Spot {
-    // The changes are code. They stay on this Mac.
+    // The changes are the user's code, so they stay on this machine.
     if (!provider.isLocal()) return null;
     const spot = find(expanded) orelse return null;
-    // The message, and the quote or the space before it.
+    // The message, with the quote or space before it.
     const tail = expanded[expanded.len - spot.typed_len - 1 ..];
     return if (std.mem.endsWith(u8, buffer, tail)) spot else null;
 }
 
-/// Where a line stands in a commit message. Null for every other line.
+/// Null when the line isn't in a commit message.
 pub fn find(line: []const u8) ?Spot {
-    // The last message of the line is the one that is being typed.
+    // The user is typing the last message on the line.
     var found = scan(line, 0) orelse return null;
     while (scan(line, found.start)) |later| found = later;
     if (!found.open) return null;
     const typed = line[found.start..];
     if (typed.len > max_subject) return null;
-    // More lines, or text that the shell fills in: the user knows what they are doing.
+    // Skip messages with more lines or with text the shell expands.
     if (std.mem.indexOfAny(u8, typed, "\n$`") != null) return null;
     return .{ .typed_len = typed.len, .quote = found.quote, .all = found.all };
 }
 
-/// Where the grey text from the history leads.
+/// What `cutOldMessage` returns.
 pub const Ahead = struct {
-    /// The grey text, cut where an old commit message starts.
+    /// The grey text, up to where an old commit message starts.
     ghost: []const u8,
-    /// Set when a new commit message comes after the grey text. True: one with "-a".
+    /// Set when a new commit message comes next. True when it has "-a".
     all: ?bool = null,
 };
 
-/// The grey text from the history, cut where an old commit message starts.
+/// Cuts an old commit message off the grey text:
 /// "git comm" gets "it -m \"" and not "it -m \"the message of last week\"".
-/// The model writes the new message from there. `line` is what is typed.
+/// The model writes a new one from there. `line` is what's typed.
 pub fn cutOldMessage(
     provider: *const config.Provider,
     arena: Allocator,
     line: []const u8,
     ghost: []const u8,
 ) Allocator.Error!Ahead {
-    // Only when a model can write the new one. See `spotFor`.
+    // Only when a model can write a new one, see `spotFor`.
     if (ghost.len == 0 or !provider.isLocal()) return .{ .ghost = ghost };
     const whole = try std.mem.concat(arena, u8, &.{ line, ghost });
     const found = scan(whole, line.len) orelse return .{ .ghost = ghost };
@@ -86,23 +84,22 @@ pub fn cutOldMessage(
 }
 
 const Found = struct {
-    /// Where the text of the message starts: after its opening quote.
-    /// The end of the line when the quote is not typed yet.
+    /// Right after the opening quote, or the end of the line when there's no quote yet.
     start: usize,
-    /// " or '. 0 when the quote is not typed yet.
+    /// " or '. 0 when the quote isn't typed yet.
     quote: u8,
     all: bool,
-    /// False when the message is closed already.
+    /// False when the message is already closed.
     open: bool,
 };
 
-/// The first commit message of the line that starts after `after`.
-/// A line can hold more commands: "git add . && git commit -m ".
+/// The first commit message that starts after `after`.
+/// A line can have more commands: "git add . && git commit -m ".
 fn scan(line: []const u8, after: usize) ?Found {
-    // "done": this commit has its message. A second "-m" is the body, and is never offered.
+    // "done": this commit has its message. A second "-m" is the body, and we skip that.
     var state: enum { start, git, commit, done, other } = .start;
     var all = false;
-    // True when the word before was "-m": the next one is the message.
+    // True after "-m", so the next word is the message.
     var message_next = false;
     var i: usize = 0;
     while (true) {
@@ -119,17 +116,17 @@ fn scan(line: []const u8, after: usize) ?Found {
         const text = line[word.start..word.end];
         switch (state) {
             .start => state = if (std.mem.eql(u8, text, "git")) .git else .other,
-            // "git -C folder commit" works in another folder. That is left alone.
+            // Skip "git -C folder commit", it runs in another folder.
             .git => state = if (std.mem.eql(u8, text, "commit")) .commit else .other,
             .done, .other => {},
             .commit => {
                 const long = "--message=";
-                // Where the message is, when this word is one.
+                // Where the message starts, if this word has one.
                 var at: ?usize = null;
                 if (message_next) {
                     at = word.start;
                 } else if (std.mem.eql(u8, text, "--amend")) {
-                    // The old commit is changed too. The staged changes are not the whole story.
+                    // --amend changes the old commit, so the staged changes aren't everything.
                     state = .other;
                 } else if (std.mem.eql(u8, text, "--all")) {
                     all = true;
@@ -145,21 +142,21 @@ fn scan(line: []const u8, after: usize) ?Found {
                 if (at) |message_at| {
                     state = .done;
                     message_next = false;
-                    // A message without quotes is left alone.
+                    // Skip a message without quotes.
                     if (message_at >= word.end or (line[message_at] != '"' and line[message_at] != '\'')) continue;
                     if (message_at + 1 <= after) continue;
                     return .{
                         .start = message_at + 1,
                         .quote = line[message_at],
                         .all = all,
-                        // Open: this quote is the one that is not closed where the line ends.
+                        // Open when this quote isn't closed at the end of the line.
                         .open = word.end == line.len and word.open == line[message_at] and word.open_at == message_at,
                     };
                 }
             },
         }
     }
-    // The line ends with "-m " : the message starts here, the quote is not typed yet.
+    // The line ends with "-m ", so the message starts here without a quote yet.
     if (state == .commit and message_next and isBlank(line[line.len - 1]) and line.len > after)
         return .{ .start = line.len, .quote = 0, .all = all, .open = true };
     return null;
@@ -168,15 +165,14 @@ fn scan(line: []const u8, after: usize) ?Found {
 const Word = struct {
     start: usize,
     end: usize,
-    /// The quote that is still open where the line ends. 0 when all are closed.
+    /// The quote that's still open at the end of the line, or 0.
     open: u8 = 0,
-    /// Where that quote is.
     open_at: usize = 0,
     /// ";", "&&", "|": a new command starts after it.
     separator: bool = false,
 };
 
-/// The word that starts at `start`. Quotes keep a word together, as in the shell.
+/// Reads the word at `start`. Quotes keep a word together, like in the shell.
 fn nextWord(line: []const u8, start: usize) Word {
     var i = start;
     if (isSeparator(line[i])) {
@@ -221,11 +217,11 @@ fn isShortFlags(text: []const u8) bool {
     return true;
 }
 
-/// What git is about to commit in the repo around `cwd`, cut for the model.
-/// Null when there is nothing to commit, or git gave no answer.
+/// What git is about to commit around `cwd`, cut for the model.
+/// Null when there's nothing to commit or git failed.
 pub fn changes(arena: Allocator, gpa: Allocator, io: Io, cwd: []const u8, all: bool) Io.Cancelable!?[]const u8 {
-    // No program of the repo's settings is run for this: no outside diff tool, no text filter.
-    // The other settings that start a program are switched off in safe_git.zig.
+    // The repo's settings can't start a diff tool or a text filter here.
+    // safe_git.zig turns off the other ones.
     const raw = try safe_git.run(gpa, io, cwd, &.{
         "diff",          if (all) "HEAD" else "--cached",
         "--no-color",    "--no-ext-diff",
@@ -248,20 +244,20 @@ pub fn projectUsesTypes(gpa: Allocator, io: Io, cwd: []const u8) Io.Cancelable!b
 /// One changed file, as "git diff -p" printed it.
 const File = struct {
     name: []const u8,
-    /// Its lines, after the one with the name.
+    /// The lines after its name.
     text: []const u8,
     added: usize = 0,
     deleted: usize = 0,
-    /// A deleted file. Its text says nothing about the change.
+    /// Deleted, so its text says nothing about the change.
     gone: bool = false,
-    /// The file with the most weight is shown first.
+    /// The heaviest file goes first.
     weight: usize = 0,
 };
 
-/// Cut the output of "git diff -p" down to what a small model needs.
-/// The model writes about what it reads first. So the main file goes first:
-/// the one with the biggest change, where code counts more than docs and tests.
-/// Each file gets a share of the room, so one big file does not hide the others.
+/// Cuts the output of "git diff -p" down to what a small model needs.
+/// The model writes about what it reads first, so the biggest change goes first,
+/// and code counts more than docs and tests.
+/// Each file gets a share of the space, so one big file doesn't hide the others.
 pub fn trim(arena: Allocator, raw: []const u8) Allocator.Error![]const u8 {
     const mark = "diff --git ";
     const start = if (std.mem.startsWith(u8, raw, mark))
@@ -282,7 +278,7 @@ pub fn trim(arena: Allocator, raw: []const u8) Allocator.Error![]const u8 {
         try files.append(arena, file);
     }
     if (files.items.len == 0) return "";
-    // Files with the same weight stay in the order of git.
+    // Files with the same weight keep git's order.
     std.mem.sort(File, files.items, {}, struct {
         fn first(_: void, a: File, b: File) bool {
             return a.weight > b.weight;
@@ -328,7 +324,7 @@ fn readFile(part: []const u8) ?File {
     return file;
 }
 
-/// How much one changed line of this file says about the change.
+/// How much a changed line in this file counts.
 fn weightOf(name: []const u8) usize {
     if (isNoise(name)) return 0;
     if (isDocs(name)) return 3;
@@ -336,7 +332,7 @@ fn weightOf(name: []const u8) usize {
     return 10;
 }
 
-/// Write one file: its name, what happened to it, and its changed lines as far as `room` goes.
+/// Writes the file name, what happened to it, and the changed lines that fit in `room`.
 fn oneFile(arena: Allocator, out: *std.ArrayList(u8), file: File, room: usize) Allocator.Error!void {
     const begin = out.items.len;
     try out.appendSlice(arena, "\nFile: ");
@@ -354,7 +350,7 @@ fn oneFile(arena: Allocator, out: *std.ArrayList(u8), file: File, room: usize) A
         if (std.mem.startsWith(u8, line, "@@")) {
             in_text = true;
             if (skip_text) return;
-            // "@@ -3,0 +4,6 @@ fn login()": the numbers are noise, the name helps.
+            // In "@@ -3,0 +4,6 @@ fn login()" only the name helps.
             text = if (std.mem.indexOfPos(u8, line, 2, "@@")) |at| std.mem.trim(u8, line[at + 2 ..], " ") else "";
             lead = "@@ ";
         } else if (!in_text) {
@@ -370,7 +366,7 @@ fn oneFile(arena: Allocator, out: *std.ArrayList(u8), file: File, room: usize) A
             // An empty line that was added or removed.
             continue;
         }
-        // "\ No newline at end of file" is a note of git, not a change.
+        // Skip git's "\ No newline at end of file".
         if (text.len == 0 or text[0] == '\\') continue;
         const piece = sanitize.cut(text, max_line);
         if (out.items.len - begin + lead.len + piece.len + 1 > room) {
@@ -383,10 +379,10 @@ fn oneFile(arena: Allocator, out: *std.ArrayList(u8), file: File, room: usize) A
     }
 }
 
-/// There is no room for the text of these files. Name them, as far as `room` goes.
+/// Lists the names of the files that didn't fit, while there's `room`.
 fn alsoChanged(arena: Allocator, out: *std.ArrayList(u8), files: []const File, room: usize) Allocator.Error!void {
     const lead = "\nAlso changed: ";
-    // Keeps room for " and 123 more".
+    // Space for " and 123 more".
     const tail = 20;
     var used: usize = lead.len;
     var shown: usize = 0;
@@ -439,37 +435,36 @@ fn isDocs(name: []const u8) bool {
     return std.ascii.eqlIgnoreCase(base, "LICENSE") or std.ascii.eqlIgnoreCase(base, "CHANGELOG");
 }
 
-/// A number that changes when the changes do.
+/// To see if the changes are still the same.
 pub fn keyOf(text: []const u8) u64 {
     return std.hash.Wyhash.hash(0, text);
 }
 
-/// The subjects the model wrote, one per folder.
-/// The same changes get the same subject, and the model is not asked twice.
-/// It also lets one task write the subject ahead, before the user gets to the message.
+/// The subjects the model already wrote, one per folder.
+/// The model isn't asked twice about the same changes, and a task can write
+/// the subject before the user gets to the message.
 pub const Ready = struct {
     mutex: Io.Mutex = .init,
-    /// A folder is free again.
+    /// Signaled when a folder is free again.
     freed: Io.Condition = .init,
     slots: [4]Slot = @splat(.{}),
-    /// Goes up with each use. The slot with the smallest number is the oldest.
+    /// Goes up with each use, so the smallest one is the oldest.
     uses: u64 = 0,
 
     pub const Slot = struct {
         cwd: []u8 = &.{},
         all: bool = false,
-        /// One task works on this folder now. The others wait for it.
+        /// A task is working on this folder, the others wait.
         busy: bool = false,
-        /// That task works ahead of the user. A key press does not stop it.
+        /// That task writes ahead, so a key press doesn't stop it.
         ahead: bool = false,
-        /// What the changes were when `subject` was written.
+        /// Hash of the changes that `subject` was written for.
         key: u64 = 0,
         subject: []u8 = &.{},
         used: u64 = 0,
     };
 
-    /// True when the subject for this spot needs no pause in typing:
-    /// it is kept already, or it is on its way.
+    /// True when the subject is cached or on its way, so we don't have to wait for a pause.
     pub fn soon(self: *Ready, io: Io, cwd: []const u8, all: bool, typed: []const u8) bool {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
@@ -478,8 +473,8 @@ pub const Ready = struct {
         return slot.subject.len > 0 and std.ascii.startsWithIgnoreCase(slot.subject, typed);
     }
 
-    /// Take the folder for one task. Waits while another task has it.
-    /// Until `leave`, only this task reads and writes the key and the subject of the slot.
+    /// Takes the folder for one task, and waits while another task has it.
+    /// Until `leave`, only this task can use the key and the subject of the slot.
     pub fn enter(self: *Ready, io: Io, gpa: Allocator, cwd: []const u8, all: bool, ahead: bool) (Io.Cancelable || Allocator.Error)!*Slot {
         try self.mutex.lock(io);
         defer self.mutex.unlock(io);
@@ -505,7 +500,7 @@ pub const Ready = struct {
         self.freed.broadcast(io);
     }
 
-    /// Keep the subject for these changes. An empty one forgets the old subject.
+    /// An empty subject clears the old one.
     pub fn keep(self: *Ready, io: Io, gpa: Allocator, slot: *Slot, key: u64, subject: []const u8) void {
         const copy = gpa.dupe(u8, subject) catch return;
         self.mutex.lockUncancelable(io);
@@ -571,19 +566,18 @@ fn hasType(subject: []const u8) bool {
     return i + 1 < subject.len and subject[i] == ':' and subject[i + 1] == ' ';
 }
 
-/// The grey text for the answer of the model: the rest of the message, then the closing quote.
-/// `typed` is the part of the message that is on the line already.
-/// Null when the answer does not go on from there.
+/// Turns the model's answer into grey text: the rest of the message and the closing quote.
+/// `typed` is what's already on the line. Null when the answer doesn't continue it.
 ///
-/// The answer can never close the quote by itself, or make the shell run something:
-/// the characters that could do that are taken out.
+/// The answer can't close the quote or make the shell run something,
+/// because we remove the characters that could do that.
 pub fn suffix(arena: Allocator, typed: []const u8, quote: u8, answer: []const u8) Allocator.Error!?[]const u8 {
     const close: u8 = if (quote == 0) '"' else quote;
     var clean: std.ArrayList(u8) = .empty;
     for (subjectOf(answer)) |c| {
         if (c < 0x20 or c == 0x7f) continue;
         if (close == '"') switch (c) {
-            // Inside "..." the shell runs or fills in what these start.
+            // Inside "..." the shell expands these.
             '`', '$', '\\', '!' => continue,
             '"' => {
                 try clean.append(arena, '\'');
@@ -595,7 +589,7 @@ pub fn suffix(arena: Allocator, typed: []const u8, quote: u8, answer: []const u8
     }
     const text = std.mem.trim(u8, clean.items, " ");
     if (text.len > max_subject) return null;
-    // Big and small letters may differ: the letters of the user stay.
+    // Ignore case, but keep what the user typed.
     if (text.len <= typed.len or !std.ascii.startsWithIgnoreCase(text, typed)) return null;
 
     var out: std.ArrayList(u8) = .empty;
@@ -605,7 +599,7 @@ pub fn suffix(arena: Allocator, typed: []const u8, quote: u8, answer: []const u8
     return out.items;
 }
 
-/// The subject line in an answer: its first line, without the wrapping models like to add.
+/// The first line, without the quotes models like to put around it.
 fn subjectOf(answer: []const u8) []const u8 {
     var lines = std.mem.tokenizeAny(u8, answer, "\r\n");
     var line = std.mem.trim(u8, lines.next() orelse return "", " \t");

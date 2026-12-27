@@ -1,4 +1,4 @@
-//! Anthropic Messages API over plain HTTP with streaming.
+//! Anthropic Messages API, with streaming.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -86,7 +86,7 @@ pub const State = struct {
     refused: bool = false,
 };
 
-/// Handle one stream event. Returns true when the stream is done.
+/// Returns true when the stream is done.
 pub fn onEvent(state: *State, event: sse.Event) anyerror!bool {
     const s = &state.stream;
     const parsed = http.parseEvent(Event, s.gpa, event.data) orelse return false;
@@ -98,7 +98,7 @@ pub fn onEvent(state: *State, event: sse.Event) anyerror!bool {
         if (eql(u8, d.type, "text_delta") and d.text.len > 0) try s.sink.write(d.text);
     } else if (eql(u8, ev.type, "message_delta")) {
         const d = ev.delta orelse return false;
-        // A stop reason means the model came to its end. A cut stream has none.
+        // A complete answer has a stop reason, a cut stream doesn't.
         if (d.stop_reason) |reason| {
             s.complete = true;
             if (eql(u8, reason, "refusal")) state.refused = true;
@@ -141,7 +141,7 @@ pub fn generate(
     };
 
     const model = if (req.fast) p.suggestModel() else p.model;
-    // Only Anthropic's own endpoint knows this beta. A proxy may not.
+    // Only Anthropic's own endpoint is sure to know this beta.
     const with_fallback = supportsFallback(model) and eql(u8, p.base_url, config.anthropic_url);
     const body = try buildBody(arena, p, model, req, with_fallback);
     const url = try std.fmt.allocPrint(arena, "{s}/v1/messages", .{p.base_url});

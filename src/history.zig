@@ -1,12 +1,11 @@
-//! Command history kept in memory by the daemon.
-//! It answers: "what will the user most likely type next?"
+//! The command history in memory, used to guess what you type next.
 //!
-//! Every command has a weight. It is made of:
-//!   - how lately and how often it was used: two counts that fade,
-//!     a fast one (what you do right now) and a slow one (your habits),
-//!   - whether it usually comes after the command that just ran,
-//!   - whether it is used in this folder, or in this project.
-//! The numbers below were picked by replaying a real shell history: zig build replay.
+//! Every command has a weight, made of:
+//!   - how recently and how often you used it. These are two counts that fade,
+//!     a fast one (what you're doing now) and a slow one (your habits)
+//!   - if it usually comes after the command that just ran
+//!   - if you use it in this folder or project
+//! The numbers below come from replaying a real shell history: zig build replay.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -20,30 +19,28 @@ const gone = places_mod.gone;
 pub const Spot = places_mod.Spot;
 
 pub const max_cmd_len = 4096;
-/// More than this and the older half is dropped.
+/// Above this, the older half is dropped.
 pub const max_entries = 50_000;
 
 /// A count fades to half after this many commands.
 const fast_half: f32 = 5;
 const slow_half: f32 = 500;
-/// How much a habit counts next to what was just used.
+/// How much a habit counts compared to recent use.
 const slow_weight: f32 = 0.02;
-/// "This came after the last command before": weight per time, and how fast that fades.
+/// Weight for coming after the last command before, and how fast that fades.
 const follow_weight: f32 = 1;
 const follow_half: f32 = 100;
-/// "This is what you run in this folder / in this project."
-/// The share of the folder's commands is multiplied by this.
+/// Multiplied by the command's share of what you run in this folder or project.
 const place_weight: f32 = 15;
 const project_weight: f32 = 7;
-/// The grey text goes on while it is at least this likely to be right as a whole.
+/// The grey text gets longer while the whole guess is at least this likely.
 const sure: f32 = 0.5;
-/// The grey text is never longer than this.
 const max_guess = 240;
-/// A rest that is reused must be the rest of this share of the lines that fit, in percent.
+/// At least this percent of the matching lines must end the same way.
 const usual_share = 60;
-/// A command keeps at most this many "comes after it" records.
+/// Max commands we remember after each command.
 const max_follows = 64;
-/// Keeps old commands in order of last use when their weight has faded to nothing.
+/// Keeps old commands sorted by last use when their weight is almost zero.
 const tiny: f32 = 1e-30;
 
 pub const Entry = struct {
@@ -51,18 +48,18 @@ pub const Entry = struct {
     /// Bigger means used more recently.
     last_seq: u64,
     count: u32 = 0,
-    /// Use counts that fade, one fast and one slowly. Both are the values at `last_seq`.
+    /// Use counts that fade, as of `last_seq`.
     fast: f32 = 0,
     slow: f32 = 0,
-    /// Weight from `fast` and `slow`, worked out for the moment `w_seq`.
+    /// Weight from `fast` and `slow`, as of `w_seq`.
     w: f32 = 0,
     w_seq: u64 = 0,
-    /// Extra weight for the question being answered now. Good while `mark` is History.mark.
+    /// Extra weight for the current query. Only valid while `mark` is History.mark.
     bonus: f32 = 0,
     mark: u32 = 0,
 };
 
-/// "`next` ran right after this command, `count` times."
+/// `next` ran right after this command, `count` times.
 const Follow = struct {
     next: u32,
     count: u32,
@@ -71,12 +68,12 @@ const Follow = struct {
 
 /// What ran right after one command.
 const Followers = struct {
-    /// How often anything ran after it. More than the list holds when the list is full.
+    /// Counts everything that ran after it, even what didn't fit in the list.
     total: u32 = 0,
     list: std.ArrayList(Follow) = .empty,
 };
 
-/// Says if a guess can work right now. "cd src" is no good when there is no "src" here.
+/// Checks if a guess can work right now. "cd src" can't when there's no "src" here.
 pub const Check = struct {
     ctx: *anyopaque,
     func: *const fn (ctx: *anyopaque, line: []const u8) bool,
@@ -89,14 +86,13 @@ pub const Check = struct {
 /// Where the user is and what they just did.
 pub const Query = struct {
     cwd: []const u8 = "",
-    /// Top folder of the project around `cwd`. Empty when there is none.
+    /// The git project around `cwd`, or empty.
     root: []const u8 = "",
-    /// Number of the command that ran before, in the same shell.
+    /// Number of the previous command in the same shell.
     prev: ?u32 = null,
     check: ?Check = null,
 };
 
-/// One command that was run.
 pub const Run = struct {
     cmd: []const u8,
     /// The folder it was typed in.
@@ -113,8 +109,8 @@ pub const Word = struct {
     uses: u32,
 };
 
-/// The words that came next in past commands, each with its weight. See History.words.
-/// On its way it also notes the heaviest whole commands. See `lines`.
+/// The words that came next in past commands, with their weight. See History.words.
+/// It also collects the heaviest full commands on the way, see `lines`.
 pub const WordIter = struct {
     h: *History,
     i: usize,
@@ -137,7 +133,7 @@ pub const WordIter = struct {
             var uses = e.count;
             self.note(e, w);
             self.i += 1;
-            // The list is sorted: commands with the same word are neighbours.
+            // The list is sorted, so commands with the same word are next to each other.
             while (self.i < self.hi) : (self.i += 1) {
                 const other = &self.h.entries.items[ids[self.i]];
                 if (!std.mem.eql(u8, wordAt(other.cmd, self.at), text)) break;
@@ -154,7 +150,7 @@ pub const WordIter = struct {
     fn note(self: *WordIter, e: *const Entry, w: f32) void {
         if (e.cmd.len <= self.line_len) return;
         if (self.n_top == max_lines and w <= self.top_w[max_lines - 1]) return;
-        // Insert in order. The list is tiny.
+        // Insert in order, the list is tiny.
         var at: usize = @min(self.n_top, max_lines - 1);
         while (at > 0 and self.top_w[at - 1] < w) : (at -= 1) {
             self.top_w[at] = self.top_w[at - 1];
@@ -165,8 +161,8 @@ pub const WordIter = struct {
         if (self.n_top < max_lines) self.n_top += 1;
     }
 
-    /// The heaviest commands that are longer than the line, heaviest first.
-    /// Complete only after `next` gave null.
+    /// The heaviest commands longer than the line, heaviest first.
+    /// Only complete after `next` returned null.
     pub fn lines(self: *const WordIter, out: *[max_lines][]const u8) [][]const u8 {
         for (self.top[0..self.n_top], out[0..self.n_top]) |e, *line| line.* = e.cmd;
         return out[0..self.n_top];
@@ -175,7 +171,7 @@ pub const WordIter = struct {
 
 const Range = struct { lo: usize, hi: usize };
 
-/// Commands that go on with the same piece of text.
+/// Commands that continue with the same text.
 const Group = struct {
     lo: usize = 0,
     hi: usize = 0,
@@ -184,7 +180,7 @@ const Group = struct {
     w: f32 = -1,
 };
 
-/// The few heaviest groups, heaviest first.
+/// The heaviest groups, heaviest first.
 const Top = struct {
     items: [4]Group = @splat(.{}),
     len: usize = 0,
@@ -198,17 +194,17 @@ const Top = struct {
     }
 };
 
-/// The last answer of `usualRest`. One key press later the question is the same.
+/// The last answer of `usualRest`, because the next key usually asks the same.
 const Usual = struct {
     head: std.ArrayList(u8) = .empty,
     rest: ?[]const u8 = null,
-    /// The answer is good while the history did not change.
+    /// Valid until the history changes.
     seq: u64 = 0,
     epoch: u32 = 0,
     known: bool = false,
 };
 
-/// The question the bonus values were worked out for.
+/// The query that the bonus values belong to.
 const Primed = struct {
     prev: ?u32,
     cwd: u64,
@@ -222,16 +218,16 @@ pub const History = struct {
     arena: std.heap.ArenaAllocator,
     entries: std.ArrayList(Entry) = .empty,
     index: std.StringHashMapUnmanaged(u32) = .empty,
-    /// Entry numbers, sorted by command text. Commands that start the same are neighbours,
-    /// so "all commands that start with X" is one piece of this list.
+    /// Entry numbers, sorted by command text. So all commands that start the same way
+    /// are next to each other.
     order: std.ArrayList(u32) = .empty,
-    /// False while many commands are loaded at once. `order` is sorted at the end then.
+    /// False while we load many commands. We sort `order` at the end then.
     sorted: bool = true,
-    /// For each command: what ran right after it.
+    /// What ran right after each command.
     follows: std.AutoHashMapUnmanaged(u32, Followers) = .empty,
     places: Places,
     seq: u64 = 0,
-    /// Goes up when the entry numbers change. A number from before is no good then.
+    /// Goes up when the entry numbers change. Older numbers are wrong after that.
     epoch: u32 = 0,
     mark: u32 = 0,
     primed: ?Primed = null,
@@ -253,15 +249,15 @@ pub const History = struct {
         self.arena.deinit();
     }
 
-    /// Should this command be remembered at all?
+    /// False for a command we shouldn't remember.
     pub fn wanted(cmd: []const u8) bool {
         if (cmd.len < 2 or cmd.len > max_cmd_len) return false;
-        // A leading space means "do not remember this", like in zsh and bash.
+        // A leading space means "don't remember this", like in zsh and bash.
         if (cmd[0] == ' ') return false;
         return true;
     }
 
-    /// Remember that a command was run. Returns its number, or null when it is not kept.
+    /// Returns the number of the command, or null when we don't keep it.
     pub fn record(self: *History, run: Run) Allocator.Error!?u32 {
         if (!wanted(run.cmd)) return null;
         const cmd = std.mem.trimEnd(u8, run.cmd, " \t\r\n");
@@ -271,7 +267,7 @@ pub const History = struct {
         const id = self.index.get(cmd) orelse blk: {
             if (self.entries.items.len >= max_entries) {
                 try self.dropOldest();
-                // The numbers changed. The one we were given is no good now.
+                // The numbers changed, so this one is wrong now.
                 prev = null;
             }
             break :blk try self.insert(cmd);
@@ -328,7 +324,7 @@ pub const History = struct {
         }
     }
 
-    /// Many commands come in at once: sort the list once at the end, not for every command.
+    /// For loading many commands. Sorts once at the end and not after each one.
     pub fn beginLoad(self: *History) void {
         self.sorted = false;
     }
@@ -343,16 +339,16 @@ pub const History = struct {
         self.sorted = true;
     }
 
-    /// Keep the newer half. Memory and search time stay bounded.
+    /// Keeps the newer half, so memory and search time stay limited.
     fn dropOldest(self: *History) Allocator.Error!void {
         const gpa = self.gpa;
         const n = self.entries.items.len;
-        // Everything that can fail comes first. Nothing of ours changes if memory runs out.
+        // Everything that can fail comes first, so running out of memory changes nothing.
         const seqs = try gpa.alloc(u64, n);
         defer gpa.free(seqs);
         for (self.entries.items, seqs) |e, *s| s.* = e.last_seq;
         std.mem.sort(u64, seqs, {}, std.sort.desc(u64));
-        // Every command has its own `last_seq`, so this keeps exactly half.
+        // Every `last_seq` is different, so this keeps exactly half.
         const cut = seqs[n / 2];
 
         var arena = std.heap.ArenaAllocator.init(gpa);
@@ -387,7 +383,7 @@ pub const History = struct {
         }
         self.entries.shrinkRetainingCapacity(kept);
 
-        // The sorted list stays sorted: the commands that are left keep their order.
+        // The commands that are left keep their order, so we don't sort again.
         var left: usize = 0;
         for (self.order.items) |old| {
             if (new_ids[old] == gone) continue;
@@ -425,7 +421,7 @@ pub const History = struct {
         self.primed = null;
     }
 
-    /// The piece of `order` with all commands that start with `prefix`.
+    /// The part of `order` with all commands that start with `prefix`.
     fn range(self: *const History, prefix: []const u8) Range {
         std.debug.assert(self.sorted);
         const ids = self.order.items;
@@ -462,8 +458,8 @@ pub const History = struct {
         }
     }
 
-    /// Give the commands that fit the moment their extra weight.
-    /// Typing a word asks the same question on every key, so the last answer is kept.
+    /// Sets the extra weight of the commands that fit this query.
+    /// Every key of a word asks the same query, so we keep the last result.
     fn prime(self: *History, q: Query) void {
         const key: Primed = .{
             .prev = q.prev,
@@ -495,9 +491,9 @@ pub const History = struct {
     }
 
     /// The grey text for a line: what most likely comes after `prefix`.
-    /// It is built piece by piece. At each piece the choice that most past commands share wins.
-    /// It stops where they start to differ too much, so the whole guess is likely right.
-    /// Returns text inside the history. Copy it before the history changes.
+    /// It grows piece by piece, and each time the most common choice wins. It stops when
+    /// past commands differ too much, so the whole guess is probably right.
+    /// The result points into the history, so copy it before the history changes.
     pub fn predict(self: *History, prefix: []const u8, q: Query) ?[]const u8 {
         if (prefix.len == 0) return null;
         var r = self.range(prefix);
@@ -536,7 +532,7 @@ pub const History = struct {
 
             var picked: ?Group = null;
             for (top.items[0..top.len]) |g| {
-                // More commands stop here than go on: so does the guess.
+                // More commands end here than continue, so stop.
                 if (!first and ends_here >= g.w) break;
                 if (q.check) |check| {
                     if (!check.ok(self.entries.items[ids[g.lo]].cmd[0..g.end])) {
@@ -549,7 +545,7 @@ pub const History = struct {
             }
             const g = picked orelse break;
             likely *= if (total > 0) @min(g.w / total, 1) else 1;
-            // The first piece is always shown. After it, only what is likely right as a whole.
+            // Always show the first piece. After that the whole guess has to be likely.
             if (!first and likely < sure) break;
             r = .{ .lo = g.lo, .hi = g.hi };
             pos = g.end;
@@ -560,16 +556,16 @@ pub const History = struct {
         return self.entries.items[owner].cmd[prefix.len..pos];
     }
 
-    /// For a line that was never typed. Maybe it is an old line with one word changed:
+    /// For a line you never typed, but that looks like an old one with one word changed:
     /// "curl site/users/2 " after "curl site/users/1 -H 'Accept: text/plain'".
-    /// Then the rest of the old line is the guess.
+    /// Returns the rest of the old line.
     pub fn reuse(self: *History, arena: Allocator, line: []const u8, q: Query) Allocator.Error!?[]const u8 {
         if (std.mem.indexOfScalar(u8, line, '\n') != null) return null;
         const cut = (std.mem.lastIndexOfScalar(u8, line, ' ') orelse return null) + 1;
         const head = line[0..cut];
-        // One word is only the program: no word can have changed yet.
+        // Only the program name so far, so no word can have changed.
         if (std.mem.indexOfScalar(u8, std.mem.trim(u8, head, " "), ' ') == null) return null;
-        // The start of the next word is typed already. The guess must go on from it.
+        // The next word is already started, so the guess has to continue it.
         const word = line[cut..];
         if (self.lastRest(head, q)) |rest| {
             if (try goesOn(arena, line, word, rest, q)) |more| return more;
@@ -580,8 +576,7 @@ pub const History = struct {
         return null;
     }
 
-    /// The command that ran just before, when it is `head` with one word changed
-    /// to a word that looks like it.
+    /// Uses the last command, when it's `head` with one word changed to a similar one.
     fn lastRest(self: *const History, head: []const u8, q: Query) ?[]const u8 {
         const prev = q.prev orelse return null;
         if (prev >= self.entries.items.len) return null;
@@ -589,8 +584,8 @@ pub const History = struct {
         return if (shape.alike(f.old, f.new)) f.rest else null;
     }
 
-    /// `findUsualRest` reads many lines. The answer is kept for the next key press:
-    /// `head` only changes when a word is done.
+    /// `findUsualRest` reads many lines, so keep its answer for the next key.
+    /// `head` only changes after a full word.
     fn usualRest(self: *History, head: []const u8) ?[]const u8 {
         const u = &self.usual;
         if (u.known and u.seq == self.seq and u.epoch == self.epoch and std.mem.eql(u8, u.head.items, head)) return u.rest;
@@ -604,18 +599,18 @@ pub const History = struct {
         return u.rest;
     }
 
-    /// All old lines that are `head` with one word changed. When most of them go on
-    /// the same way, and with different words in that place, that is the guess.
-    /// Only lines that start with the same two words are read. That keeps it fast,
-    /// and nearly all good guesses come from them.
+    /// Looks at all old lines that are `head` with one word changed. If most of them end
+    /// the same way, and the changed word isn't always the same, that's the guess.
+    /// Only reads lines that start with the same two words. That's fast, and nearly all
+    /// good guesses come from them.
     fn findUsualRest(self: *const History, head: []const u8) ?[]const u8 {
         const first = (std.mem.indexOfScalar(u8, head, ' ') orelse return null) + 1;
         const second = (std.mem.indexOfScalarPos(u8, head, first, ' ') orelse return null) + 1;
-        // Two words typed: the changed word would be the third.
+        // The first two words have to match, so with only two nothing can have changed.
         if (second == head.len) return null;
         const r = self.range(head[0..second]);
         const ids = self.order.items[r.lo..r.hi];
-        // Which rest do more than half of them have? One walk finds it.
+        // Find the ending that more than half of them share, in one pass.
         var usual: []const u8 = "";
         var lead: usize = 0;
         var all: usize = 0;
@@ -632,7 +627,7 @@ pub const History = struct {
             }
         }
         if (all < 2 or lead == 0) return null;
-        // Count them, and look for two different words in the changed place.
+        // Count them, and check that the changed word isn't always the same.
         var same: usize = 0;
         var changed: []const u8 = "";
         var many_words = false;
@@ -647,9 +642,8 @@ pub const History = struct {
         return usual;
     }
 
-    /// What usually comes right after the last command. This is for an empty line.
-    /// Only a sure guess is given: it came after that command 3 times or more,
-    /// and at least every second time.
+    /// What usually comes after the last command, for an empty line.
+    /// Only a sure guess: it came next 3 times or more, and at least half of the time.
     pub fn next(self: *History, q: Query) ?[]const u8 {
         const prev = q.prev orelse return null;
         const after = self.follows.getPtr(prev) orelse return null;
@@ -679,12 +673,12 @@ pub const History = struct {
         return .{ .h = self, .i = r.lo, .hi = r.hi, .at = @min(word_at, line.len), .line_len = line.len };
     }
 
-    /// The most used folders that have `needle` in their name. See Places.jump.
+    /// See Places.jump.
     pub fn jump(self: *const History, needle: []const u8, out: []Spot) usize {
         return self.places.jump(needle, self.seq, out);
     }
 
-    /// The newest commands, newest first. 8 at most. For model context.
+    /// The newest commands first, 8 at most. Context for the model.
     pub fn recent(self: *const History, out: [][]const u8) usize {
         var newest: [8]*const Entry = undefined;
         const max = @min(out.len, newest.len);
@@ -700,14 +694,14 @@ pub const History = struct {
         return n;
     }
 
-    /// Load a zsh history file. Both the plain and the extended format work.
-    /// `known` says how often each command is in the daemon's own file.
-    /// That many of its newest runs are left out here, so they do not count twice.
+    /// Reads the plain and the extended format.
+    /// `known` is how often each command is in our own file. We skip that many of its
+    /// newest runs, so they don't count twice.
     pub fn importZsh(self: *History, text: []const u8, known: ?*std.StringHashMapUnmanaged(u32)) Allocator.Error!void {
         return self.importFile(ZshReader, text, known);
     }
 
-    /// Load a bash history file. `known` is as in `importZsh`.
+    /// `known` works like in `importZsh`.
     pub fn importBash(self: *History, text: []const u8, known: ?*std.StringHashMapUnmanaged(u32)) Allocator.Error!void {
         return self.importFile(BashReader, text, known);
     }
@@ -721,7 +715,7 @@ pub const History = struct {
         defer reader.deinit(self.gpa);
         while (try reader.next(self.gpa)) |cmd| {
             if (!wanted(cmd)) continue;
-            // Same rule as for live commands: one with a secret is not kept.
+            // Skip commands with a secret, same as for live ones.
             const clean = try redact.redact(self.gpa, cmd);
             defer self.gpa.free(clean);
             if (std.mem.eql(u8, clean, cmd)) try cmds.append(arena, try arena.dupe(u8, std.mem.trimEnd(u8, cmd, " \t\r\n")));
@@ -740,7 +734,7 @@ pub const History = struct {
         const started_here = self.sorted;
         self.beginLoad();
         defer if (started_here) self.endLoad();
-        // The file has no shell names in it. The line before is the best guess for "ran before".
+        // The file doesn't say which shell ran what, so use the line before.
         var prev: ?u32 = null;
         for (cmds.items) |cmd| {
             prev = if (cmd.len > 0) try self.record(.{ .cmd = cmd, .prev = prev }) else null;
@@ -748,7 +742,7 @@ pub const History = struct {
     }
 };
 
-/// Reads the commands out of a zsh history file, one by one.
+/// Reads a zsh history file, one command at a time.
 pub const ZshReader = struct {
     lines: std.mem.SplitIterator(u8, .scalar),
     cmd: std.ArrayList(u8) = .empty,
@@ -761,13 +755,13 @@ pub const ZshReader = struct {
         self.cmd.deinit(gpa);
     }
 
-    /// The next command, or null at the end. The text is good until the next call.
+    /// Null at the end. The text is valid until the next call.
     pub fn next(self: *ZshReader, gpa: Allocator) Allocator.Error!?[]const u8 {
         self.cmd.clearRetainingCapacity();
         while (self.lines.next()) |raw| {
             var line = raw;
             if (self.cmd.items.len == 0) line = afterTimestamp(line) orelse line;
-            // A backslash at the end means the command goes on.
+            // A backslash at the end means the command continues on the next line.
             if (line.len > 0 and line[line.len - 1] == '\\') {
                 try appendUnmeta(gpa, &self.cmd, line[0 .. line.len - 1]);
                 try self.cmd.append(gpa, '\n');
@@ -781,12 +775,12 @@ pub const ZshReader = struct {
 };
 
 /// Reads a bash history file, one command at a time.
-/// With HISTTIMEFORMAT, bash writes a line like "#1700000000" before each command,
-/// and a command can be many lines. Without it, one line is one command.
+/// With HISTTIMEFORMAT there's a line like "#1700000000" before each command,
+/// and a command can have many lines. Without it, each line is one command.
 pub const BashReader = struct {
     lines: std.mem.SplitIterator(u8, .scalar),
     cmd: std.ArrayList(u8) = .empty,
-    /// True when the file has time lines.
+    /// True when the file has timestamps.
     timed: bool = false,
 
     pub fn init(text: []const u8) BashReader {
@@ -797,7 +791,7 @@ pub const BashReader = struct {
         self.cmd.deinit(gpa);
     }
 
-    /// The next command, or null at the end. The text is good until the next call.
+    /// Null at the end. The text is valid until the next call.
     pub fn next(self: *BashReader, gpa: Allocator) Allocator.Error!?[]const u8 {
         self.cmd.clearRetainingCapacity();
         while (self.lines.next()) |line| {
@@ -810,12 +804,12 @@ pub const BashReader = struct {
             if (self.cmd.items.len > 0) try self.cmd.append(gpa, '\n');
             try self.cmd.appendSlice(gpa, line);
         }
-        // Drop the line break at the end of the file.
+        // Drop the newline at the end of the file.
         const last = std.mem.trimEnd(u8, self.cmd.items, "\n");
         return if (last.len > 0) last else null;
     }
 
-    /// "#" and then digits only.
+    /// Like "#1700000000".
     fn isTimeLine(line: []const u8) bool {
         if (line.len < 2 or line[0] != '#') return false;
         for (line[1..]) |c| if (!std.ascii.isDigit(c)) return false;
@@ -823,7 +817,7 @@ pub const BashReader = struct {
     }
 };
 
-/// Compares the text of an entry with a given text. For the searches in `order`.
+/// For the searches in `order`.
 const TextRef = struct {
     h: *const History,
     text: []const u8,
@@ -837,8 +831,8 @@ const TextRef = struct {
     }
 };
 
-/// The part of `rest` after the letters of `word`, which are typed already.
-/// Null when it does not start with them, or when one of its words fails the check.
+/// `rest` without `word`, which is already typed.
+/// Null when it doesn't start with `word`, or when one of its words fails the check.
 fn goesOn(arena: Allocator, line: []const u8, word: []const u8, rest: []const u8, q: Query) Allocator.Error!?[]const u8 {
     if (rest.len <= word.len or !std.mem.startsWith(u8, rest, word)) return null;
     const more = rest[word.len..];
@@ -853,10 +847,8 @@ fn goesOn(arena: Allocator, line: []const u8, word: []const u8, rest: []const u8
     return more;
 }
 
-/// Where the next piece of `cmd` ends, starting at `pos`.
-/// A piece is a word with the blanks in front of it.
-/// Inside a word a piece also ends after "/", "=" and a quote:
-/// "src/" is a piece, so is "--name=", and so is the quote that opens a text.
+/// Where the next piece of `cmd` ends. A piece is a word with the spaces before it.
+/// It also ends after "/", "=" and a quote, so "src/" and "--name=" are pieces.
 /// Returns `pos` when the command or its line ends there.
 fn pieceEnd(cmd: []const u8, pos: usize) usize {
     var i = pos;
@@ -872,26 +864,24 @@ fn pieceEnd(cmd: []const u8, pos: usize) usize {
     return i;
 }
 
-/// True when the piece of `cmd` at `pos` is exactly `piece`.
 fn hasPiece(cmd: []const u8, pos: usize, piece: []const u8) bool {
     const end = pos + piece.len;
     if (cmd.len < end or !std.mem.eql(u8, cmd[pos..end], piece)) return false;
     return pieceEnd(cmd, pos) == end;
 }
 
-/// The word of `cmd` that starts at `at`.
 fn wordAt(cmd: []const u8, at: usize) []const u8 {
     if (at >= cmd.len) return "";
     const rest = cmd[at..];
     return rest[0 .. std.mem.indexOfAny(u8, rest, " \t\n") orelse rest.len];
 }
 
-/// The command of a line in the extended format: ": 1700000000:0;command".
-/// Null for a plain line. ": > file; ls" is a plain line too.
+/// The command in an extended line like ": 1700000000:0;command".
+/// Null for a plain line, and ": > file; ls" is a plain line too.
 fn afterTimestamp(line: []const u8) ?[]const u8 {
     if (!std.mem.startsWith(u8, line, ": ")) return null;
     var i: usize = 2;
-    // Two numbers: when it started, and how long it ran.
+    // Start time, then how long it ran.
     for ([_]u8{ ':', ';' }) |end| {
         const from = i;
         while (i < line.len and std.ascii.isDigit(line[i])) i += 1;

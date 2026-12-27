@@ -1,12 +1,11 @@
-//! How the daemon starts git.
+//! How the daemon runs git.
 //!
-//! The daemon runs git while the user types, before Enter. The folder can come from
-//! anyone: an unpacked archive, a clone. Its git settings can name programs, and git
-//! would run them. So:
-//!   - git is told which repo to use. It does not look for one itself.
-//!   - the settings that start a program are switched off.
-//!   - git may not fetch. A fetch starts programs too.
-//!   - git is not started at all where that is not possible, or the repo is not ours.
+//! It runs git while you type, and the folder can come from anyone: a clone, an unpacked
+//! archive. Its git config can name programs, and git would run them. So we:
+//!   - tell git which repo to use, so it doesn't look for one,
+//!   - turn off the settings that start a program,
+//!   - don't let it fetch, because that starts programs too,
+//!   - don't run git at all when we can't do this, or when the repo isn't ours.
 
 const std = @import("std");
 const Io = std.Io;
@@ -15,9 +14,9 @@ const Allocator = std.mem.Allocator;
 const menu_git = @import("../menu/git.zig");
 const owner = @import("../owner.zig");
 
-/// Goes before "git".
-/// In a partial clone git fetches a missing object by itself, with a program from the repo's settings.
-/// The first line allows no way to fetch. The second one tells a new git not to try.
+/// Goes before "git". In a partial clone git fetches missing objects by itself,
+/// with a program from the repo's config. The first setting blocks every way to fetch,
+/// and the second one tells a newer git not to try.
 const no_fetch = [_][]const u8{
     "/usr/bin/env",
     "GIT_ALLOW_PROTOCOL=",
@@ -27,27 +26,27 @@ const no_fetch = [_][]const u8{
 /// Goes before the git sub-command.
 const fixed = [_][]const u8{
     "--no-pager",
-    // Do not write to the repo: no index refresh, so no hook after it either.
+    // Don't refresh the index. That writes to the repo and can run a hook.
     "--no-optional-locks",
     // A program that git asks which files changed.
     "-c",
     "core.fsmonitor=false",
     "-c",
     "core.hooksPath=/dev/null",
-    // "git log" would start gpg to check a signed commit.
+    // Otherwise "git log" starts gpg to check signed commits.
     "-c",
     "log.showSignature=false",
-    // A folder inside a clone can look like a repo of its own, with its own settings.
+    // A folder inside a clone can look like its own repo, with its own config.
     "-c",
     "safe.bareRepository=explicit",
     "-c",
     "core.quotepath=off",
 };
 
-/// For "status" and "diff": do not start git inside a submodule. It has settings of its own.
+/// For "status" and "diff". A submodule has its own config, so don't run git in it.
 pub const no_submodules = "--ignore-submodules=dirty";
 
-/// Run git in the repo around `cwd`. The caller frees the answer.
+/// Runs git in the repo around `cwd`. Caller frees the output.
 /// Null when git failed, was too slow, or must not run in this folder.
 pub fn run(gpa: Allocator, io: Io, cwd: []const u8, args: []const []const u8, limit: usize, give_up: Io.Duration) Io.Cancelable!?[]u8 {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -68,8 +67,7 @@ pub fn run(gpa: Allocator, io: Io, cwd: []const u8, args: []const []const u8, li
     return null;
 }
 
-/// The whole command line: git, the repo around `cwd`, the safe settings, then `rest`.
-/// Null when git must not run in this folder.
+/// The full command line. Null when git must not run in this folder.
 fn argv(arena: Allocator, io: Io, cwd: []const u8, rest: []const []const u8) Allocator.Error!?[]const []const u8 {
     const repo = try menu_git.findRepo(arena, .{ .io = io, .cwd = cwd, .home = "" }, cwd) orelse return null;
     if (!try safeConfig(arena, io, repo)) return null;
@@ -86,9 +84,9 @@ fn argv(arena: Allocator, io: Io, cwd: []const u8, rest: []const []const u8) All
     return out.items;
 }
 
-/// False when the repo's own settings can start a program that we can not switch off.
+/// False when the repo's config can start a program that we can't turn off.
 fn safeConfig(arena: Allocator, io: Io, repo: menu_git.Repo) Allocator.Error!bool {
-    // The repo's folders must be ours too. A ".git" file can point anywhere.
+    // A ".git" file can point anywhere, so these folders must be ours too.
     if (!owner.isMine(repo.git) or !owner.isMine(repo.common)) return false;
     const files = [_][]const u8{
         try std.fs.path.join(arena, &.{ repo.common, "config" }),
@@ -103,7 +101,7 @@ fn safeConfig(arena: Allocator, io: Io, repo: menu_git.Repo) Allocator.Error!boo
         if (st.kind != .file) return false;
         const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20)) catch |err| switch (err) {
             error.FileNotFound => continue,
-            // Too big or not readable: we can not tell, so git stays off.
+            // Too big or not readable, so we can't tell. Don't run git.
             else => return false,
         };
         if (namesProgram(text)) return false;
@@ -111,10 +109,10 @@ fn safeConfig(arena: Allocator, io: Io, repo: menu_git.Repo) Allocator.Error!boo
     return true;
 }
 
-/// True when git settings hold a part that we can not switch off from outside:
-/// a filter (a program that git runs on each changed file), or more settings from another file.
+/// True when the config has something we can't turn off: a filter (a program git runs
+/// on each changed file), or an include of another config.
 pub fn namesProgram(config: []const u8) bool {
-    // Look at every "[", not only at the start of a line. Git takes "[core][filter "x"]" too.
+    // Check every "[", because git also takes "[core][filter "x"]" on one line.
     var rest = config;
     while (std.mem.findScalar(u8, rest, '[')) |at| {
         rest = std.mem.trimStart(u8, rest[at + 1 ..], " \t\r\n");

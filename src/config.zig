@@ -1,5 +1,5 @@
-//! Config file: a small subset of YAML.
-//! Nested keys, text, numbers and true/false. Nothing else is needed.
+//! The config file, a small subset of YAML:
+//! nested keys, text, numbers and true/false.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -13,17 +13,16 @@ pub const Provider = struct {
     kind: Kind,
     /// Model for ask, chat, explain and cmd.
     model: []const u8 = "",
-    /// Model for inline suggestions. Empty means: use `model`.
+    /// Model for inline suggestions. Falls back to `model` when empty.
     fast_model: []const u8 = "",
     base_url: []const u8 = "",
     /// Name of the environment variable that holds the key.
     api_key_env: []const u8 = "",
-    /// True when the config file names that variable for this provider.
+    /// True when that name comes from the config file.
     key_env_in_file: bool = false,
     /// Anthropic only: low, medium, high, xhigh, max. "none" leaves it out.
     effort: []const u8 = "low",
-    /// cli only: the command line to run.
-    /// It gets the prompt on its standard input and prints the answer.
+    /// cli only: the command to run. It gets the prompt on stdin and prints the answer.
     command: []const u8 = "",
 
     /// True when requests stay on this machine.
@@ -32,21 +31,18 @@ pub const Provider = struct {
         return isLocalUrl(self.base_url);
     }
 
-    /// True when the model may see secrets as they are.
-    /// Only the Apple model. A local server is a port on this machine,
-    /// and another user of the machine can take that port when the server is not running.
+    /// Only the Apple model sees secrets as they are. A local server is just a port,
+    /// and another user can take it while the server isn't running.
     pub fn seesSecrets(self: *const Provider) bool {
         return self.kind == .apple;
     }
 
-    /// True when the text goes over plain http, with no lock on it.
     pub fn isPlainHttp(self: *const Provider) bool {
         return std.mem.startsWith(u8, self.base_url, "http://");
     }
 
-    /// False when a stored key must stay here.
-    /// Over plain http a key goes out only when the config asks for it, for this provider.
-    /// Else the real OpenAI key would go to a port on this machine, just because base_url was changed.
+    /// Over plain http we only send a key that the config names for this provider.
+    /// Otherwise a changed base_url could send the real OpenAI key to any local port.
     pub fn maySendKey(self: *const Provider) bool {
         return !self.isPlainHttp() or self.key_env_in_file;
     }
@@ -72,12 +68,11 @@ pub fn isLocalUrl(url: []const u8) bool {
         std.mem.eql(u8, rest, "::1");
 }
 
-/// The Apple model needs a Mac. Linux starts with no model:
-/// history and the list work, AI waits until the user picks one.
+/// Linux has no Apple model, so AI stays off until the user picks one.
 pub const default_provider = if (platform.is_mac) "apple" else "none";
 
-/// No tools and no saved session: the claude program only answers.
-/// Safe mode skips the user's CLAUDE.md, hooks and plugins. It also starts faster that way.
+/// No tools and no saved session, so claude can only answer.
+/// Safe mode skips the user's CLAUDE.md, hooks and plugins, and starts faster.
 pub const claude_command = "claude -p --tools \"\" --no-session-persistence --model haiku --safe-mode";
 
 pub const Config = struct {
@@ -88,17 +83,17 @@ pub const Config = struct {
     suggest_ai: bool = true,
     /// Wait this long after the last key before asking the model.
     debounce_ms: u32 = 350,
-    /// Do not ask the model for shorter lines.
+    /// Don't ask the model for shorter lines.
     min_chars: u32 = 4,
-    /// Show sub-commands and flags under the prompt.
+    /// Show the menu.
     hints: bool = true,
     /// On an empty line, show the command that usually comes after the last one.
     suggest_next: bool = true,
 
-    /// Hide secrets before a cloud request.
+    /// Hide secrets in requests.
     redact: bool = true,
     /// Let inline suggestions use a cloud provider.
-    /// Off by default: each key press would send your command line away.
+    /// Off by default, because it sends your command line away while you type.
     cloud_suggestions: bool = false,
 
     providers: []Provider = &.{},
@@ -135,7 +130,7 @@ const builtin = [_]Provider{
         .base_url = openai_url,
         .api_key_env = "OPENAI_API_KEY",
     },
-    // Claude Code, for a user who has it and wants no API key.
+    // For Claude Code users, no API key needed.
     .{ .name = "claude", .kind = .cli, .command = claude_command },
     .{ .name = "none", .kind = .none },
 };
@@ -145,7 +140,7 @@ pub const default_text = std.fmt.comptimePrint(
     \\# Change a value with:  djehuty config set <key> <value>
     \\
     \\# Which provider answers: {s}anthropic, openai, claude, or a name you add below.
-    \\# "none" turns AI off. Grey text from your history and the list still work.
+    \\# "none" turns AI off. Suggestions from your history and the menu still work.
     \\provider: {s}
     \\
     \\suggest:
@@ -154,7 +149,7 @@ pub const default_text = std.fmt.comptimePrint(
     \\  ai: true
     \\  debounce_ms: 350
     \\  min_chars: 4
-    \\  # Show the drop-down list under the cursor (sub-commands, flags, files, branches).
+    \\  # Show the menu under the cursor (sub-commands, flags, files, branches).
     \\  hints: true
     \\  # On an empty line, show the command you usually run after the last one.
     \\  next: true
@@ -202,16 +197,15 @@ fn fail(diag: *Diag, line: usize, message: []const u8) ParseError {
 
 /// One "key: value" line.
 pub const Line = struct {
-    /// Number of spaces before the key.
     indent: usize,
     key: []const u8,
-    /// The value as written, comment removed. Empty when the line opens a section.
+    /// As written, without the comment. Empty when the line opens a section.
     value: []const u8,
 };
 
 pub const LineError = error{ BadIndent, BadLine };
 
-/// Split one line. Null for an empty line and for a comment.
+/// Null for empty lines and comments.
 pub fn splitLine(raw: []const u8) LineError!?Line {
     const line = std.mem.trimEnd(u8, raw, " \t\r");
     var indent: usize = 0;
@@ -219,7 +213,7 @@ pub fn splitLine(raw: []const u8) LineError!?Line {
     const body = line[indent..];
     if (body.len == 0 or body[0] == '#') return null;
     if (body[0] == '\t') return error.BadIndent;
-    // The optional "start of document" line.
+    // YAML's "start of document" line.
     if (indent == 0 and std.mem.eql(u8, body, "---")) return null;
 
     const colon = std.mem.indexOfScalar(u8, body, ':') orelse return error.BadLine;
@@ -231,7 +225,7 @@ pub fn splitLine(raw: []const u8) LineError!?Line {
     return .{ .indent = indent, .key = key, .value = value };
 }
 
-/// Cut the comment after a value. Null when a quote is not closed.
+/// Cut the comment after a value. Null when a quote isn't closed.
 fn cutComment(v: []const u8) ?[]const u8 {
     if (v.len == 0) return v;
     if (v[0] == '#') return v[0..0];
@@ -242,7 +236,7 @@ fn cutComment(v: []const u8) ?[]const u8 {
             if (quote == '"' and v[i] == '\\') {
                 i += 1;
             } else if (v[i] == quote) {
-                // '' inside single quotes is one quote, not the end.
+                // '' inside single quotes means one quote.
                 if (quote == '\'' and i + 1 < v.len and v[i + 1] == '\'') {
                     i += 1;
                     continue;
@@ -302,9 +296,9 @@ pub fn parseScalar(arena: Allocator, raw: []const u8) error{ BadValue, OutOfMemo
         }
         return .{ .text = out.items, .quoted = true };
     }
-    // Lists, inline maps and the other YAML extras are not supported.
+    // No lists, inline maps or other YAML features.
     if (std.mem.indexOfScalar(u8, "[]{}&*!|>%@`", raw[0]) != null) return error.BadValue;
-    // "a: b" inside a plain value is not valid YAML.
+    // "a: b" inside a plain value isn't valid YAML.
     if (std.mem.indexOf(u8, raw, ": ") != null or raw[raw.len - 1] == ':') return error.BadValue;
     return .{ .text = raw };
 }
@@ -317,7 +311,7 @@ fn validName(s: []const u8) bool {
     return true;
 }
 
-/// Parse config text. Everything is allocated in `arena`.
+/// Everything is allocated in `arena`.
 pub fn parse(arena: Allocator, text: []const u8, diag: *Diag) ParseError!Config {
     var cfg: Config = .{};
     var providers: std.ArrayList(Provider) = .empty;
@@ -326,7 +320,7 @@ pub fn parse(arena: Allocator, text: []const u8, diag: *Diag) ParseError!Config 
     const eql = std.mem.eql;
     const Section = union(enum) { top, suggest, privacy, providers, provider: usize };
     const Level = struct { indent: usize, section: Section };
-    // The deepest place is providers > name > key: 3 levels.
+    // The deepest path is providers > name > key.
     var stack: [3]Level = undefined;
     stack[0] = .{ .indent = 0, .section = .top };
     var depth: usize = 1;
@@ -454,14 +448,14 @@ pub fn parse(arena: Allocator, text: []const u8, diag: *Diag) ParseError!Config 
 
     cfg.providers = providers.items;
 
-    const act = cfg.active() orelse return fail(diag, 0, "provider is not defined (add it under providers:)");
+    const act = cfg.active() orelse return fail(diag, 0, "provider isn't defined (add it under providers:)");
     switch (act.kind) {
         .apple, .none => {},
         .cli => if (act.command.len == 0) return fail(diag, 0, "the active provider has no command"),
         .anthropic, .openai => {
             if (act.model.len == 0) return fail(diag, 0, "the active provider has no model");
             if (act.base_url.len == 0) return fail(diag, 0, "the active provider has no base_url");
-            // A key sent over plain http to another machine can be read on the way.
+            // Anyone on the way can read a key sent over plain http.
             if (std.mem.startsWith(u8, act.base_url, "http://") and !act.isLocal())
                 return fail(diag, 0, "base_url must use https:// unless it points to this machine");
         },

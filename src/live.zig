@@ -1,5 +1,5 @@
-//! Start of the library that bash loads. The code is in src/live/.
-//! It sits here because it also uses files of this folder.
+//! The library bash loads. The code is in src/live/.
+//! This file is here because it also uses files from src/.
 
 const bash = @import("live/bash.zig");
 

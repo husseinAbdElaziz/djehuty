@@ -1,4 +1,4 @@
-//! The keys that do something with a suggestion. What a terminal sends after Esc.
+//! The keys we use for suggestions, as what a terminal sends after Esc.
 
 const std = @import("std");
 
@@ -8,7 +8,7 @@ pub const Found = union(enum) {
     key: Key,
     /// The start of one of our keys. Read one more byte.
     more,
-    /// Not ours. It goes to bash as it is.
+    /// Not ours, so bash gets it.
     other,
 };
 

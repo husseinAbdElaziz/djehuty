@@ -1,5 +1,4 @@
-//! Change one key in the config text and keep the rest as the user wrote it,
-//! comments included.
+//! Changes one key in the config text and keeps the rest as it was, comments too.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -15,7 +14,7 @@ fn isPlain(value: []const u8) bool {
     return true;
 }
 
-/// Write a value the way the file wants it: plain when that is safe, quoted when not.
+/// Adds quotes only when needed.
 fn formatValue(gpa: Allocator, out: *std.ArrayList(u8), value: []const u8) Allocator.Error!void {
     if (isPlain(value)) {
         try out.appendSlice(gpa, value);
@@ -34,7 +33,6 @@ fn formatValue(gpa: Allocator, out: *std.ArrayList(u8), value: []const u8) Alloc
     try out.append(gpa, '"');
 }
 
-/// One line of the file: spaces, the key, and the value when there is one.
 fn keyLine(gpa: Allocator, indent: usize, key: []const u8, value: ?[]const u8) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendNTimes(gpa, ' ', indent);
@@ -50,7 +48,7 @@ fn keyLine(gpa: Allocator, indent: usize, key: []const u8, value: ?[]const u8) A
 /// The file as lines, and "providers.x.model" as its parts.
 const Doc = struct {
     lines: std.ArrayList([]const u8) = .empty,
-    /// Same length as `lines`. Null for empty lines, comments and lines we can not read.
+    /// Same length as `lines`. Null for empty lines, comments and lines we can't read.
     parsed: std.ArrayList(?config.Line) = .empty,
     parts: std.ArrayList([]const u8) = .empty,
 
@@ -77,7 +75,7 @@ const Found = struct {
     indent: usize = 0,
 };
 
-/// Walk down the file, one part of the key at a time.
+/// Walks down the file, one part of the key at a time.
 fn locate(lines: []const ?config.Line, parts: []const []const u8) Found {
     var lo: usize = 0;
     var hi: usize = lines.len;
@@ -117,7 +115,7 @@ fn locate(lines: []const ?config.Line, parts: []const []const u8) Found {
     return .{ .matched = parts.len, .at = at };
 }
 
-/// Read the value of a key, without quotes. Null when it is not set.
+/// Without quotes. Null when it's not set.
 pub fn getValue(arena: Allocator, text: []const u8, dotted: []const u8) Allocator.Error!?[]const u8 {
     const doc = try Doc.init(arena, text, dotted);
     const found = locate(doc.parsed.items, doc.parts.items);
@@ -131,7 +129,7 @@ pub fn getValue(arena: Allocator, text: []const u8, dotted: []const u8) Allocato
     return value.text;
 }
 
-/// Return new config text with one key changed. Comments and order are kept.
+/// Returns the new text. Comments and order stay the same.
 pub fn setValue(gpa: Allocator, text: []const u8, dotted: []const u8, value: []const u8) Allocator.Error![]u8 {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
@@ -146,7 +144,7 @@ pub fn setValue(gpa: Allocator, text: []const u8, dotted: []const u8, value: []c
         const old_line = lines.items[found.at];
         const old = doc.parsed.items[found.at].?;
         const new_line = try keyLine(arena, old.indent, parts[parts.len - 1], value);
-        // What stood after the old value. A comment there is the user's, so it stays.
+        // Keep the user's comment after the old value.
         const after = old_line[@intFromPtr(old.value.ptr) - @intFromPtr(old_line.ptr) + old.value.len ..];
         const has_comment = std.mem.indexOfScalar(u8, after, '#') != null;
         // A "#" with no space in front of it would become part of the new value.
@@ -155,7 +153,7 @@ pub fn setValue(gpa: Allocator, text: []const u8, dotted: []const u8, value: []c
     } else {
         var at = found.insert_at;
         if (found.matched == 0) {
-            // Text that ends with a line break has one empty piece at the end.
+            // Text that ends with a newline has an empty last line.
             const end = if (lines.items[lines.items.len - 1].len == 0) lines.items.len - 1 else lines.items.len;
             if (parts.len == 1) {
                 // A single key goes above the first key or section.

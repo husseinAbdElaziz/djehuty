@@ -1,4 +1,4 @@
-//! `djehuty stats`: how much djehuty typed for you. Numbers only.
+//! `djehuty stats`: how much djehuty typed for you. Only numbers.
 
 const std = @import("std");
 const Io = std.Io;
@@ -6,7 +6,6 @@ const Io = std.Io;
 const stats = @import("../stats.zig");
 const Ctx = @import("ctx.zig").Ctx;
 
-/// How a source is called on screen.
 fn label(source: stats.Source) []const u8 {
     return switch (source) {
         .history => "your history",
@@ -24,7 +23,7 @@ pub fn run(ctx: *const Ctx) !void {
     const span_text = ctx.action("7");
     const span = std.fmt.parseInt(u32, span_text, 10) catch 0;
     if (span == 0 or span > stats.keep_days) {
-        return ctx.fail("'{s}' is not a number of days from 1 to {d}. Try: djehuty stats 30", .{ span_text, stats.keep_days });
+        return ctx.fail("'{s}' isn't a number of days from 1 to {d}. Try: djehuty stats 30", .{ span_text, stats.keep_days });
     }
 
     const text = Io.Dir.cwd().readFileAlloc(ctx.io, ctx.paths.stats_file, ctx.arena, .limited(1 << 20)) catch "";
@@ -45,7 +44,7 @@ pub fn run(ctx: *const Ctx) !void {
     try ctx.print("  {s:<20} {s:>7} {s:>7} {s:>8}\n", .{ "from", "shown", "taken", "letters" });
     for (stats.sources, sum.by) |source, count| {
         if (count.shown == 0 and count.took == 0) continue;
-        // The list is on screen for nearly every line. Only picked rows are counted.
+        // The menu is on screen for nearly every line, so only count the picked rows.
         if (source == .list) {
             try ctx.print("  {s:<20} {s:>7} {d:>7} {d:>8}\n", .{ label(source), "-", count.took, count.letters });
         } else {

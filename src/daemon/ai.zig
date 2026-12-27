@@ -1,7 +1,6 @@
 //! The model part of one connection.
-//! The model is slow and costs power, so it is asked only after the user stopped typing.
-//! One task per connection waits for that moment. A key press only wakes it up:
-//! no task is started per key.
+//! The model is slow and uses battery, so we only ask it when the user stops typing.
+//! One task per connection waits for that. A key press wakes it up and doesn't start a new one.
 
 const std = @import("std");
 const Io = std.Io;
@@ -24,12 +23,12 @@ pub const Job = struct {
     seq: u64,
     buffer: []u8,
     cwd: []u8,
-    /// More about the folder, as ready-made prompt lines. Only for a model on this Mac.
+    /// Prompt lines about the folder. Only for a local model.
     around: []u8,
-    /// Set when the line is a commit message. Then the model reads the changes.
+    /// Set when the line is a commit message. The model then reads the changes.
     commit: ?commit.Spot = null,
     shell: Shell = .zsh,
-    /// The answer is kept already, or on its way. Do not wait for a pause in typing.
+    /// The answer is ready or on its way, so don't wait for a pause.
     now: bool = false,
 
     pub fn create(
@@ -66,16 +65,16 @@ pub const Ai = struct {
     want: ?*Job = null,
     /// The task that waits for the user to stop typing.
     waiter: ?Io.Future(void) = null,
-    /// The request to the model that runs now.
+    /// The model request that's running now.
     call: ?Io.Future(void) = null,
-    /// The last line the model gave, whole. Typing along with it needs no new request.
+    /// The last full line from the model. If the user types along with it we don't ask again.
     last: []u8 = &.{},
-    /// A commit message was written ahead at this prompt. Once is enough.
+    /// We already wrote a commit message ahead for this prompt.
     prepared: bool = false,
 
-    /// A key was pressed. `job` is what the new line wants from the model, null for nothing.
+    /// Called on every key press. `job` is null when the line doesn't need the model.
     pub fn set(self: *Ai, conn: *Conn, job: ?*Job) void {
-        // No model was asked on this connection and none is wanted now.
+        // We never asked a model here, and don't need one now.
         if (job == null and self.waiter == null) return;
         const io = conn.d.io;
         var running: ?Io.Future(void) = null;
@@ -93,18 +92,18 @@ pub const Ai = struct {
         if (self.waiter == null) self.waiter = io.concurrent(wait, .{ self, conn }) catch null;
     }
 
-    /// The grey text leads to a commit message. Write the subject now,
-    /// so it is there when the user gets to the message.
+    /// The grey text leads to a commit message, so write the subject now.
+    /// Then it's ready when the user gets there.
     pub fn prepare(self: *Ai, conn: *Conn, provider: *const config.Provider, cwd: []const u8, all: bool) void {
         if (self.prepared) return;
         self.prepared = true;
         const d = conn.d;
         const copy = d.gpa.dupe(u8, cwd) catch return;
-        // Not a task of this connection: the next key press must not stop it.
+        // Not a task of this connection, so the next key press doesn't stop it.
         d.group.concurrent(d.io, writeAhead, .{ d, provider, copy, all }) catch d.gpa.free(copy);
     }
 
-    /// The rest of the line the model gave before, when the user is typing along with it.
+    /// What's left of the last answer, when the user is typing along with it.
     pub fn reuse(self: *Ai, conn: *Conn, arena: Allocator, buffer: []const u8) ?[]const u8 {
         if (self.waiter == null) return null;
         const io = conn.d.io;
@@ -124,13 +123,13 @@ pub const Ai = struct {
         self.last = line;
     }
 
-    /// The connection ends. Stop everything, and wait until it has stopped.
+    /// Stops everything and waits for it to end.
     pub fn close(self: *Ai, conn: *Conn) void {
         const io = conn.d.io;
-        // First the waiter: no new request starts after this.
+        // Stop the waiter first, so no new request starts after this.
         if (self.waiter) |*w| w.cancel(io);
         if (self.call) |*c| c.cancel(io);
-        // Then the requests that were stopped before. They may still write to `last`.
+        // Requests we stopped earlier can still write to `last`.
         conn.reapers.cancel(io);
         if (self.want) |job| job.destroy();
         conn.d.gpa.free(self.last);
@@ -147,7 +146,7 @@ pub const Ai = struct {
             // Sleep until a line wants the model.
             while (self.want == null) self.changed.wait(io, &self.mutex) catch return;
             if (!self.want.?.now) {
-                // Every key press wakes us here. Then the pause starts again.
+                // Every key press wakes us here and restarts the pause.
                 if (self.changed.waitTimeout(io, &self.mutex, pause)) |_| {
                     continue;
                 } else |err| switch (err) {
@@ -165,7 +164,7 @@ pub const Ai = struct {
     }
 };
 
-/// Ask the model to finish one line. Runs as its own task. A new key stops it.
+/// Runs as its own task. A new key stops it.
 fn run(job: *Job) void {
     const conn = job.conn;
     defer job.destroy();
@@ -182,11 +181,10 @@ fn run(job: *Job) void {
     conn.sendLine(out.items);
 }
 
-/// The rest of a command line, as the model sees it.
 fn lineRest(job: *Job, arena: Allocator) ?[]const u8 {
     const d = job.conn.d;
     const io = d.io;
-    // The last commands give the model some context. Copy them: the history can change.
+    // Recent commands, as context. Copied, because the history can change.
     var recent: [5][]const u8 = undefined;
     const n = blk: {
         d.history_mutex.lock(io) catch return null;
@@ -201,14 +199,13 @@ fn lineRest(job: *Job, arena: Allocator) ?[]const u8 {
     return prompt.suffixFor(job.buffer, answer);
 }
 
-/// The rest of a commit message. The model reads what git is about to commit.
 fn commitRest(job: *Job, arena: Allocator, spot: commit.Spot) ?[]const u8 {
     const typed = job.buffer[job.buffer.len - spot.typed_len ..];
     const answer = subjectFor(job.conn.d, job.provider, arena, job.cwd, spot.all, typed, false) orelse return null;
     return commit.suffix(arena, typed, spot.quote, answer) catch null;
 }
 
-/// Runs as its own task, ahead of the user. See `Ai.prepare`. It owns `cwd`.
+/// Runs as its own task, see `Ai.prepare`. Owns `cwd`.
 fn writeAhead(d: *Daemon, provider: *const config.Provider, cwd: []u8, all: bool) void {
     defer d.gpa.free(cwd);
     var arena_state = std.heap.ArenaAllocator.init(d.gpa);
@@ -216,8 +213,8 @@ fn writeAhead(d: *Daemon, provider: *const config.Provider, cwd: []u8, all: bool
     _ = subjectFor(d, provider, arena_state.allocator(), cwd, all, "", true);
 }
 
-/// The subject line for what git is about to commit in `cwd`. It starts with `typed`.
-/// The model is asked once for the same changes: the answer is kept in `d.ready`.
+/// The subject for the changes in `cwd`. It starts with `typed`.
+/// Cached in `d.ready`, so the model isn't asked twice about the same changes.
 fn subjectFor(
     d: *Daemon,
     provider: *const config.Provider,
@@ -235,7 +232,7 @@ fn subjectFor(
     const key = commit.keyOf(changes);
     if (slot.subject.len > 0) {
         if (slot.key != key) {
-            // Other changes than last time. The old subject is of no use.
+            // The changes are different now, so drop the old subject.
             d.ready.keep(io, d.gpa, slot, key, "");
         } else if (std.ascii.startsWithIgnoreCase(slot.subject, typed)) {
             return arena.dupe(u8, slot.subject) catch null;
@@ -247,14 +244,14 @@ fn subjectFor(
     const system = std.mem.concat(arena, u8, &.{ prompt.system_commit, "\n", rule, "\n", prompt.commit_order }) catch return null;
     const user = prompt.userCommit(arena, changes, typed) catch return null;
     const answer = ask(d, provider, arena, system, user) orelse return null;
-    // Keep a whole subject that can be shown. A start the user typed is theirs, not kept.
+    // Only cache a full subject that we can show.
     if (typed.len == 0 and (commit.suffix(arena, "", '"', answer) catch null) != null) {
         d.ready.keep(io, d.gpa, slot, key, answer);
     }
     return answer;
 }
 
-/// One request to the model. The answer lives in `arena`. Null when there is none.
+/// The answer lives in `arena`. Null when there's none.
 fn ask(d: *Daemon, provider: *const config.Provider, arena: Allocator, system: []const u8, user: []const u8) ?[]const u8 {
     var collector: llm.Collector = .{ .gpa = d.gpa, .limit = 2048 };
     defer collector.deinit();

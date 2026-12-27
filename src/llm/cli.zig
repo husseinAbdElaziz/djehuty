@@ -1,6 +1,6 @@
 //! A program on this machine as the model, like `claude -p`.
-//! It gets the prompt on its standard input and prints the answer.
-//! The program does its own login, so djehuty needs no API key.
+//! It gets the prompt on stdin and prints the answer. It has its own login,
+//! so djehuty doesn't need an API key.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -18,27 +18,27 @@ pub fn generate(
     diag: *llm.Diag,
 ) anyerror!void {
     const io = engine.io;
-    // The shell splits the command, so quotes in it work as the user expects.
+    // Run it through the shell, so quotes in the command work.
     var child = std.process.spawn(io, .{
         .argv = &.{ "/bin/sh", "-c", p.command },
         .stdin = .pipe,
         .stdout = .pipe,
-        // What the program says about itself is not part of the answer.
+        // stderr isn't part of the answer.
         .stderr = .ignore,
     }) catch |err| {
-        diag.set("{s}: can not start the command: {s}", .{ p.name, @errorName(err) });
+        diag.set("{s}: can't start the command: {s}", .{ p.name, @errorName(err) });
         return error.ProviderFailed;
     };
     // Also stops the program when the request is canceled.
     defer child.kill(io);
 
-    // One text goes in: the instructions, then the conversation.
+    // The program gets one text: the instructions, then the conversation.
     var wbuf: [4096]u8 = undefined;
     var writer = child.stdin.?.writerStreaming(io, &wbuf);
     sendPrompt(&writer.interface, arena, req) catch |err| switch (err) {
         error.OutOfMemory => return err,
-        // A program that is not there, or does not read its input, closes the pipe.
-        // Go on: its exit code says what happened.
+        // The pipe closes when the program is missing or doesn't read its input.
+        // Go on, the exit code says what happened.
         error.WriteFailed => if (writer.err) |real| {
             if (real == error.Canceled) return error.Canceled;
         },
@@ -65,7 +65,7 @@ pub fn generate(
     };
     switch (code) {
         0 => {},
-        // The shell gives 127 when it can not find the program.
+        // The shell returns 127 when it can't find the program.
         127 => {
             diag.set("{s}: the program was not found. Is it installed and on your PATH? Command: {s}", .{ p.name, p.command });
             return error.ProviderFailed;

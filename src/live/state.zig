@@ -1,31 +1,31 @@
-//! What bash has to offer for the line that is typed: the grey text and the list.
-//! The same rules as in shell/djehuty.zsh.
+//! The grey text and the menu for the current line, in bash.
+//! Same rules as in shell/djehuty.zsh.
 //!
-//! This runs inside the user's shell. So it asks for no memory: all of it is in here.
+//! This runs inside the user's shell, so it doesn't allocate. All the memory is in here.
 
 const std = @import("std");
 const sanitize = @import("../sanitize.zig");
 const wire = @import("../wire.zig");
 
-/// Longer lines are not worth a request.
+/// Longer lines aren't worth a request.
 pub const max_line = 2000;
 const max_rows = 64;
-/// Goes between the parts of a row. See `reply` in src/daemon/suggest.zig.
+/// Separates the parts of a row. See `reply` in src/daemon/suggest.zig.
 const row_sep = "\x02";
 
 pub const Row = struct {
     kind: u8,
     /// What goes on the line.
     text: []const u8,
-    /// What the list shows.
+    /// What the menu shows.
     label: []const u8,
     desc: []const u8,
 };
 
-/// Which part of djehuty a text came from. For `djehuty stats`.
+/// Where a text came from, for `djehuty stats`.
 pub const Source = enum { history, reuse, next, spec, smart, menu, list, ai };
 
-/// A change to the line: take `drop` bytes off its end, then add `text`.
+/// Removes `drop` bytes from the end of the line, then adds `text`.
 pub const Edit = struct { drop: usize, text: []const u8, space: bool = false };
 
 pub const State = struct {
@@ -34,9 +34,9 @@ pub const State = struct {
     /// The line the answers below are for.
     line_buf: [max_line]u8 = undefined,
     line_len: usize = 0,
-    /// False: nothing was asked yet for this command line.
+    /// False until we ask something for this command line.
     known: bool = false,
-    /// Goes up with each request. An answer with another number is an old one.
+    /// Goes up with each request, so we can tell which answers are old.
     seq: u64 = 0,
 
     ghost_buf: [4096]u8 = undefined,
@@ -54,10 +54,10 @@ pub const State = struct {
     top: usize = 0,
     /// True after Esc, until the next command line.
     hidden: bool = false,
-    /// The box does not get narrower while one word is typed.
+    /// The box doesn't get narrower while you type a word.
     min_name: usize = 0,
     min_desc: usize = 0,
-    /// The line before that word.
+    /// Hash of the line before that word.
     head: u64 = 0,
 
     shown: [n_sources]u32 = @splat(0),
@@ -102,7 +102,7 @@ pub const State = struct {
         self.ghost_to = 0;
     }
 
-    /// A new command line starts, or the cursor left the end of this one.
+    /// For a new command line, or when the cursor leaves the end of this one.
     pub fn forget(self: *State) void {
         self.clear();
         self.known = false;
@@ -124,8 +124,8 @@ pub const State = struct {
         return self.known and std.mem.eql(u8, self.line(), now);
     }
 
-    /// The line changed. Keep what still fits, so the screen reacts at once.
-    /// The answer of the daemon replaces it.
+    /// The line changed. Keeps what still fits, so the screen reacts right away.
+    /// The daemon's answer replaces it.
     pub fn typed(self: *State, now: []const u8) void {
         std.debug.assert(now.len <= max_line);
         const old = self.line();
@@ -133,11 +133,11 @@ pub const State = struct {
         const less = self.known and now.len < old.len and std.mem.startsWith(u8, old, now) and old.len - now.len <= self.tok;
 
         if (more != null and std.mem.indexOfAny(u8, more.?, " \t\n") == null) {
-            // More letters of the same word: drop the rows that do not fit any more.
+            // More letters of the same word, so drop the rows that don't fit any more.
             self.tok += more.?.len;
             self.filter(now[now.len - @min(self.tok, now.len) ..]);
         } else if (less) {
-            // Letters deleted: the rows still fit.
+            // Letters were deleted, so the rows still fit.
             self.tok -= old.len - now.len;
             self.sel = 0;
         } else self.clearList();
@@ -151,7 +151,7 @@ pub const State = struct {
         self.line_len = now.len;
         self.known = true;
         self.seq += 1;
-        // An empty line again: the letters that were taken are gone too.
+        // The line is empty again, so the letters we added are gone too.
         if (now.len == 0) self.took = @splat(0);
     }
 
@@ -159,7 +159,7 @@ pub const State = struct {
         var n: usize = 0;
         for (self.list()) |row| {
             const fits = std.mem.startsWith(u8, row.text, start) and row.text.len > start.len;
-            // A folder somewhere else stays when the letters are anywhere in its name.
+            // A folder in another place matches anywhere in its name.
             const jump = row.kind == 'j' and std.ascii.findIgnoreCase(row.label, start) != null;
             if (!fits and !jump) continue;
             self.rows[n] = row;
@@ -170,7 +170,7 @@ pub const State = struct {
         self.top = 0;
     }
 
-    /// One line from the daemon. True when there is something new to show.
+    /// Reads one line from the daemon. True when there's something new to show.
     pub fn answer(self: *State, text: []const u8) bool {
         var fields = std.mem.splitScalar(u8, text, '\t');
         const op = fields.first();
@@ -179,7 +179,7 @@ pub const State = struct {
         const new_ghost = fields.next() orelse return false;
 
         if (std.mem.eql(u8, op, "a")) {
-            // The model is late. It must not replace a text that is already there.
+            // A late model answer must not replace text that's already there.
             if (self.ghost().len > 0) return false;
             self.setGhost(new_ghost, .ai);
             return self.ghost().len > 0;
@@ -187,10 +187,10 @@ pub const State = struct {
         if (!std.mem.eql(u8, op, "s")) return false;
 
         const source = std.meta.stringToEnum(Source, fields.next() orelse "") orelse .history;
-        // No new grey text: keep the one the user is typing along with.
+        // No new grey text, so keep the one the user is typing along with.
         if (new_ghost.len > 0) self.setGhost(new_ghost, source);
         self.clearList();
-        // Only the format with one field for each row.
+        // We only read the format with one field per row.
         if (!std.mem.eql(u8, fields.next() orelse "", "p") or !self.menu_on or self.hidden) return true;
         const tok = std.fmt.parseInt(usize, fields.next() orelse return true, 10) catch return true;
         if (tok > self.line_len) return true;
@@ -210,7 +210,7 @@ pub const State = struct {
             self.n_rows += 1;
         }
 
-        // A new word: the box may get a new size.
+        // A new word, so the box can change its size.
         const head = std.hash.Wyhash.hash(0, self.line()[0 .. self.line_len - tok]);
         if (head != self.head) {
             self.head = head;
@@ -225,7 +225,7 @@ pub const State = struct {
         const text = clean(fba.allocator(), field) orelse "";
         self.ghost_from = 0;
         self.ghost_to = text.len;
-        // The text can sit anywhere in the buffer.
+        // `text` can be a part of this buffer.
         std.mem.copyForwards(u8, self.ghost_buf[0..text.len], text);
         self.source = source;
         if (text.len > 0) self.shown[@backingInt(source)] = 1;
@@ -235,20 +235,20 @@ pub const State = struct {
         if (self.n_rows > 0) self.sel = self.sel % self.n_rows + 1;
     }
 
-    /// False: no row was picked, so the key is for the shell history.
+    /// False when no row was picked, so the key goes to the shell history.
     pub fn up(self: *State) bool {
         if (self.n_rows == 0 or self.sel == 0) return false;
         self.sel -= 1;
         return true;
     }
 
-    /// Put the picked row on the line, or the first one.
+    /// Takes the picked row, or the first one.
     pub fn takeRow(self: *State) ?Edit {
         if (self.n_rows == 0) return null;
         const text = self.rows[if (self.sel > 0) self.sel - 1 else 0].text;
         const drop = @min(self.tok, self.line_len);
         if (text.len > drop) self.count(.list, text[drop..]);
-        // A folder or "--flag=" wants more text right after it.
+        // No space after a folder or "--flag=", because more text comes right after it.
         return .{ .drop = drop, .text = text, .space = !std.mem.endsWith(u8, text, "/") and !std.mem.endsWith(u8, text, "=") };
     }
 
@@ -258,7 +258,6 @@ pub const State = struct {
         return .{ .drop = 0, .text = self.ghost() };
     }
 
-    /// Take one word of the grey text.
     pub fn takeWord(self: *State) ?Edit {
         const all = self.ghost();
         if (all.len == 0) return null;
@@ -268,12 +267,12 @@ pub const State = struct {
         return .{ .drop = 0, .text = all[0..to] };
     }
 
-    /// The user did not have to type these letters. Only the number is kept.
+    /// Counts letters the user didn't have to type. We only keep the number.
     fn count(self: *State, source: Source, text: []const u8) void {
         self.took[@backingInt(source)] +|= @intCast(std.unicode.utf8CountCodepoints(text) catch text.len);
     }
 
-    /// The numbers of this command line, like "history:1:12,list:0:4". Then they start again.
+    /// Writes the counts, like "history:1:12,list:0:4", and resets them.
     pub fn takeCounts(self: *State, out: *std.Io.Writer) std.Io.Writer.Error!void {
         defer {
             self.shown = @splat(0);
@@ -288,7 +287,7 @@ pub const State = struct {
     }
 };
 
-/// Undo the escapes and drop what can drive a terminal. Null when there is no room left.
+/// Undoes the escapes and drops control characters. Null when there's no room left.
 fn clean(gpa: std.mem.Allocator, field: []const u8) ?[]const u8 {
     return sanitize.inPlace(wire.unescape(gpa, field) catch return null);
 }

@@ -48,7 +48,7 @@ test "init sets up the login shell, and refuses one we do not support" {
     defer user.deinit();
     const ctx = try user.ctx();
 
-    // No SHELL at all: the usual shell of the system.
+    // No SHELL set, so use the default of the system.
     try testing.expectEqual(@as(?Shell, if (platform.is_mac) .zsh else .bash), try setup.targetShell(&ctx));
 
     try user.env.put("SHELL", "/bin/zsh");
@@ -86,7 +86,7 @@ test "a bash that is too old is found" {
         if (case[1]) |want| try testing.expectEqualStrings(want, got.?) else try testing.expect(got == null);
     }
 
-    // Another login shell: its bash does not matter.
+    // With zsh as login shell the bash version doesn't matter.
     try user.env.put("SHELL", "/bin/zsh");
     try testing.expect(try setup.oldBash(&ctx) == null);
 }
@@ -101,7 +101,7 @@ test "init adds the PATH only when the shell can not find djehuty" {
 
     try user.env.put("PATH", bin);
     try testing.expectEqualStrings("export PATH=\"$HOME\"'/.local/bin':\"$PATH\"\n", try setup.pathLine(&ctx, bin));
-    // Nothing in the path may run. A folder that only starts like the home is not in it.
+    // The shell must not run anything in the path. And "/home/me2" isn't inside "/home/me".
     try testing.expectEqualStrings("export PATH='/a'\\''$(b)':\"$PATH\"\n", try setup.pathLine(&ctx, "/a'$(b)"));
     const other = try std.mem.concat(arena, u8, &.{ user.home, "2" });
     const want = try std.fmt.allocPrint(arena, "export PATH='{s}':\"$PATH\"\n", .{other});

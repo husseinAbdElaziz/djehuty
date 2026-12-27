@@ -9,18 +9,18 @@ test "the answer line, for a plugin of today and one from before" {
     const arena = arena_state.allocator();
     var items = [_]menu.Item{
         .{ .kind = .file, .text = "my\\ file", .display = "my file" },
-        // A control character in a name must not break the row apart.
+        // A control character in a name must not split the row.
         .{ .kind = .folder, .text = "src/", .desc = "fol\x02der" },
     };
     const list: menu.Menu = .{ .items = &items, .token_len = 2 };
     const ghost: suggest.Ghost = .{ .text = " file", .source = "menu" };
 
-    // Before: four fields for each row.
+    // The old format: four fields per row.
     try testing.expectEqualStrings(
         "s\t7\t file\tmenu\t\t2\tF\tmy\\\\ file\tmy file\t\td\tsrc/\t\tfolder",
         try suggest.reply(arena, 7, ghost, list, false),
     );
-    // Today: one field for each row.
+    // The new format: one field per row.
     try testing.expectEqualStrings(
         "s\t7\t file\tmenu\tp\t2\tF\x02my\\\\ file\x02my file\x02\td\x02src/\x02\x02folder",
         try suggest.reply(arena, 7, ghost, list, true),

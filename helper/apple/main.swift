@@ -1,6 +1,5 @@
 // djehuty-apple: bridge to the Apple on-device model.
-// Reads one JSON request per line on stdin.
-// Writes one JSON event per line on stdout.
+// One JSON request per line on stdin, one JSON event per line on stdout.
 //
 // Requests:
 //   {"op":"status"}
@@ -24,7 +23,7 @@ struct Request: Decodable {
     var temperature: Double?
 }
 
-// One lock for stdout, so lines never mix.
+// Lock stdout, so lines don't get mixed.
 let outLock = NSLock()
 
 func emit(_ obj: [String: Any]) {
@@ -42,25 +41,23 @@ func availability() -> (ok: Bool, reason: String) {
     case .unavailable(let reason):
         switch reason {
         case .deviceNotEligible:
-            return (false, "this Mac does not support Apple Intelligence")
+            return (false, "this Mac doesn't support Apple Intelligence")
         case .appleIntelligenceNotEnabled:
             return (false, "Apple Intelligence is turned off in System Settings")
         case .modelNotReady:
             return (false, "the model is still downloading")
         @unknown default:
-            return (false, "the model is not available")
+            return (false, "the model isn't available")
         }
     }
 }
 
 // Running jobs, so "cancel" can stop them.
-// A lock and not an actor.
-// "cancel" can come right after "generate" and must find the job.
+// This is a lock and not an actor, because "cancel" can arrive right after "generate".
 final class Jobs: @unchecked Sendable {
     private let lock = NSLock()
     private var tasks: [Int: Task<Void, Never>] = [:]
 
-    // Start a job and remember it, in one step.
     func start(_ id: Int, _ work: @escaping @Sendable () async -> Void) {
         lock.withLock {
             tasks[id] = Task {
@@ -96,8 +93,7 @@ func generate(_ req: Request) async {
         if let t = req.temperature { options.temperature = t }
         if let m = req.max_tokens { options.maximumResponseTokens = m }
 
-        // The stream gives the full text so far each time.
-        // We send only the new part.
+        // Each snapshot has the full text so far, so send only the new part.
         var sent = ""
         for try await partial in session.streamResponse(to: req.prompt ?? "", options: options) {
             if Task.isCancelled { break }

@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/husseinAbdElaziz/djehuty/main/scripts/install.sh | sh
 #
-# It goes into ~/.local/bin. Set PREFIX to use another folder than ~/.local.
+# Installs into ~/.local/bin. Set PREFIX to use another folder than ~/.local.
 set -eu
 
 repo=https://github.com/husseinAbdElaziz/djehuty
@@ -39,7 +39,7 @@ main() {
     *) fail "only macOS and Linux are supported" ;;
   esac
 
-  command -v curl >/dev/null 2>&1 || fail "curl is not installed"
+  command -v curl >/dev/null 2>&1 || fail "curl isn't installed"
 
   # This redirects to .../releases/tag/v0.1.1
   url=$(get -I -o /dev/null -w '%{url_effective}' "$repo/releases/latest") || fail "can't reach GitHub"
@@ -64,12 +64,12 @@ main() {
   else
     got=$(shasum -a 256 "$tmp/$name.tar.gz")
   fi
-  [ "${got%% *}" = "$want" ] || fail "the checksum does not match, nothing was installed"
+  [ "${got%% *}" = "$want" ] || fail "the checksum doesn't match, nothing was installed"
 
   tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
   mkdir -p "$bin"
   for p in $programs; do
-    # The old one may be running. Swap it, don't write over it.
+    # The old one can be running, so swap it and don't overwrite it.
     cp "$tmp/$name/$p" "$bin/.$p.new"
     mv -f "$bin/.$p.new" "$bin/$p"
   done
@@ -84,11 +84,11 @@ main() {
     echo "NOTE: another djehuty comes first on your PATH: $found"
   fi
 
-  # Already set up: this was an update.
-  # Not on the PATH: run the setup again, it adds that.
+  # Already set up, so this was an update.
+  # If it's not on PATH, run the setup again to add it.
   if [ -n "$found" ] && grep -qs 'djehuty init' "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile"; then
     echo "Open a new terminal to use it."
-  # The input of this script can be the download, so the setup reads the keyboard from /dev/tty.
+  # With "curl | sh" the input is this script, so the setup reads the keyboard from /dev/tty.
   elif (: </dev/tty) 2>/dev/null; then
     echo
     "$bin/djehuty" init </dev/tty ||

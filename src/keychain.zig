@@ -1,8 +1,8 @@
 //! API keys in the macOS Keychain.
 //! One item per provider: service "djehuty", account = provider name.
 //!
-//! The Security framework is opened only when a key is needed.
-//! Linking it the normal way adds about 5 ms to every start of the program.
+//! We only open the Security framework when we need a key.
+//! Linking it adds about 5 ms to every start.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -52,7 +52,7 @@ var api_cache: ?Api = null;
 var api_lock: std.atomic.Mutex = .unlocked;
 
 fn loadApi() Error!*const Api {
-    // Only macOS has a Keychain. On Linux the keys come from environment variables.
+    // On Linux the keys come from environment variables.
     if (comptime !platform.is_mac) return error.KeychainFailed;
 
     while (!api_lock.tryLock()) std.atomic.spinLoopHint();
@@ -98,7 +98,7 @@ fn dict(api: *const Api, keys: []const Ref, vals: []const Ref) Error!Ref {
     ) orelse error.KeychainFailed;
 }
 
-/// Read a key. Null when there is none. Caller frees.
+/// Null when there is none. Caller frees.
 pub fn get(gpa: Allocator, account: []const u8) Error!?[]u8 {
     const api = try loadApi();
     const svc = try cfString(api, service);
@@ -123,7 +123,7 @@ pub fn get(gpa: Allocator, account: []const u8) Error!?[]u8 {
     return copy;
 }
 
-/// Save a key. Replaces the old one.
+/// Replaces the old key.
 pub fn set(account: []const u8, secret: []const u8) Error!void {
     const api = try loadApi();
     const svc = try cfString(api, service);
@@ -153,7 +153,7 @@ pub fn set(account: []const u8, secret: []const u8) Error!void {
     if (status != err_success) return error.KeychainFailed;
 }
 
-/// Remove a key. False when there was none.
+/// False when there was none.
 pub fn delete(account: []const u8) Error!bool {
     const api = try loadApi();
     const svc = try cfString(api, service);

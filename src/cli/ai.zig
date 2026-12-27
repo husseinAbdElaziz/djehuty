@@ -12,7 +12,7 @@ const sanitize = @import("../sanitize.zig");
 const config_file = @import("config_file.zig");
 const Ctx = @import("ctx.zig").Ctx;
 
-/// Writes each piece to stdout right away.
+/// Prints the answer as it arrives.
 const StreamSink = struct {
     out: *Io.Writer,
     filter: sanitize.Filter = .{},
@@ -55,7 +55,6 @@ const Tee = struct {
     }
 };
 
-/// The config, the chosen provider and an engine that is ready to use.
 const Session = struct {
     ctx: *const Ctx,
     provider: *const config.Provider,
@@ -63,8 +62,7 @@ const Session = struct {
 
     fn open(ctx: *const Ctx) !Session {
         const cfg = try config_file.load(ctx);
-        const provider = cfg.active() orelse return ctx.fail("provider '{s}' is not defined", .{cfg.provider});
-        // AI is off. Say how to turn it on.
+        const provider = cfg.active() orelse return ctx.fail("provider '{s}' isn't defined", .{cfg.provider});
         if (provider.kind == .none) return ctx.fail("{s}", .{llm.no_model});
         return .{ .ctx = ctx, .provider = provider, .engine = llm.Engine.init(ctx.gpa, ctx.io, ctx.env, cfg) };
     }
@@ -73,7 +71,7 @@ const Session = struct {
         self.engine.deinit();
     }
 
-    /// Ask the model. A provider error is shown to the user.
+    /// Shows provider errors to the user.
     fn run(self: *Session, req: llm.Request, sink: llm.Sink) !void {
         var diag: llm.Diag = .{};
         self.engine.generate(self.provider, req, sink, &diag) catch |err| switch (err) {
@@ -82,7 +80,6 @@ const Session = struct {
         };
     }
 
-    /// Ask the model and show the answer as it arrives.
     fn stream(self: *Session, req: llm.Request) !void {
         var sink: StreamSink = .{ .out = self.ctx.out };
         try self.run(req, sink.sink());
@@ -115,7 +112,7 @@ pub fn ask(ctx: *const Ctx) !void {
 
 pub fn cmd(ctx: *const Ctx) !void {
     var request = try ctx.joinArgs();
-    // The shell plugins pipe the text in, so other users do not see it in `ps`.
+    // The shell plugins pipe the text in, so other users don't see it in `ps`.
     if (isBlank(request)) request = try ctx.readPiped();
     if (isBlank(request)) {
         return ctx.fail("say what you want. Example: djehuty cmd find files bigger than 100 MB", .{});
@@ -126,7 +123,7 @@ pub fn cmd(ctx: *const Ctx) !void {
     defer collector.deinit();
     try session.run(.{
         .system = prompt.systemCmd(ctx.shell()),
-        // A cloud is not told where you are. It writes "." for the folder anyway.
+        // Don't send your folder to a cloud. The model writes "." for it anyway.
         .messages = &.{.{ .role = .user, .content = try prompt.userCmd(ctx.arena, request, if (session.provider.isLocal()) ctx.currentDir() else "") }},
         .max_tokens = 200,
         .whole = true,
@@ -135,7 +132,7 @@ pub fn cmd(ctx: *const Ctx) !void {
     const command = prompt.cleanCommand(collector.list.items);
     if (command.len == 0) return ctx.fail("the model gave no command. Try other words.", .{});
     if (std.mem.startsWith(u8, command, "# ")) return ctx.fail("{s}", .{command[2..]});
-    // The shell puts this text on the command line, so keep it clean.
+    // This goes on the command line, so no control characters.
     const safe = sanitize.inPlace(try ctx.arena.dupe(u8, command));
     std.mem.replaceScalar(u8, safe, '\t', ' ');
     try ctx.print("{s}\n", .{safe});
@@ -156,9 +153,9 @@ pub fn explain(ctx: *const Ctx) !void {
     }
     var exit_text = last_exit;
     if (rerun and last_cmd.len > 0) {
-        // The user asked for it: run the command again to see its output.
+        // --rerun: run the command again to see its output.
         const res = std.process.run(ctx.arena, ctx.io, .{
-            // bash has no fixed path, so we look it up.
+            // bash can be anywhere, so find it in PATH.
             .argv = &.{ switch (ctx.shell()) {
                 .zsh => "/bin/zsh",
                 .bash => "bash",
@@ -167,7 +164,7 @@ pub fn explain(ctx: *const Ctx) !void {
             .stderr_limit = .limited(400 * 1024),
         }) catch |err| return switch (err) {
             error.StreamTooLong => ctx.fail("the command printed too much to explain (limit 400 KB)", .{}),
-            else => ctx.fail("can not run the command again: {s}", .{@errorName(err)}),
+            else => ctx.fail("can't run the command again: {s}", .{@errorName(err)}),
         };
         output = try std.fmt.allocPrint(ctx.arena, "{s}{s}", .{ res.stdout, res.stderr });
         switch (res.term) {
@@ -217,7 +214,7 @@ pub fn chat(ctx: *const Ctx) !void {
         var answer: std.ArrayList(u8) = .empty;
         var tee: Tee = .{ .stream = .{ .out = ctx.out }, .gpa = ctx.arena, .text = &answer };
         var diag: llm.Diag = .{};
-        // One failed answer must not end the chat, so the error is handled here.
+        // One failed answer shouldn't end the chat.
         session.engine.generate(provider, .{
             .system = prompt.systemAsk(ctx.shell()),
             .messages = messages.items,

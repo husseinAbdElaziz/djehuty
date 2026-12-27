@@ -1,4 +1,4 @@
-//! Answer one key press: the grey text, the drop-down list and, when allowed, the model.
+//! Answers one key press: the grey text, the menu, and the model when it's allowed.
 
 const std = @import("std");
 const Io = std.Io;
@@ -18,11 +18,11 @@ const Checker = @import("check.zig").Checker;
 const Daemon = daemon.Daemon;
 const Conn = daemon.Conn;
 
-/// The list shows at most this many bytes of a label or description.
+/// Max bytes of a label or description in the menu.
 const max_label = 80;
-/// At most this many rows are folders from other places ("cd dje").
+/// Max rows for folders in other places ("cd dje").
 const max_jumps = 4;
-/// The model is told about at most this many files in the folder.
+/// Max file names we tell the model.
 const max_files_told = 30;
 
 pub const Ghost = struct {
@@ -32,13 +32,14 @@ pub const Ghost = struct {
     known: bool = false,
 };
 
-/// `expanded_esc` is the line with the shell alias written out ("gco " -> "git checkout ").
-/// Empty when there is no alias. `session` is the name of the shell that asks.
+/// `expanded_esc` is the line with the alias replaced ("gco " -> "git checkout "),
+/// or empty without an alias. `session` is the name of the shell.
 /// `flags` are letters from the plugin:
-///   p: it wants each row of the list as one field,
-///   c: "cd name" can go to a folder that is not here (cdpath, or zoxide as "cd"),
-///   b: the shell reads one answer only (Alt-G in bash). So the model is not asked,
-///   s: the shell is bash.
+///   p: send each menu row as one field
+///   c: "cd name" can go to a folder that isn't here (cdpath, or zoxide as "cd")
+///   b: the shell reads only one answer (Alt-G in bash), so don't ask the model
+///   n: not the first line of the command
+///   s: the shell is bash
 pub fn onSuggest(
     conn: *Conn,
     seq_text: []const u8,
@@ -56,7 +57,7 @@ pub fn onSuggest(
     var arena_state = std.heap.ArenaAllocator.init(d.gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    // Files that were read for this answer stay in memory until it is sent.
+    // Keeps cached files alive until the answer is sent.
     var held: fscache.Held = .{};
     defer held.release();
 
@@ -72,19 +73,19 @@ pub fn onSuggest(
         if (expanded.ptr != buffer.ptr) checker.setAlias(buffer, expanded);
         var q: history.Query = .{ .cwd = cwd, .root = conn.rootFor(cwd), .check = checker.check() };
         if (buffer.len == 0) {
-            // An empty line: what does the user usually run after the last command?
+            // On an empty line, suggest what usually comes after the last command.
             if (d.cfg.suggest_next) {
                 d.history_mutex.lockUncancelable(io);
                 defer d.history_mutex.unlock(io);
                 q.prev = d.sessions.last(session, d.history.epoch);
                 if (d.history.next(q)) |cmd| ghost = .{ .text = try arena.dupe(u8, cmd), .source = "next" };
             }
-            // The model is not asked about an empty line.
+            // Don't ask the model about an empty line.
             ghost.known = true;
         } else {
             const spec = specs.complete(expanded);
             ghost.known = spec.hint_count > 0;
-            // The list reads the disk, so it is built before the history is locked.
+            // The menu reads the disk, so build it before we lock the history.
             if (d.cfg.hints) list = try buildMenu(d, arena, src, expanded);
             var spots: [max_jumps]history.Spot = undefined;
             var n_spots: usize = 0;
@@ -93,7 +94,7 @@ pub fn onSuggest(
                 defer d.history_mutex.unlock(io);
                 q.prev = d.sessions.last(session, d.history.epoch);
                 if (d.history.predict(buffer, q)) |rest| ghost = .{ .text = try arena.dupe(u8, rest), .source = "history", .known = ghost.known };
-                // A new line can be an old one with one word changed. Then it ends the same way.
+                // Maybe it's an old line with one word changed. Then it ends the same way.
                 if (ghost.text.len == 0) {
                     if (try d.history.reuse(arena, buffer, q)) |rest| ghost = .{ .text = try arena.dupe(u8, rest), .source = "reuse", .known = ghost.known };
                 }
@@ -101,40 +102,39 @@ pub fn onSuggest(
                     // What the user ran before goes on top.
                     try menu.applyHistory(arena, &list, &d.history, buffer, q);
                     if (list.jump.len > 0) n_spots = d.history.jump(list.jump, &spots);
-                    // Copies: the history can change once its lock is let go.
+                    // Copy them, the history can change after we unlock it.
                     for (spots[0..n_spots]) |*spot| spot.path = try arena.dupe(u8, spot.path);
                 }
             }
             if (n_spots > 0) try menu.addJumps(arena, &list, src, spots[0..n_spots]);
 
             if (ghost.text.len == 0 and spec.ghost.len > 0) ghost = .{ .text = spec.ghost, .source = "spec", .known = ghost.known };
-            // A sure guess, like the current branch after "git push origin", is also the grey text.
+            // A sure guess is also the grey text, like the current branch after "git push origin".
             if (ghost.text.len == 0 and list.strong) {
                 const first = list.items[0].text;
                 if (first.len > list.token_len) ghost = .{ .text = first[list.token_len..], .source = "smart", .known = ghost.known };
             }
-            // All rows go on the same way: "cat REA" can only be "README.md".
+            // All rows continue the same way: "cat REA" can only be "README.md".
             if (ghost.text.len == 0 and list.token_len <= buffer.len) {
                 if (menu.commonRest(&list, buffer[buffer.len - list.token_len ..])) |rest| ghost = .{ .text = rest, .source = "menu", .known = ghost.known };
             }
         }
     }
 
-    // A commit message is new each time: the history can not know it.
-    // A model on this Mac reads the changes and writes it.
+    // The history can't know a new commit message, so a local model writes it.
     const commit_spot = if (wantsModel(d, buffer, flags)) commitSpot(d, buffer, expanded) else null;
     if (commit_spot != null) {
         ghost = .{};
     } else if (d.aiAllowed()) |p| {
-        // The history would bring an old message along. Stop the grey text before it.
+        // The history has an old message here, so stop the grey text before it.
         const ahead = try commit.cutOldMessage(p, arena, expanded, ghost.text);
         ghost.text = ahead.ghost;
-        // The user is on the way to a commit message. Have it ready when they get there.
-        // Not with "b": bash never asks for it.
+        // A commit message comes next, so write it now.
+        // Not with "b", because Alt-G never asks for it.
         if (ahead.all) |all| if (std.mem.indexOfScalar(u8, flags, 'b') == null) conn.ai.prepare(conn, p, cwd, all);
     }
 
-    // Nothing from the history or the list: the model may know. First what it said before.
+    // Nothing from the history or the menu, so try the model. Check its last answer first.
     const provider = if (ghost.text.len == 0 and !ghost.known and wantsModel(d, buffer, flags)) d.aiAllowed() else null;
     if (provider != null) {
         if (conn.ai.reuse(conn, arena, buffer)) |rest| ghost = .{ .text = rest, .source = "ai" };
@@ -146,12 +146,12 @@ pub fn onSuggest(
     const elapsed = t0.untilNow(io, .awake).toNanoseconds();
     _ = d.total_ns.fetchAdd(@intCast(@max(elapsed, 0)), .monotonic);
 
-    // A new line makes the old model request useless, also when this one needs no model.
+    // A new line makes the old request useless, even if this one doesn't need the model.
     var job: ?*ai.Job = null;
     if (provider) |p| {
         if (ghost.text.len == 0) {
-            // A model on this Mac may also know what is in the folder. A cloud model is not told.
-            // For a commit message it reads the changes, not the folder.
+            // A local model also gets the file names of the folder, a cloud model doesn't.
+            // For a commit message it reads the changes instead.
             const around = if (p.isLocal() and commit_spot == null) try aroundText(arena, src) else "";
             job = try ai.Job.create(conn, p, seq, buffer, cwd, around);
             job.?.commit = commit_spot;
@@ -162,41 +162,40 @@ pub fn onSuggest(
     conn.ai.set(conn, job);
 }
 
-/// The spot in a commit message, when the model may read the changes for it.
+/// Null when the model may not read the changes.
 fn commitSpot(d: *const Daemon, buffer: []const u8, expanded: []const u8) ?commit.Spot {
     const provider = d.aiAllowed() orelse return null;
     return commit.spotFor(provider, buffer, expanded);
 }
 
 fn wantsModel(d: *const Daemon, buffer: []const u8, flags: []const u8) bool {
-    // "n": this is not the first line of the command. The lines before it are not known here,
-    // so a quote that is still open can not be seen. Text from a model could leave that quote.
+    // "n": not the first line of the command. We don't have the lines before it, so we
+    // can't see if a quote is still open, and text from a model could close it.
     // "b": nobody reads a late answer.
     if (std.mem.indexOfAny(u8, flags, "nb") != null) return false;
     if (buffer.len < d.cfg.min_chars or buffer.len > 400) return false;
     return std.mem.indexOfScalar(u8, buffer, '\n') == null;
 }
 
-/// Goes between the parts of a row when a row is one field.
-/// No part can have it: `wire.escape` drops such bytes.
+/// Separates the parts of a row. `wire.escape` drops this byte, so no part can have it.
 const row_sep = 0x02;
 
-/// The answer line: s, seq, ghost, source, the row format, then the list.
+/// The answer line: s, seq, ghost, source, the row format, then the menu.
 pub fn reply(arena: Allocator, seq: u64, ghost: Ghost, list: menu.Menu, joined: bool) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.print(arena, "s\t{d}", .{seq});
     try wire.field(arena, &out, ghost.text);
     try wire.field(arena, &out, ghost.source);
-    // "p": one field per row. Empty: four fields per row, for a plugin from before.
+    // "p": one field per row. Empty: four fields per row, for older plugins.
     try wire.field(arena, &out, if (joined) "p" else "");
     if (list.items.len == 0) return out.items;
 
-    // The list: the word length, then kind, text, label and description per row.
+    // The menu: the word length, then kind, text, label and description per row.
     try out.print(arena, "\t{d}", .{list.token_len});
     for (list.items) |item| {
         const parts = [_][]const u8{ item.text, sanitize.cut(item.display, max_label), sanitize.cut(item.desc, max_label) };
         if (joined) {
-            // zsh is slow with many small fields. One field per row is much less work for it.
+            // zsh is slow with many small fields, so one field per row is much faster.
             try out.appendSlice(arena, &.{ '\t', @backingInt(item.kind) });
             for (parts) |part| {
                 try out.append(arena, row_sep);
@@ -210,15 +209,14 @@ pub fn reply(arena: Allocator, seq: u64, ghost: Ghost, list: menu.Menu, joined: 
     return out.items;
 }
 
-/// Collect the rows for a line from the disk and the known commands.
-/// `expanded` is the line with the alias written out.
+/// `expanded` is the line with the alias replaced.
 fn buildMenu(d: *Daemon, arena: Allocator, src_in: menu.Sources, expanded: []const u8) Allocator.Error!menu.Menu {
     const io = d.io;
     var src = src_in;
     if (menu.needsGitStatus(specs.commands, expanded)) {
         src.git_status = d.git.get(d.gpa, arena, io, src.cwd);
     } else if (expanded.len <= 8 and std.mem.startsWith(u8, expanded, "git ")) {
-        // "git add " may come next. Let git start now, so its answer is there by then.
+        // "git add " may come next, so start git now.
         d.git.warm(d.gpa, io, src.cwd);
     }
     // Only the command name needs the PATH list.
@@ -229,9 +227,9 @@ fn buildMenu(d: *Daemon, arena: Allocator, src_in: menu.Sources, expanded: []con
     return menu.build(arena, src, expanded);
 }
 
-/// What is around the user, as lines for the model: the git branch and the files in the folder.
-/// Anyone can make these names: a clone, an archive. A name is data, not a wish to the model.
-/// So only plain names are told: no spaces, no quotes, no shell characters.
+/// The git branch and the file names, as lines for the model.
+/// They can come from anyone, like the author of a clone, and could try to talk to the model.
+/// So we only pass plain names, without spaces, quotes or shell characters.
 fn aroundText(arena: Allocator, src: menu.Sources) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     const branch = try menu.currentBranch(arena, src);

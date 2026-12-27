@@ -11,12 +11,12 @@ const specs = @import("../specs.zig");
 const words = @import("shell_words.zig");
 
 pub fn addCommands(list: *List, src: Sources, partial: []const u8) Allocator.Error!void {
-    // Tools we know well come first: they have a description.
+    // Tools with a spec go first, because they have a description.
     for (src.spec_list) |*c| {
         if (extends(c.name, partial))
             try list.add(.{ .kind = .command, .text = c.name, .desc = c.desc });
     }
-    // The names are sorted: jump to the first match, stop at the first miss.
+    // The names are sorted, so start at the first match and stop at the first miss.
     var lo: usize = 0;
     var hi: usize = src.commands.len;
     while (lo < hi) {
@@ -30,7 +30,7 @@ pub fn addCommands(list: *List, src: Sources, partial: []const u8) Allocator.Err
     }
 }
 
-/// The names of all programs in PATH. Kept by the daemon and renewed now and then.
+/// The names of all programs in PATH. The daemon reads them again now and then.
 pub const CommandIndex = struct {
     arena: ?std.heap.ArenaAllocator = null,
     names: []const []const u8 = &.{},
@@ -47,7 +47,7 @@ pub const CommandIndex = struct {
         self.* = fresh;
     }
 
-    /// Read PATH into a new index. This is the slow part: it looks into every folder.
+    /// The slow part, because it reads every folder in PATH.
     pub fn scan(gpa: Allocator, io: Io, path_env: []const u8) Allocator.Error!CommandIndex {
         var arena_state = std.heap.ArenaAllocator.init(gpa);
         errdefer arena_state.deinit();
@@ -57,7 +57,7 @@ pub const CommandIndex = struct {
         defer seen.deinit(gpa);
         var names: std.ArrayList([]const u8) = .empty;
 
-        // Shell built-ins are not files, so PATH does not list them.
+        // Shell built-ins aren't files, so PATH doesn't list them.
         for ([_][]const u8{ "cd", "echo", "export", "source", "alias", "unset", "exit", "history", "which", "pushd", "popd", "type", "exec", "eval" }) |b| {
             try seen.put(gpa, b, {});
             try names.append(arena, b);
@@ -75,7 +75,7 @@ pub const CommandIndex = struct {
                 count += 1;
                 if (count > base.max_dir_entries) break;
                 if (entry.kind == .directory or entry.name.len == 0 or entry.name[0] == '.') continue;
-                // The name goes on the command line as it is.
+                // The name goes on the command line without escaping.
                 if (!words.isSafe(entry.name)) continue;
                 if (seen.contains(entry.name)) continue;
                 const owned = try arena.dupe(u8, entry.name);

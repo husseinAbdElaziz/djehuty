@@ -1,5 +1,5 @@
 //! Line protocol between the shell and the daemon.
-//! One message is one line. Fields are split by a tab.
+//! One message per line, with tabs between the fields.
 //! Inside a field: "\\" is a backslash, "\t" a tab, "\n" a newline.
 
 const std = @import("std");
@@ -9,15 +9,15 @@ const sanitize = @import("sanitize.zig");
 pub const max_fields = 8;
 pub const max_line = 64 * 1024;
 
-/// Add `s` to `out` as one safe field.
-/// Control bytes are dropped, so model output can not send escape codes to the terminal.
+/// Adds `s` to `out` as one safe field.
+/// Control bytes are dropped, so model output can't send escape codes to the terminal.
 pub fn escape(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) Allocator.Error!void {
     try out.ensureUnusedCapacity(gpa, s.len + 8);
     const start = out.items.len;
     for (s) |c| {
         switch (c) {
             '\\' => try out.appendSlice(gpa, "\\\\"),
-            // Kept as markers for now. They become "\t" and "\n" below.
+            // Keep them for now, they become "\t" and "\n" below.
             '\t', '\n' => try out.append(gpa, c),
             0...8, 11...31, 127 => {},
             else => try out.append(gpa, c),
@@ -37,13 +37,13 @@ pub fn escape(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) Allocator.
     }
 }
 
-/// Add a tab and then `s` as one more field.
+/// Adds a tab, then `s` as the next field.
 pub fn field(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) Allocator.Error!void {
     try out.append(gpa, '\t');
     try escape(gpa, out, s);
 }
 
-/// Turn one field back into the real text. Caller frees.
+/// Turns one field back into the real text. Caller frees.
 pub fn unescape(gpa: Allocator, s: []const u8) Allocator.Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
@@ -90,7 +90,7 @@ pub const Fields = struct {
     }
 };
 
-/// Split a line on tabs. Extra fields after the last slot stay in the last one.
+/// Splits a line on tabs. With too many fields, the last one gets the rest.
 pub fn split(line: []const u8) Fields {
     var f: Fields = .{};
     var rest = line;

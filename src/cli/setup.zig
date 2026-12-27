@@ -1,4 +1,4 @@
-//! `djehuty init`: print the plugin of a shell, or walk the user through the setup.
+//! `djehuty init`: print the plugin of a shell, or run the setup.
 
 const std = @import("std");
 const Io = std.Io;
@@ -14,7 +14,7 @@ const settings = @import("settings.zig");
 const eql = std.mem.eql;
 const Pairs = std.ArrayList([2][]const u8);
 
-/// The start file of the shell. The plugin line goes there.
+/// The start file of the shell, where the plugin line goes.
 pub fn rcPath(ctx: *const Ctx, shell: Shell) ![]const u8 {
     switch (shell) {
         .zsh => {
@@ -26,7 +26,6 @@ pub fn rcPath(ctx: *const Ctx, shell: Shell) ![]const u8 {
     }
 }
 
-/// True when that file already loads djehuty.
 pub fn rcLoadsUs(ctx: *const Ctx, rc: []const u8, shell: Shell) bool {
     return rcHas(ctx, rc, switch (shell) {
         inline else => |s| "djehuty init " ++ @tagName(s),
@@ -38,9 +37,9 @@ fn rcHas(ctx: *const Ctx, rc: []const u8, needle: []const u8) bool {
     return std.mem.indexOf(u8, text, needle) != null;
 }
 
-/// The shell to set up: the one that called us, else the login shell.
-/// If zsh is already set up we keep zsh, even with another login shell.
-/// Null for a shell we don't support, like fish.
+/// The shell that called us, or the login shell.
+/// If zsh is already set up we keep it, even with another login shell.
+/// Null for shells we don't support, like fish.
 pub fn targetShell(ctx: *const Ctx) !?Shell {
     if (Shell.named(ctx.env)) |shell| return shell;
     if (rcLoadsUs(ctx, try rcPath(ctx, .zsh), .zsh)) return .zsh;
@@ -54,8 +53,7 @@ fn loginShell(ctx: *const Ctx) []const u8 {
     return std.fs.path.basename(ctx.env.get("SHELL") orelse "");
 }
 
-/// The version of the user's bash, like "3.2", when it is too old for the plugin. Else null.
-/// The bash that comes with a Mac is too old.
+/// The bash version when it's too old for the plugin, like the 3.2 on a Mac. Else null.
 pub fn oldBash(ctx: *const Ctx) !?[]const u8 {
     // The plugin called us, so this bash is new enough.
     if (Shell.named(ctx.env) != null) return null;
@@ -74,7 +72,7 @@ pub fn oldBash(ctx: *const Ctx) !?[]const u8 {
     return try std.fmt.allocPrint(ctx.arena, "{d}.{d}", .{ major, minor });
 }
 
-/// The line that puts `dir` on the PATH. Empty when the shell already finds djehuty.
+/// Empty when the shell already finds djehuty.
 pub fn pathLine(ctx: *const Ctx, dir: []const u8) ![]const u8 {
     var dirs = std.mem.tokenizeScalar(u8, ctx.env.get("PATH") orelse "", ':');
     while (dirs.next()) |d| {
@@ -84,14 +82,14 @@ pub fn pathLine(ctx: *const Ctx, dir: []const u8) ![]const u8 {
     return std.fmt.allocPrint(ctx.arena, "export PATH={s}:\"$PATH\"\n", .{try quotePath(ctx, dir)});
 }
 
-/// How to run djehuty right now. The full path when the shell can't find it, like just after the install.
+/// The full path when djehuty isn't on PATH yet, like right after the install.
 fn ownCommand(ctx: *const Ctx) ![]const u8 {
     const program = try std.process.executablePathAlloc(ctx.io, ctx.arena);
     const missing = (try pathLine(ctx, program)).len > 0;
     return if (missing) program else "djehuty";
 }
 
-/// A path for the start file. It is in single quotes, so nothing in it is run by the shell.
+/// In single quotes, so the shell doesn't run anything in the path.
 fn quotePath(ctx: *const Ctx, path: []const u8) ![]const u8 {
     const home = ctx.paths.home;
     const under_home = home.len > 1 and std.mem.startsWith(u8, path, home) and
@@ -104,7 +102,7 @@ fn quotePath(ctx: *const Ctx, path: []const u8) ![]const u8 {
 pub fn run(ctx: *const Ctx) !void {
     if (ctx.args.len > 0) {
         if (Shell.parse(ctx.args[0])) |shell| {
-            // The bash plugin loads a library from the state folder. It must be there first.
+            // The bash plugin loads a library from the state folder, so write it first.
             if (shell == .bash) plugin.write(ctx.io, &ctx.paths, ctx.gpa) catch {};
             return ctx.out.writeAll(plugin.script(shell));
         }
@@ -134,7 +132,7 @@ pub fn run(ctx: *const Ctx) !void {
 
     try config_file.update(ctx, pairs.items);
     plugin.write(ctx.io, &ctx.paths, ctx.gpa) catch |err|
-        return ctx.fail("can not write {s}: {s}", .{ ctx.paths.pluginFile(shell), @errorName(err) });
+        return ctx.fail("can't write {s}: {s}", .{ ctx.paths.pluginFile(shell), @errorName(err) });
 
     try askRc(ctx, shell);
 
@@ -144,8 +142,6 @@ pub fn run(ctx: *const Ctx) !void {
         \\Next: open a new terminal (or run: exec {s}), then run: djehuty doctor
         \\
     , .{ ctx.paths.config_file, name });
-    // Without the library bash shows nothing while you type, so say how to use it.
-    if (shell == .bash and !plugin.has_live) try ctx.print("In bash: type a few letters, then press Alt-G to get a suggestion.\n", .{});
 }
 
 /// Question 1. Fills `pairs` with the config to save.
@@ -161,7 +157,7 @@ fn askModel(ctx: *const Ctx, pairs: *Pairs) !?[]const u8 {
     const choice = try ctx.ask("Choice [1]: ", .{}) orelse return null;
     const arena = ctx.arena;
 
-    // Enter takes the first line. Any other answer is one digit.
+    // Enter picks the first one.
     const n: usize = if (choice.len == 0) 1 else if (choice.len == 1 and choice[0] >= '1') choice[0] - '0' else 0;
     if (n < 1 or n > models.len) return ctx.fail("please answer " ++ numbers, .{});
 
@@ -198,8 +194,7 @@ fn askModel(ctx: *const Ctx, pairs: *Pairs) !?[]const u8 {
 
 const Model = enum { apple, anthropic, openai, local, cli, none };
 
-// The lines of question 1, in the order they are shown. The first one is the default.
-// The Apple model needs a Mac. Linux starts with no model instead.
+// The first one is the default.
 const models: []const Model = if (platform.is_mac)
     &.{ .apple, .anthropic, .openai, .local, .cli, .none }
 else
@@ -225,7 +220,7 @@ fn askKey(ctx: *const Ctx, shell: Shell, name: []const u8) !void {
     const env_name: []const u8 = if (eql(u8, name, "anthropic")) "ANTHROPIC_API_KEY" else "OPENAI_API_KEY";
     const has_env = if (ctx.env.get(env_name)) |v| v.len > 0 else false;
     if (!platform.is_mac) {
-        // Linux has no Keychain: the key comes from the environment.
+        // There's no Keychain on Linux, the key comes from the environment.
         if (has_env) return ctx.print("\n2/3  API key. Found in ${s}.\n", .{env_name});
         return ctx.print("\n2/3  API key. {s}\n", .{try llm.keyHint(ctx.arena, shell, name, env_name)});
     }
@@ -242,13 +237,13 @@ fn askKey(ctx: *const Ctx, shell: Shell, name: []const u8) !void {
     }
 }
 
-/// Question 3: add the plugin line to the start file of the shell, and the PATH if needed.
+/// Question 3: add the plugin line to the start file, and PATH if needed.
 fn askRc(ctx: *const Ctx, shell: Shell) !void {
     const name = @tagName(shell);
     const rc = try rcPath(ctx, shell);
     const path_line = try pathLine(ctx, try std.process.executableDirPathAlloc(ctx.io, ctx.arena));
     const loads_us = rcLoadsUs(ctx, rc, shell);
-    // Version 0.1.1 did not add the PATH. Then the plugin loads, but nothing works.
+    // 0.1.1 didn't add PATH, so the plugin loads but nothing works.
     if (loads_us and (path_line.len == 0 or rcHas(ctx, rc, path_line))) {
         return ctx.print("\n3/3  {s} already loads djehuty.\n", .{rc});
     }
@@ -257,7 +252,7 @@ fn askRc(ctx: *const Ctx, shell: Shell) !void {
         return ctx.print("Skipped. Add this yourself:\n{s}eval \"$(djehuty init {s})\"\n", .{ path_line, name });
     }
 
-    // Source the saved copy: no program has to start. Fall back when it is missing.
+    // Sourcing the saved copy is faster than running djehuty. Fall back when it's missing.
     const line = if (loads_us) try std.fmt.allocPrint(
         ctx.arena,
         "\n# djehuty: where the program is\n{s}",
@@ -268,7 +263,7 @@ fn askRc(ctx: *const Ctx, shell: Shell) !void {
         .{ path_line, try quotePath(ctx, ctx.paths.pluginFile(shell)), name },
     );
     const file = Io.Dir.cwd().createFile(ctx.io, rc, .{ .truncate = false }) catch |err|
-        return ctx.fail("can not open {s}: {s}", .{ rc, @errorName(err) });
+        return ctx.fail("can't open {s}: {s}", .{ rc, @errorName(err) });
     defer file.close(ctx.io);
     try file.writePositionalAll(ctx.io, line, try file.length(ctx.io));
     try ctx.print("Added.\n", .{});

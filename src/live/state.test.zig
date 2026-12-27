@@ -5,7 +5,7 @@ const paint = @import("paint.zig");
 const state = @import("state.zig");
 const State = state.State;
 
-/// The answer of the daemon for the line that is there now.
+/// The daemon's answer for the current line.
 fn answer(s: *State, comptime rest: []const u8) !bool {
     var buf: [1024]u8 = undefined;
     return s.answer(try std.fmt.bufPrint(&buf, "s\t{d}\t" ++ rest, .{s.seq}));
@@ -50,13 +50,13 @@ test "typing on keeps what still fits" {
     try testing.expectEqual(1, s.list().len);
     try testing.expectEqualStrings("chec", s.word());
 
-    // Another letter than the grey text has.
+    // A different letter than the grey text.
     try typedGitCh(s);
     s.typed("git cher");
     try testing.expectEqualStrings("", s.ghost());
     try testing.expectEqualStrings("cherry-pick", s.list()[0].text);
 
-    // Back: the rows stay. A new word: they go.
+    // Delete a letter and the rows stay. Start a new word and they go.
     s.typed("git c");
     try testing.expectEqual(1, s.list().len);
     s.typed("git c ");
@@ -67,7 +67,7 @@ test "taking a row replaces the word, and a folder gets no space" {
     const s = try testing.allocator.create(State);
     defer testing.allocator.destroy(s);
     try typedGitCh(s);
-    // Down goes around, Up from the first row goes back to typing.
+    // Down goes around, and Up from the first row goes back to typing.
     s.down();
     s.down();
     const edit = s.takeRow().?;
@@ -146,7 +146,7 @@ test "any bytes from the socket, any line and any screen are safe" {
     for (0..20_000) |_| {
         switch (random.uintLessThan(u8, 8)) {
             0, 1, 2 => {
-                // Letters added, letters taken away, or another line.
+                // Add letters, delete some, or use another line.
                 var len = if (random.boolean()) s.line_len else random.uintAtMost(usize, s.line_len);
                 @memcpy(line[0..len], s.line()[0..len]);
                 for (0..random.uintLessThan(usize, 4)) |_| {
@@ -199,7 +199,7 @@ test "every row of the box is as wide as the others" {
         _ = rows.first();
         var width: ?usize = null;
         while (rows.next()) |row| {
-            // Without the colors. The indent is a cursor move, so it is not counted.
+            // Without the colors. The indent is a cursor move, so it isn't counted.
             var plain: [2048]u8 = undefined;
             var n: usize = 0;
             var i: usize = 0;

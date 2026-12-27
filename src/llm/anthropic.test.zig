@@ -48,7 +48,7 @@ test "stream events" {
     try std.testing.expect(!try onEvent(&state, .{ .name = "", .data = "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"ls \"}}" }));
     try std.testing.expect(!try onEvent(&state, .{ .name = "", .data = "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"-la\"}}" }));
     try std.testing.expect(!try onEvent(&state, .{ .name = "", .data = "not json" }));
-    // Text alone does not make an answer whole. The stop reason does.
+    // Without a stop reason the answer isn't complete.
     try std.testing.expect(!state.stream.complete);
     try std.testing.expect(!try onEvent(&state, .{ .name = "", .data = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}" }));
     try std.testing.expect(state.stream.complete);

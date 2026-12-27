@@ -21,7 +21,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     exit 0
 fi
 
-command -v zig >/dev/null 2>&1 || { echo "zig is not installed. On a Mac run: brew install zig. On Linux get it from https://ziglang.org/download/" >&2; exit 1; }
+command -v zig >/dev/null 2>&1 || { echo "zig isn't installed. On a Mac run: brew install zig. On Linux get it from https://ziglang.org/download/" >&2; exit 1; }
 
 # Stop the old daemon, so the new binary is the one that runs.
 if [ -x "$BIN/djehuty" ]; then "$BIN/djehuty" daemon stop >/dev/null 2>&1 || true; fi
@@ -29,7 +29,7 @@ if [ -x "$BIN/djehuty" ]; then "$BIN/djehuty" daemon stop >/dev/null 2>&1 || tru
 echo "Building (about 1 minute the first time)..."
 if ! zig build -Doptimize=safe --prefix "$PREFIX" 2>/dev/null; then
     # No Swift toolchain, or macOS older than 26: build without the Apple model.
-    echo "The Apple model helper did not build. Installing without it."
+    echo "The Apple model helper didn't build. Installing without it."
     zig build -Doptimize=safe -Dapple-helper=false --prefix "$PREFIX"
 fi
 
@@ -37,7 +37,7 @@ echo "Installed: $("$BIN/djehuty" version) in $BIN"
 
 case ":$PATH:" in
     *":$BIN:"*) ;;
-    *) echo "NOTE: $BIN is not on your PATH. Add this to ~/.zshrc (bash: ~/.bashrc):  export PATH=\"$BIN:\$PATH\"" ;;
+    *) echo "NOTE: $BIN isn't on your PATH. Add this to ~/.zshrc (bash: ~/.bashrc):  export PATH=\"$BIN:\$PATH\"" ;;
 esac
 
 echo

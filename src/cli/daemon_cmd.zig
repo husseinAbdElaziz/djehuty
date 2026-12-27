@@ -1,4 +1,4 @@
-//! The commands around the background process: daemon, suggest, record and fill.
+//! The commands around the daemon: daemon, suggest, record and fill.
 
 const std = @import("std");
 const Io = std.Io;
@@ -12,9 +12,9 @@ const config_file = @import("config_file.zig");
 const Ctx = @import("ctx.zig").Ctx;
 
 const eql = std.mem.eql;
-const not_running = "the daemon is not running. Run: djehuty daemon start";
+const not_running = "the daemon isn't running. Run: djehuty daemon start";
 
-/// What the daemon says about itself. All fields are text, ready to print.
+/// What the daemon says about itself, as text.
 pub const Stat = struct {
     pid: []const u8,
     uptime_s: []const u8,
@@ -23,11 +23,11 @@ pub const Stat = struct {
     avg_us: []const u8,
 };
 
-/// Null when the daemon does not answer.
+/// Null when the daemon doesn't answer.
 pub fn stat(ctx: *const Ctx) ?Stat {
     const reply = client.request(ctx.arena, ctx.io, ctx.paths.socket, "stat", 1000) catch return null;
     const f = wire.split(reply);
-    // These go to the terminal. A real daemon sends numbers only.
+    // We print these, and a real daemon only sends numbers.
     for (1..6) |i| {
         if (f.get(i).len == 0) return null;
         for (f.get(i)) |c| if (!std.ascii.isDigit(c)) return null;
@@ -42,7 +42,7 @@ fn runningVersion(ctx: *const Ctx) ?[]const u8 {
 
 fn start(ctx: *const Ctx) !void {
     client.start(ctx.gpa, ctx.io, ctx.paths.socket) catch
-        return ctx.fail("the daemon did not start. Try: djehuty daemon run", .{});
+        return ctx.fail("the daemon didn't start. Try: djehuty daemon run", .{});
 }
 
 fn stop(ctx: *const Ctx) !bool {
@@ -53,19 +53,19 @@ pub fn daemonCmd(ctx: *const Ctx) !void {
     const action = ctx.action("status");
     if (eql(u8, action, "run")) {
         const detach = ctx.args.len > 1 and eql(u8, ctx.args[1], "--detach");
-        // Taken before the file is read: a change in between is seen too.
+        // Take this before reading the file, so we don't miss a change in between.
         const config_then = daemon.configStamp(ctx.io, ctx.paths.config_file);
         const cfg = try config_file.load(ctx);
         daemon.run(ctx.gpa, ctx.io, ctx.env, &ctx.paths, cfg, config_then, detach) catch |err| switch (err) {
             error.AlreadyRunning => return,
-            error.SetupFailed => return ctx.fail("the socket path is not usable: {s}", .{ctx.paths.socket}),
+            error.SetupFailed => return ctx.fail("the socket path isn't usable: {s}", .{ctx.paths.socket}),
             error.UnsafeStateDir => return ctx.fail("{s} belongs to another user. Refusing to use it.", .{ctx.paths.state_dir}),
             else => return ctx.fail("daemon stopped: {s}", .{@errorName(err)}),
         };
     } else if (eql(u8, action, "start")) {
         if (runningVersion(ctx)) |version| {
             if (eql(u8, version, build_options.version)) return;
-            // An old daemon from before an upgrade. Replace it.
+            // This one is from before an upgrade, so replace it.
             _ = try stop(ctx);
         }
         try start(ctx);
@@ -90,22 +90,22 @@ pub fn daemonCmd(ctx: *const Ctx) !void {
     }
 }
 
-/// The folder as the shell shows it ($PWD). The zsh plugin sends the same.
+/// $PWD, the same folder the zsh plugin sends.
 fn shellDir(ctx: *const Ctx) []const u8 {
     const pwd = ctx.env.get("PWD") orelse "";
     return if (pwd.len > 0 and pwd[0] == '/') pwd else ctx.currentDir();
 }
 
-/// The text a shell plugin gives us: piped in, or the argument at `at`.
-/// The plugins pipe it, so other users don't see it in "ps". An open shell can still have an old plugin.
+/// The plugins pipe the text in, so other users don't see it in "ps".
+/// A shell that's still open can have an old plugin, which sends it as argument `at`.
 fn pluginText(ctx: *const Ctx, at: usize) !?[]const u8 {
     if (ctx.args.len == at + 1) return ctx.args[at];
     if (ctx.args.len != at or ctx.stdinIsTty()) return null;
     return try ctx.readPiped();
 }
 
-/// `djehuty record <exit code> <folder> <shell pid>`, the command is piped in: tell the daemon a command ran.
-/// For bash: it has no sockets, so its plugin runs this.
+/// `djehuty record <exit code> <folder> <shell pid>`, with the command on stdin.
+/// The bash plugin runs this after each command, because bash has no sockets.
 pub fn record(ctx: *const Ctx) !void {
     const command = try pluginText(ctx, 3) orelse
         return ctx.fail("usage: printf %s <command> | djehuty record <exit code> <folder> <shell pid>", .{});
@@ -115,14 +115,14 @@ pub fn record(ctx: *const Ctx) !void {
     // The daemon wants: exit code, folder, command, shell pid.
     for ([_][]const u8{ ctx.args[0], ctx.args[1], command, ctx.args[2] }) |part| try wire.field(arena, &line, part);
     client.send(ctx.io, ctx.paths.socket, line.items) catch {
-        // No daemon. Start one and try again.
+        // No daemon, so start one and try again.
         try start(ctx);
         client.send(ctx.io, ctx.paths.socket, line.items) catch return ctx.fail(not_running, .{});
     };
 }
 
-/// `djehuty fill <shell pid>`, the line is piped in: print the rest of the line, or nothing.
-/// For bash: Alt-G puts this text on the line.
+/// `djehuty fill <shell pid>`, with the line on stdin. Prints the rest of the line, or nothing.
+/// Alt-G in bash uses it.
 pub fn fill(ctx: *const Ctx) !void {
     const typed = try pluginText(ctx, 1) orelse return ctx.fail("usage: printf %s <line> | djehuty fill <shell pid>", .{});
     const arena = ctx.arena;
@@ -134,12 +134,12 @@ pub fn fill(ctx: *const Ctx) !void {
     try line.append(arena, '\t');
     try wire.field(arena, &line, ctx.args[0]);
     try line.appendSlice(arena, "\tb");
-    // The user is waiting. If it fails or is slow, print nothing.
+    // The user is waiting, so print nothing when it fails or takes too long.
     const reply = client.request(arena, ctx.io, ctx.paths.socket, line.items, 500) catch return;
     try ctx.out.writeAll(sanitize.inPlace(try wire.unescape(arena, wire.split(reply).get(2))));
 }
 
-/// Ask the daemon what it would suggest for a line. For tests and debugging.
+/// Shows what the daemon suggests for a line. For tests and debugging.
 pub fn suggest(ctx: *const Ctx) !void {
     const arena = ctx.arena;
     var line: std.ArrayList(u8) = .empty;
@@ -154,7 +154,7 @@ pub fn suggest(ctx: *const Ctx) !void {
     var head: [6][]const u8 = undefined;
     for (&head) |*h| h.* = fields.next() orelse "";
     try ctx.print("ghost: {s}\nsource: {s}\n", .{ sanitize.inPlace(try wire.unescape(arena, head[2])), sanitize.inPlace(try arena.dupe(u8, head[3])) });
-    // The drop-down list: kind, text, label and description for each row.
+    // Then the menu: kind, text, label and description per row.
     while (fields.next()) |_| {
         const text = fields.next() orelse "";
         _ = fields.next();
@@ -163,7 +163,7 @@ pub fn suggest(ctx: *const Ctx) !void {
     }
 }
 
-/// Measure how fast the daemon answers, over one connection like a shell does.
+/// Measures the daemon over one connection, like a shell.
 fn bench(ctx: *const Ctx) !void {
     const rounds: usize = if (ctx.args.len > 1) std.fmt.parseInt(usize, ctx.args[1], 10) catch 2000 else 2000;
     if (rounds == 0) return ctx.fail("usage: djehuty daemon bench [rounds]   (rounds is 1 or more)", .{});
@@ -174,8 +174,8 @@ fn bench(ctx: *const Ctx) !void {
     var w = stream.writer(ctx.io, &wbuf);
     var r = stream.reader(ctx.io, rbuf);
 
-    // Lines as people type them: short and long, with and without a list.
-    // They are asked in the folder the bench is started in.
+    // Lines as people type them: short, long, with a menu and without.
+    // They run in the current folder.
     const lines = [_][]const u8{
         "g",        "git ",    "git st",    "git checkout ", "git commit -m \"", "cd ",
         "cat src/", "ls -",    "docker ru", "npm run ",      "kubectl get po",   "zzzz",
@@ -193,7 +193,7 @@ fn bench(ctx: *const Ctx) !void {
         sample.* = @intCast(@max(t0.untilNow(ctx.io, .awake).toNanoseconds(), 0));
     }
 
-    // One row per line first, so the slow ones are easy to find.
+    // Show each line first, so the slow ones are easy to find.
     const one = try ctx.arena.alloc(u64, per_line);
     var rows: std.ArrayList(u8) = .empty;
     for (lines, 0..) |line, l| {

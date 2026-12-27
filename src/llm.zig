@@ -1,4 +1,4 @@
-//! One door to every model: Apple on-device, Anthropic, OpenAI, OpenAI-compatible servers
+//! Talks to every model: Apple on-device, Anthropic, OpenAI, OpenAI-compatible servers
 //! and programs on this machine like `claude -p`.
 
 const std = @import("std");
@@ -18,7 +18,7 @@ const anthropic = @import("llm/anthropic.zig");
 const openai = @import("llm/openai.zig");
 const cli = @import("llm/cli.zig");
 
-/// What a user reads when AI is off and a command needs it.
+/// Shown when a command needs AI and it's off.
 pub const no_model = "no AI model is set up. Pick one with: djehuty init";
 
 pub const Role = enum { user, assistant };
@@ -34,9 +34,9 @@ pub const Request = struct {
     /// Upper limit for the answer on local models.
     /// Cloud models that think before they answer get more room.
     max_tokens: u32 = 1024,
-    /// The answer is of no use when the token limit cuts it. A command is like that.
+    /// True when half an answer is useless, like half a command.
     whole: bool = false,
-    /// Inline suggestion: use the fast model.
+    /// Use the fast model, for inline suggestions.
     fast: bool = false,
     /// Give up when the model has sent nothing after this long.
     start_timeout_ms: i64 = 60_000,
@@ -73,7 +73,7 @@ pub const Collector = struct {
     }
 };
 
-/// Human readable reason for a failure.
+/// Why a request failed, as text for the user.
 pub const Diag = struct {
     buf: [700]u8 = undefined,
     len: usize = 0,
@@ -83,7 +83,7 @@ pub const Diag = struct {
     pub fn set(self: *Diag, comptime fmt: []const u8, args: anytype) void {
         var w: Io.Writer = .fixed(&self.buf);
         w.print(fmt, args) catch {};
-        // Server text ends up on the terminal. Take the escape codes out.
+        // This ends up on the terminal, so remove escape codes.
         const clean = sanitize.inPlace(self.buf[0..w.buffered().len]);
         for (clean) |*c| {
             if (c.* == '\n' or c.* == '\t') c.* = ' ';
@@ -96,17 +96,17 @@ pub const Diag = struct {
     }
 };
 
-/// WriteFailed: the place where the answer goes was closed (`djehuty ask ... | head`).
+/// WriteFailed: the output was closed, like in `djehuty ask ... | head`.
 pub const Error = error{ ProviderFailed, Canceled, OutOfMemory, WriteFailed };
 
-/// Where the key for a provider comes from, without reading the Keychain item.
+/// True when the key comes from an environment variable.
 pub fn keySourceEnv(env: *const EnvMap, p: *const config.Provider) bool {
     if (p.api_key_env.len == 0 or !p.maySendKey()) return false;
     const v = env.get(p.api_key_env) orelse return false;
     return v.len > 0;
 }
 
-/// A key goes into an HTTP header. A space or a line break inside it is never right.
+/// The key goes into an HTTP header, so no spaces or line breaks.
 pub fn keyLooksValid(key: []const u8) bool {
     if (key.len == 0) return false;
     for (key) |c| {
@@ -115,24 +115,22 @@ pub fn keyLooksValid(key: []const u8) bool {
     return true;
 }
 
-/// What to tell a user whose key is held back, because the provider is on plain http.
+/// Shown when we don't send the key, because the provider uses plain http.
 pub fn plainHttpHint(arena: Allocator, provider: []const u8) Allocator.Error![]const u8 {
     return std.fmt.allocPrint(
         arena,
-        "a stored key is not sent over plain http. To send one: djehuty config set providers.{s}.api_key_env MY_API_KEY",
+        "a stored key isn't sent over plain http. To send one: djehuty config set providers.{s}.api_key_env MY_API_KEY",
         .{provider},
     );
 }
 
-/// What to tell a user who has no key for a provider.
-/// A Mac keeps the key in the Keychain. Linux has none: the key comes from the environment.
-/// The hint names the start file of `shell`.
+/// Shown when there's no key for a provider. `shell` is for the name of the start file.
 pub fn keyHint(arena: Allocator, shell: Shell, provider: []const u8, env_name: []const u8) Allocator.Error![]const u8 {
     if (platform.is_mac) return std.fmt.allocPrint(arena, "Run: djehuty key set {s}", .{provider});
     if (env_name.len > 0) {
         return std.fmt.allocPrint(arena, "Set it in your shell: export {s}=<your key>   (put the line in {s} to keep it)", .{ env_name, shell.envFile() });
     }
-    // No variable name yet: the provider needs one first.
+    // There's no variable name in the config yet, so ask for that first.
     return std.fmt.allocPrint(
         arena,
         "Run: djehuty config set providers.{s}.api_key_env MY_API_KEY   then: export MY_API_KEY=<your key>",
@@ -140,7 +138,7 @@ pub fn keyHint(arena: Allocator, shell: Shell, provider: []const u8, env_name: [
     );
 }
 
-/// Find the API key: environment first, then the Keychain. Caller frees.
+/// Environment first, then the Keychain. Caller frees.
 /// A broken key (with a line break in it) counts as no key.
 pub fn resolveKey(gpa: Allocator, env: *const EnvMap, p: *const config.Provider) Allocator.Error!?[]u8 {
     if (!p.maySendKey()) return null;
@@ -171,7 +169,7 @@ pub const Engine = struct {
     http: http.Client,
     apple_helper: apple.Helper,
 
-    /// The engine must stay at one address after `init`.
+    /// Don't move the engine after `init`.
     pub fn init(gpa: Allocator, io: Io, env: *const EnvMap, cfg: *const config.Config) Engine {
         return .{
             .gpa = gpa,
@@ -188,7 +186,7 @@ pub const Engine = struct {
         self.http.inner.deinit();
     }
 
-    /// Ask the model. The answer goes to `sink` as it arrives.
+    /// The answer goes to `sink` as it arrives.
     /// On error.ProviderFailed, `diag` says why.
     pub fn generate(
         self: *Engine,
@@ -207,11 +205,11 @@ pub const Engine = struct {
 
         var live: LiveSink = .{ .inner = sink, .diag = diag };
         select.concurrent(.done, run, .{ self, p, req_in, live.sink(), diag }) catch {
-            // No second task possible: run it here, without a time limit.
+            // We can't start a second task, so run it here without a time limit.
             return run(self, p, req_in, live.sink(), diag);
         };
-        // The timer needs its own task. With async it can run right here and block.
-        // No timer possible: go on without a time limit.
+        // The timer needs its own task, because async can run it right here and block.
+        // Without a timer, go on without a time limit.
         select.concurrent(.timeout, Io.sleep, .{ self.io, .fromMilliseconds(req_in.start_timeout_ms), .awake }) catch {};
 
         while (true) {
@@ -221,7 +219,7 @@ pub const Engine = struct {
                 .timeout => {
                     // It started to answer in time. Let it finish.
                     if (diag.alive.load(.acquire)) continue;
-                    // Stop the request first, so it can not write its own reason over ours.
+                    // Stop the request first, or it can write its own reason over ours.
                     select.cancelDiscard();
                     diag.set("{s}: {s}", .{ p.name, explain(error.Timeout, p) });
                     return error.ProviderFailed;
@@ -282,12 +280,11 @@ const LiveSink = struct {
     }
 };
 
-/// True when secrets are hidden in what this provider gets.
 pub fn hidesSecrets(cfg: *const config.Config, p: *const config.Provider) bool {
     return cfg.redact and !p.seesSecrets();
 }
 
-/// The request as it will be sent. Secrets are hidden first, but not for the Apple model.
+/// The request as we send it. Hides secrets, but not for the Apple model.
 pub fn prepare(
     arena: Allocator,
     cfg: *const config.Config,
@@ -308,13 +305,13 @@ pub fn prepare(
 fn explain(err: anyerror, p: *const config.Provider) []const u8 {
     return switch (err) {
         error.ConnectionRefused => if (p.isLocal())
-            "can not connect. Is the local model server running?"
+            "can't connect. Is the local model server running?"
         else
             "connection refused",
-        error.UnknownHostName, error.NameServerFailure, error.TemporaryNameServerFailure => "can not find the server. Check your network.",
-        error.NetworkUnreachable, error.HostUnreachable => "network is not reachable",
+        error.UnknownHostName, error.NameServerFailure, error.TemporaryNameServerFailure => "can't find the server. Check your network.",
+        error.NetworkUnreachable, error.HostUnreachable => "the network isn't reachable",
         error.ConnectionResetByPeer, error.EndOfStream, error.HttpConnectionClosing => "the server closed the connection",
-        error.Timeout, error.ConnectionTimedOut => "the server did not answer in time",
+        error.Timeout, error.ConnectionTimedOut => "the server didn't answer in time",
         error.TlsInitializationFailed, error.CertificateBundleLoadFailure => "secure connection (TLS) failed",
         error.AnswerTooLong => "the answer was too long",
         error.BrokenPipe => "output was closed",

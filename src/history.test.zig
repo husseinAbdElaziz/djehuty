@@ -14,7 +14,7 @@ fn run(h: *History, cmd: []const u8, cwd: []const u8) !?u32 {
     return h.record(.{ .cmd = cmd, .cwd = cwd });
 }
 
-/// Run the commands one after the other in one shell.
+/// Runs the commands in one shell.
 fn runAll(h: *History, cmds: []const []const u8) !?u32 {
     var prev: ?u32 = null;
     for (cmds) |cmd| prev = try h.record(.{ .cmd = cmd, .prev = prev });
@@ -31,7 +31,7 @@ test "the command used last wins" {
     _ = try run(&h, "git status", "/a");
     try testing.expectEqualStrings("atus", guess(&h, "git st", .{}));
     try testing.expect(h.predict("zzz", .{}) == null);
-    // The full command is not a suggestion for itself.
+    // Don't suggest a command that's already complete.
     try testing.expect(h.predict("ls -la", .{}) == null);
     try testing.expect(h.predict("", .{}) == null);
 }
@@ -45,7 +45,7 @@ test "a habit wins over one old use, a fresh use wins over the habit" {
         _ = try run(&h, "ls", "");
     }
     _ = try run(&h, "docker compose logs -f", "");
-    // 30 other commands later the one-time "logs" has faded, the habit has not.
+    // After 30 other commands the one-time "logs" has faded, but the habit hasn't.
     var buf: [16]u8 = undefined;
     for (0..30) |i| _ = try run(&h, try std.fmt.bufPrint(&buf, "echo {d}", .{i}), "");
     try testing.expectEqualStrings("up -d", guess(&h, "docker compose ", .{}));
@@ -59,14 +59,14 @@ test "the grey text stops where past commands differ" {
     _ = try run(&h, "git commit -m \"fix the list\"", "");
     _ = try run(&h, "git commit -m \"add a test\"", "");
     _ = try run(&h, "git commit -m \"speed up typing\"", "");
-    // All three agree up to the quote. No message is likely enough to be shown after it.
+    // All three are the same up to the quote. After that no message is likely enough.
     try testing.expectEqualStrings("ommit -m \"", guess(&h, "git c", .{}));
-    // At the point where they differ, the first piece of the likeliest one is still shown.
+    // Where they differ, we still show the first piece of the most likely one.
     try testing.expectEqualStrings("speed", guess(&h, "git commit -m \"", .{}));
-    // One command alone is shown whole.
+    // A single command is shown in full.
     _ = try run(&h, "kubectl get pods -n prod", "");
     try testing.expectEqualStrings("ctl get pods -n prod", guess(&h, "kube", .{}));
-    // A folder is a piece of its own: the sure part of a path comes first.
+    // A path comes folder by folder, the sure part first.
     _ = try run(&h, "cat src/menu.zig", "");
     _ = try run(&h, "cat src/main.zig", "");
     _ = try run(&h, "cat src/wire.zig", "");
@@ -115,12 +115,12 @@ test "a guess that can not work here is skipped" {
     try testing.expect(h.predict("cd d", .{ .check = check }) == null);
 }
 
-/// The grey text for a line that `predict` knows nothing about, or "".
+/// The grey text for a line that `predict` doesn't know, or "".
 fn reused(h: *History, line: []const u8, q: Query) ![]const u8 {
     try testing.expect(h.predict(line, q) == null);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    // The answer is a part of a stored command. It lives on after the arena.
+    // The answer points into a stored command, so it outlives the arena.
     return (try h.reuse(arena.allocator(), line, q)) orelse "";
 }
 
@@ -131,21 +131,21 @@ test "the last line with one word changed ends the same way" {
     const q: Query = .{ .prev = prev };
 
     try testing.expectEqualStrings("-H 'Accept: text/plain' -s", try reused(&h, "curl site/users/2 ", q));
-    // It goes on from the letters typed already, and stops when they do not fit.
+    // It continues what's already typed, and stops when that doesn't fit.
     try testing.expectEqualStrings("'Accept: text/plain' -s", try reused(&h, "curl site/users/2 -H ", q));
     try testing.expectEqualStrings("ccept: text/plain' -s", try reused(&h, "curl site/users/2 -H 'A", q));
     try testing.expectEqualStrings("", try reused(&h, "curl site/users/2 -d", q));
     try testing.expectEqualStrings("", try reused(&h, "curl site/users/2 -H 'Accept: text/plain' -s", q));
 
-    // The word is still being typed: nothing yet.
+    // The word isn't finished yet.
     try testing.expectEqualStrings("", try reused(&h, "curl site/users/2", q));
-    // A word that does not look like the old one.
+    // A word that doesn't look like the old one.
     try testing.expectEqualStrings("", try reused(&h, "curl other.host ", q));
     // Two words changed.
     try testing.expectEqualStrings("", try reused(&h, "curl site/users/2 -X ", q));
     // Another program.
     try testing.expectEqualStrings("", try reused(&h, "wget site/users/2 ", q));
-    // The line before the last one does not count.
+    // Only the last line counts.
     try testing.expectEqualStrings("", try reused(&h, "curl site/users/2 ", .{ .prev = 0 }));
     try testing.expectEqualStrings("", try reused(&h, "curl site/users/2 ", .{}));
 }
@@ -161,16 +161,16 @@ test "a line used with many different words is reused" {
     var h = History.init(testing.allocator);
     defer h.deinit();
     _ = try runAll(&h, &.{ "kubectl logs api -n prod --tail 50", "kubectl logs web -n prod --tail 50", "kubectl get pods", "ls" });
-    // The last command is "ls": this comes from all old lines, not from the one before.
+    // The last command is "ls", so this comes from all old lines.
     try testing.expectEqualStrings("-n prod --tail 50", try reused(&h, "kubectl logs db ", .{}));
     try testing.expectEqualStrings("prod --tail 50", try reused(&h, "kubectl logs db -n ", .{}));
     try testing.expectEqualStrings("", try reused(&h, "kubectl logs db -f", .{}));
 
-    // One old line is not enough.
+    // One old line isn't enough.
     try testing.expectEqualStrings("", try reused(&h, "kubectl get nodes ", .{}));
     try testing.expectEqualStrings("", try reused(&h, "kubectl top db ", .{}));
 
-    // The lines end in different ways now: no guess.
+    // The lines end differently now, so no guess.
     _ = try runAll(&h, &.{ "kubectl logs job -f", "kubectl logs cron --since 1h" });
     try testing.expectEqualStrings("", try reused(&h, "kubectl logs db ", .{}));
 }
@@ -182,7 +182,7 @@ test "the same word again and again is not many words" {
     try testing.expectEqualStrings("", try reused(&h, "scp -r b.txt ", .{}));
     _ = try runAll(&h, &.{"scp -r c.txt host:/tmp"});
     try testing.expectEqualStrings("host:/tmp", try reused(&h, "scp -r b.txt ", .{}));
-    // A new command changes the answer that was kept.
+    // A new command changes the cached answer.
     _ = try runAll(&h, &.{ "scp -r d.txt other:/srv", "scp -r e.txt third:/srv" });
     try testing.expectEqualStrings("", try reused(&h, "scp -r b.txt ", .{}));
 }
@@ -191,7 +191,7 @@ test "many old lines count only when they start with the same two words" {
     var h = History.init(testing.allocator);
     defer h.deinit();
     _ = try runAll(&h, &.{ "ssh one -p 2222", "ssh two -p 2222", "ls" });
-    // The changed word is the second one: only the line just before can give this.
+    // The second word changed, and only the last line can help with that.
     try testing.expectEqualStrings("", try reused(&h, "ssh three ", .{}));
     const prev = try runAll(&h, &.{"ssh tree -p 2222"});
     try testing.expectEqualStrings("-p 2222", try reused(&h, "ssh three ", .{ .prev = prev }));
@@ -211,17 +211,17 @@ test "next: a sure guess for an empty line" {
     var h = History.init(testing.allocator);
     defer h.deinit();
     var last = try runAll(&h, &.{ "git add .", "git commit", "git add .", "git commit" });
-    // Two times is not enough to be sure.
+    // Twice isn't enough to be sure.
     const add = try h.record(.{ .cmd = "git add .", .prev = last });
     try testing.expect(h.next(.{ .prev = add }) == null);
     last = try h.record(.{ .cmd = "git commit", .prev = add });
     const again = try h.record(.{ .cmd = "git add .", .prev = last });
     try testing.expectEqualStrings("git commit", h.next(.{ .prev = again }).?);
-    // Nothing is known about what comes after a new command, or without a last command.
+    // No guess after a new command, or without a last command.
     const new = try h.record(.{ .cmd = "make test" });
     try testing.expect(h.next(.{ .prev = new }) == null);
     try testing.expect(h.next(.{}) == null);
-    // It must come at least every second time.
+    // It has to come next at least half of the time.
     for (0..2) |_| _ = try runAll(&h, &.{ "git add .", "git status" });
     for (0..2) |_| _ = try runAll(&h, &.{ "git add .", "git diff" });
     try testing.expect(h.next(.{ .prev = again }) == null);
@@ -298,7 +298,7 @@ test "history stays bounded and keeps the newest" {
     // The index still points at the right entries.
     const id = (try h.record(.{ .cmd = newest, .cwd = "/tmp" })).?;
     try testing.expectEqual(@as(u32, 2), h.entries.items[id].count);
-    // So do the records of what follows what, and of what runs where.
+    // So do the records of what follows a command, and of what runs in a folder.
     var follows = h.follows.iterator();
     while (follows.next()) |kv| {
         try testing.expect(kv.key_ptr.* < h.entries.items.len);
@@ -328,10 +328,10 @@ test "import zsh history" {
         ": > old.log; date\n" ++
         ": 1700000002:0;caf\x83\xe3\x83\x89\n", null);
     try testing.expectEqualStrings(" status", guess(&h, "git", .{}));
-    // Only the first line of a command with many lines is shown.
+    // Only show the first line of a command with many lines.
     try testing.expectEqualStrings(" one", guess(&h, "echo", .{}));
     try testing.expectEqualStrings(" command", guess(&h, "plain", .{}));
-    // A plain line that starts like a time stamp is kept whole.
+    // A plain line that looks like a timestamp stays whole.
     try testing.expectEqualStrings(" old.log; date", guess(&h, ": >", .{}));
     try testing.expectEqualStrings("é", guess(&h, "caf", .{}));
 }
@@ -390,7 +390,7 @@ test "bash history with times: a time is no command, and many lines stay one com
 
     var h = History.init(gpa);
     defer h.deinit();
-    // A command with a secret is not kept.
+    // A command with a secret isn't kept.
     try h.importBash("#1700000000\ndocker login -u bob -p hunter2 reg.io\n#1700000001\ndocker ps -a\n", null);
     try testing.expectEqual(@as(usize, 1), h.entries.items.len);
     try testing.expectEqualStrings(" ps -a", guess(&h, "docker", .{}));

@@ -1,11 +1,12 @@
 #!/bin/sh
 # Build the release archives: one for macOS (Apple Silicon + Intel), two for Linux.
 # Usage: scripts/release.sh <version> [part]      example: scripts/release.sh 0.1.0
-# Without a part it does everything, and needs a Mac.
-# The parts let CI use more than one machine: macos, linux, then formula.
-# Result: dist/djehuty-<version>-macos-universal.tar.gz with its sha256.
-# Also dist/djehuty-<version>-linux-aarch64.tar.gz and -linux-x86_64.tar.gz, each with its sha256.
-# And dist/djehuty.rb: the Homebrew formula.
+# Without a part it builds everything, which needs a Mac.
+# CI runs the parts on different machines: macos and linux, then formula.
+# It makes these in dist/, each archive with its sha256:
+#   djehuty-<version>-macos-universal.tar.gz
+#   djehuty-<version>-linux-aarch64.tar.gz and -linux-x86_64.tar.gz
+#   djehuty.rb, the Homebrew formula
 set -eu
 
 version=${1:?usage: scripts/release.sh <version> [macos|linux|formula]}
@@ -14,16 +15,15 @@ case $part in
   all|macos|linux|formula) ;;
   *) echo "bad part '$part': use macos, linux or formula" >&2; exit 1 ;;
 esac
-# The version goes into file names and into the formula. Keep odd letters out.
+# The version goes into file names and the formula, so only allow safe characters.
 case $version in
   *[!0-9A-Za-z.-]*) echo "bad version '$version': use letters, digits, dots and dashes" >&2; exit 1 ;;
 esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
-# Build two targets at the same time. "safe" keeps bounds checks on.
-# This tool reads text from models and sockets.
-# build_two <target> <folder> <target> <folder>
+# Builds two targets at the same time: build_two <target> <folder> <target> <folder>
+# "safe" keeps the bounds checks, because djehuty reads text from models and sockets.
 build_two() {
   zig build -Doptimize=safe -Dtarget="$1" -Dversion="$version" --prefix "dist/$2" &
   first=$!
@@ -36,7 +36,7 @@ build_two() {
   [ "$failed" -eq 0 ] || { echo "a build failed" >&2; exit 1; }
 }
 
-# Only the file name goes into the checksum file, so "shasum -c" works after a download.
+# Only write the file name, so "shasum -c" works after a download.
 checksum() {
   (cd dist && shasum -a 256 "$1" | tee "$1.sha256")
 }
@@ -60,8 +60,7 @@ build_macos() {
   checksum "$(basename "$out").tar.gz"
 }
 
-# Linux: one program for each chip. It needs no other file from the system.
-# There is no Apple helper and nothing to sign.
+# Linux: one static binary per architecture. No Apple helper and nothing to sign.
 build_linux() {
   build_two aarch64-linux-musl build-linux-aarch64 x86_64-linux-musl build-linux-x86_64
   for arch in aarch64 x86_64; do
@@ -82,7 +81,7 @@ sum() {
   echo "$s"
 }
 make_formula() {
-  # Not inside the sed line: a failure there would be missed.
+  # On its own line, because inside sed we would miss a failure.
   mac=$(sum macos-universal)
   arm=$(sum linux-aarch64)
   intel=$(sum linux-x86_64)

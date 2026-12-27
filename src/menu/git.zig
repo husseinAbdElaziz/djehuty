@@ -17,8 +17,8 @@ pub fn showsChanged(sub: []const u8) bool {
     return inList(&.{ "add", "restore", "diff" }, sub);
 }
 
-/// Top folder of the git project around `cwd`: the first folder upwards with a ".git" in it.
-/// A piece of `cwd`. Empty when there is none.
+/// The first folder upwards from `cwd` with a ".git" in it, or empty.
+/// The result is a piece of `cwd`.
 pub fn projectRoot(io: Io, cwd: []const u8) []const u8 {
     if (cwd.len == 0 or cwd[0] != '/') return "";
     var buf: [Io.Dir.max_path_bytes]u8 = undefined;
@@ -32,7 +32,7 @@ pub fn projectRoot(io: Io, cwd: []const u8) []const u8 {
     return "";
 }
 
-/// The repo around `cwd`. Null outside a repo.
+/// Null outside a repo.
 pub fn findRepo(arena: Allocator, src: Sources, cwd: []const u8) Allocator.Error!?Repo {
     const io = src.io;
     if (cwd.len == 0 or cwd[0] != '/') return null;
@@ -41,7 +41,7 @@ pub fn findRepo(arena: Allocator, src: Sources, cwd: []const u8) Allocator.Error
     while (depth < 40) : (depth += 1) {
         const dot_git = try std.fs.path.join(arena, &.{ at, ".git" });
         if (Io.Dir.cwd().statFile(io, dot_git, .{})) |st| {
-            // A ".git" that another user put in a folder above us is not our repo.
+            // Ignore a ".git" that another user put in a folder above us.
             if (!owner.isMine(dot_git)) return null;
             var git_dir: []const u8 = dot_git;
             if (st.kind != .directory) {
@@ -78,7 +78,7 @@ fn collectRefs(arena: Allocator, src: Sources, refs_dir: []const u8, sub: []cons
     }
 }
 
-/// What comes after a git sub-command. Returns true when a file name makes no sense here.
+/// Returns true when a file name makes no sense here.
 pub fn addGit(list: *List, src: Sources, sub: []const u8, args: usize, partial: []const u8, strong: *bool) Allocator.Error!bool {
     const arena = list.arena;
     const repo = try findRepo(arena, src, src.cwd) orelse return false;
@@ -98,7 +98,7 @@ pub fn addGit(list: *List, src: Sources, sub: []const u8, args: usize, partial: 
         return true;
     }
     if (inList(&.{ "checkout", "switch", "merge", "rebase" }, sub)) {
-        // You can not switch to, or merge, the branch you are on. It goes last.
+        // You can't switch to or merge the branch you're on, so it goes last.
         if (args == 0) try addBranches(list, src, repo, partial, .last);
         return !std.mem.eql(u8, sub, "checkout");
     }
@@ -127,7 +127,7 @@ fn addRemotes(list: *List, src: Sources, common: []const u8, partial: []const u8
         const end = std.mem.indexOfScalarPos(u8, line, open.len, '"') orelse continue;
         const name = line[open.len..end];
         if (!isSafeRef(name)) continue;
-        // "origin" is the usual one. It goes first.
+        // "origin" goes first.
         if (std.mem.eql(u8, name, "origin")) try names.insert(arena, 0, name) else try names.append(arena, name);
     }
     for (names.items) |name| {
@@ -139,14 +139,14 @@ fn addRemotes(list: *List, src: Sources, common: []const u8, partial: []const u8
 fn addChanged(list: *List, src: Sources, root: []const u8, sub: []const u8, partial: []const u8) Allocator.Error!void {
     const arena = list.arena;
     const status = src.git_status orelse return;
-    // "git add" and "git diff" are about what is not staged yet.
+    // "git add" and "git diff" are about what isn't staged yet.
     const unstaged_only = !std.mem.eql(u8, sub, "restore");
     var entries = std.mem.splitScalar(u8, status, 0);
     while (entries.next()) |entry| {
         if (entry.len < 4 or entry[2] != ' ') continue;
         const x = entry[0];
         const y = entry[1];
-        // A rename has the old name as one more entry. Skip it.
+        // A rename has one more entry with the old name, so skip it.
         if (x == 'R' or x == 'C' or y == 'R' or y == 'C') _ = entries.next();
         if (unstaged_only and y == ' ') continue;
         if (words.hasControl(entry[3..])) continue;
@@ -177,19 +177,19 @@ pub const Repo = struct {
     common: []const u8,
 };
 
-/// The branch the repo is on. Empty when it is on no branch.
+/// Empty when the repo isn't on a branch.
 pub fn currentBranch(arena: Allocator, src: Sources, dirs: Repo) Allocator.Error![]const u8 {
     const head = src.read(arena, try std.fs.path.join(arena, &.{ dirs.git, "HEAD" })) orelse return "";
-    // Only the first line. Anyone can write more lines into that file.
+    // Only the first line, because anyone can write more into that file.
     const first = head[0 .. std.mem.indexOfScalar(u8, head, '\n') orelse head.len];
     const line = std.mem.trim(u8, first, " \t\r");
     const marker = "ref: refs/heads/";
     return if (std.mem.startsWith(u8, line, marker)) line[marker.len..] else "";
 }
 
-/// True for a branch or remote name that can go on the command line as it is.
-/// A name with odd characters could change the command.
-/// One that starts with "-" would be read as an option: "git reset --hard".
+/// True for a branch or remote name that's safe on the command line.
+/// Odd characters could change the command, and a name that starts with "-"
+/// would be an option: "git reset --hard".
 pub fn isSafeRef(name: []const u8) bool {
     return words.isSafe(name) and !words.looksLikeOption(name);
 }
@@ -215,11 +215,10 @@ fn addBranches(list: *List, src: Sources, dirs: Repo, partial: []const u8, place
     }.lt);
 
     const fits_current = extends(current, partial) and isSafeRef(current);
-    // A branch with no commit yet has no file in refs/. It still is the current branch.
+    // A new branch without commits has no file in refs/ yet.
     if (place == .first and fits_current) try list.add(branchItem(current, true));
     for (names.items) |name| {
         if (!extends(name, partial)) continue;
-        // A name with odd characters could change the command. Leave it out.
         if (!isSafeRef(name)) continue;
         const is_current = std.mem.eql(u8, name, current);
         if (is_current and place != .keep) continue;

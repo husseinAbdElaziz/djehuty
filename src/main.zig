@@ -34,9 +34,8 @@ const help_text =
     \\  Alt-F                accept one word
     \\  Ctrl-G               turn the line you typed into a command
     \\
-    \\In bash (on Linux the keys above work too):
+    \\In bash the keys above work too, and:
     \\  Alt-G                put the best suggestion on the line
-    \\  Ctrl-G               turn the line you typed into a command
     \\
 ;
 
@@ -88,7 +87,7 @@ pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
 
     var out_buf: [8192]u8 = undefined;
-    // Streaming, so ">> file" adds at the end and does not write over the start.
+    // Streaming mode, so ">> file" adds at the end and doesn't overwrite the start.
     var out_writer: Io.File.Writer = .initStreaming(.stdout(), io, &out_buf);
     var err_buf: [2048]u8 = undefined;
     var err_writer: Io.File.Writer = .initStreaming(.stderr(), io, &err_buf);
@@ -114,7 +113,7 @@ pub fn main(init: std.process.Init) !u8 {
     const command = if (args.len > 1) args[1] else "help";
     var code: u8 = if (dispatch(&ctx, command)) 0 else |err| switch (err) {
         error.Reported => 1,
-        // The reader went away (for example: `djehuty ask ... | head`).
+        // The reader is gone, like in `djehuty ask ... | head`.
         error.WriteFailed, error.BrokenPipe => 0,
         error.Canceled => 130,
         else => blk: {
@@ -123,10 +122,10 @@ pub fn main(init: std.process.Init) !u8 {
         },
     };
     ctx.out.flush() catch {};
-    // A reader that went away is fine. A full disk is not: say it.
+    // It's fine when the reader is gone, but tell the user about a full disk.
     if (code == 0) {
         if (out_writer.err) |cause| if (cause != error.BrokenPipe) {
-            ctx.err.print("djehuty: can not write the output: {s}\n", .{@errorName(cause)}) catch {};
+            ctx.err.print("djehuty: can't write the output: {s}\n", .{@errorName(cause)}) catch {};
             code = 1;
         };
     }

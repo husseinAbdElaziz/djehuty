@@ -15,7 +15,7 @@ const Fixture = struct {
         var f: Fixture = .{
             .tmp = testing.tmpDir(.{}),
             .arena = std.heap.ArenaAllocator.init(testing.allocator),
-            // The tests read a file right after they wrote it.
+            // The tests read files right after writing them.
             .cache = .{ .gpa = testing.allocator, .settle_ns = 0 },
         };
         var buf: [Io.Dir.max_path_bytes]u8 = undefined;
@@ -62,16 +62,16 @@ test "a file is read once, and again when it changed" {
 
     const first = (try f.file("a.txt")).?;
     try testing.expectEqualStrings("one", first);
-    // The same memory: it was not read again.
+    // The same pointer, so it wasn't read again.
     try testing.expect(first.ptr == (try f.file("a.txt")).?.ptr);
 
     try f.write("a.txt", "three!");
     try testing.expectEqualStrings("three!", (try f.file("a.txt")).?);
-    // The old text stays good for the request that still holds it.
+    // The old text is still valid for the request that holds it.
     try testing.expectEqualStrings("one", first);
 
     try testing.expect(try f.file("none.txt") == null);
-    // A folder is not a file.
+    // A folder isn't a file.
     try testing.expect(try f.file("") == null);
 }
 
@@ -92,7 +92,7 @@ test "a folder listing sees new files" {
     try testing.expectEqual(@as(usize, 3), second.len);
     try testing.expect(has(second, "c.txt", false));
 
-    // A file is not a folder.
+    // A file isn't a folder.
     try testing.expect(try f.dir("b.txt") == null);
     try testing.expect(try f.dir("none") == null);
 }
@@ -116,11 +116,11 @@ test "the cache stays small" {
         const name = try std.fmt.bufPrint(&name_buf, "f{d}.txt", .{i});
         try f.write(name, "x");
         try testing.expectEqualStrings("x", (try f.file(name)).?);
-        // One request does not hold on to everything it ever read.
+        // Each request releases what it read.
         f.held.release();
     }
     try testing.expect(f.cache.slots.count() <= 128);
-    // The newest are still there, the oldest made room.
+    // The newest are still cached, the oldest are gone.
     try testing.expect(f.cache.slots.contains(try f.path("f159.txt")));
     try testing.expect(!f.cache.slots.contains(try f.path("f0.txt")));
 }

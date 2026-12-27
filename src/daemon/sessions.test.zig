@@ -14,14 +14,14 @@ test "the last command of each shell is remembered" {
     try testing.expectEqual(@as(u32, 8), s.last("100", 0).?);
     try testing.expectEqual(@as(u32, 9), s.last("200", 0).?);
 
-    // The history gave its commands new numbers. An old number is no good then.
+    // The history renumbered its commands, so the old number is wrong now.
     try testing.expect(s.last("100", 1) == null);
 
-    // Null forgets.
+    // Null clears it.
     try s.set(gpa, "100", null, 0);
     try testing.expect(s.last("100", 0) == null);
 
-    // A shell with no name, or a name that is no process id, is not kept.
+    // Ignore a shell without a name, or with a name that isn't a pid.
     try s.set(gpa, "", 1, 0);
     const long: [40]u8 = @splat('x');
     try s.set(gpa, &long, 1, 0);

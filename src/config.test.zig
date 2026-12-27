@@ -19,7 +19,7 @@ test "defaults parse" {
     try std.testing.expect(cfg.redact);
     try std.testing.expect(!cfg.cloud_suggestions);
     try std.testing.expectEqual(@as(u32, 350), cfg.debounce_ms);
-    // The Mac starts with the Apple model. Linux starts with no model.
+    // Apple model on a Mac, no model on Linux.
     try std.testing.expectEqual(platform.is_mac, cfg.active().?.isLocal());
     try std.testing.expectEqualStrings("claude-haiku-5-5", cfg.find("anthropic").?.suggestModel());
 }
@@ -58,7 +58,7 @@ test "custom provider" {
     try std.testing.expectEqualStrings("http://localhost:1234/v1", p.base_url);
     try std.testing.expectEqualStrings("qwen # not a comment", p.model);
     try std.testing.expect(p.isLocal());
-    // It is a port on this machine, not a model inside this program.
+    // localhost is just a port, and anyone on this machine can listen there.
     try std.testing.expect(!p.seesSecrets());
     try std.testing.expect(!p.maySendKey());
 }
@@ -67,7 +67,7 @@ test "a key goes over plain http only when the config asks for it" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var diag: Diag = .{};
-    // The built-in entry keeps OPENAI_API_KEY. Only the address is changed here.
+    // Only the address changes, the built-in entry keeps OPENAI_API_KEY.
     var cfg = try parse(arena_state.allocator(),
         \\provider: openai
         \\providers:
@@ -135,7 +135,7 @@ test "setValue replaces, inserts and appends" {
     try std.testing.expect(std.mem.indexOf(u8, a, "provider: apple") == null);
     try std.testing.expect(std.mem.indexOf(u8, a, "# Which provider answers") != null);
 
-    // Replace inside a section, value stays bare.
+    // Replace inside a section, without adding quotes.
     const b = try setValue(gpa, a, "suggest.debounce_ms", "200");
     defer gpa.free(b);
     try std.testing.expectEqualStrings("200", (try getValue(arena, b, "suggest.debounce_ms")).?);
@@ -181,7 +181,7 @@ test "setValue on an empty file" {
     const b = try setValue(gpa, "suggest:\n  ai: true\n", "provider", "openai");
     defer gpa.free(b);
     try std.testing.expectEqualStrings("provider: openai\nsuggest:\n  ai: true\n", b);
-    // A new provider goes under the "providers" that is there, with the same indent.
+    // A new provider goes under the existing "providers", with the same indent.
     const c = try setValue(gpa, "providers:\n    a:\n        model: m\n# end\n", "providers.b.model", "it's \"x\"");
     defer gpa.free(c);
     try std.testing.expectEqualStrings("providers:\n    a:\n        model: m\n    b:\n      model: \"it's \\\"x\\\"\"\n# end\n", c);
@@ -248,9 +248,9 @@ test "a program can be the provider" {
     const p = cfg.active().?;
     try std.testing.expectEqual(Kind.cli, p.kind);
     try std.testing.expectEqualStrings("my-program --flag \"\"", p.command);
-    // Nobody knows where the program sends the text. It counts as cloud.
+    // We can't know where a program sends the text, so it counts as cloud.
     try std.testing.expect(!p.isLocal());
-    // The ready one for Claude Code.
+    // The built-in one for Claude Code.
     try std.testing.expectEqualStrings(config.claude_command, cfg.find("claude").?.command);
 
     // Without a command there is nothing to run.

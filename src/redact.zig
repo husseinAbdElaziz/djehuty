@@ -1,10 +1,8 @@
-//! Hide secrets before text leaves this machine.
-//! It is used for every request to a cloud provider, and to decide what history may keep.
+//! Hides secrets before text leaves this machine.
+//! Used for requests to a model, and to decide what the history can keep.
 //!
-//! Two goals pull against each other:
-//!   1. never let a real secret through,
-//!   2. do not wreck normal code and error messages.
-//! When they clash, goal 1 wins.
+//! It must not let a real secret through, and it shouldn't break normal code and
+//! error messages. When it can't do both, it hides the text.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -12,7 +10,7 @@ const Allocator = std.mem.Allocator;
 pub const mask = "[REDACTED]";
 
 const Body = enum {
-    /// Letters and digits only. The token ends at the first other byte.
+    /// Letters and digits only.
     solid,
     /// Letters, digits, "_", "-" and ".".
     dashed,
@@ -21,9 +19,9 @@ const Body = enum {
 const Need = enum {
     /// A digit, so words like "sk-toggle-button-group" stay.
     digit,
-    /// A digit, or small and big letters together.
+    /// A digit, or upper and lower case mixed.
     digit_or_case,
-    /// The start and the length say enough.
+    /// The prefix and the length are enough.
     nothing,
 };
 
@@ -62,11 +60,11 @@ const prefixes = [_]Prefix{
     .{ .text = "xoxe-", .min_len = 16 },
     .{ .text = "xoxr-", .min_len = 16 },
     .{ .text = "xapp-", .min_len = 16 },
-    // An AWS key id is 20 big letters and digits. Some have no digit at all.
+    // An AWS key id is 20 capital letters and digits. Some have no digit at all.
     .{ .text = "AKIA", .min_len = 20, .body = .solid, .need = .nothing },
     .{ .text = "ASIA", .min_len = 20, .body = .solid, .need = .nothing },
     .{ .text = "AIza", .min_len = 30, .need = .digit_or_case },
-    // Hugging Face: "hf_" and 34 letters. No digit in it.
+    // Hugging Face: "hf_" and 34 letters, without digits.
     .{ .text = "hf_", .min_len = 30, .body = .solid, .need = .digit_or_case },
     .{ .text = "npm_", .min_len = 20, .body = .solid, .need = .digit_or_case },
     .{ .text = "pypi-", .min_len = 20, .need = .digit_or_case },
@@ -92,7 +90,7 @@ const prefixes = [_]Prefix{
     .{ .text = "dapi", .min_len = 36, .body = .solid },
 };
 
-/// True for a byte that a known token can start with. Saves the search on most bytes.
+/// True for a byte that can start a known token, so we skip the search on most bytes.
 const token_start: [256]bool = blk: {
     var table: [256]bool = @splat(false);
     for (prefixes) |p| table[p.text[0]] = true;
@@ -101,28 +99,28 @@ const token_start: [256]bool = blk: {
     break :blk table;
 };
 
-/// A part of a name that says it holds a secret: DB_PASSWORD, client-secret, auth.token
+/// Parts of a name that mean a secret: DB_PASSWORD, client-secret, auth.token
 const secret_words = [_][]const u8{
     "password", "passwd",     "passphrase",  "secret", "token",
     "apikey",   "credential", "credentials", "passin", "passout",
 };
 
-/// A part that ends like this holds a secret too: PGPASSWORD, authtoken, secretKey.
+/// A part that ends like this is a secret too: PGPASSWORD, authtoken, secretKey.
 const secret_ends = [_][]const u8{
     "password", "passwd", "passphrase", "secret", "token", "apikey", "secretkey", "privatekey", "accesskey",
 };
 
-/// Words that end with "pass" and are no password.
+/// Words that end with "pass" but aren't a password.
 const pass_words = [_][]const u8{ "compass", "bypass", "trespass", "surpass", "overpass", "underpass", "encompass" };
 
-/// "<this>_key" is not a secret.
+/// "<this>_key" isn't a secret.
 const plain_keys = [_][]const u8{
     "primary",   "foreign", "public", "sort", "partition", "cache",     "map",
     "dict",      "object",  "row",    "hash", "range",     "index",     "unique",
     "composite", "group",   "order",  "join", "lookup",    "translate",
 };
 
-/// A name that ends like this says where the secret is, or what kind it is. It is not the secret.
+/// Names that end like this say where the secret is, or what kind it is:
 /// "--passphrase-file x", "secret-id", "token_type"
 const plain_ends = [_][]const u8{
     "file",   "path",   "dir",     "url",     "uri",    "type",    "id",       "ids",      "name",
@@ -175,7 +173,7 @@ pub const NameKind = enum {
 
 pub const Name = struct {
     kind: NameKind = .none,
-    /// More than one part, like aws_secret_access_key. Such a name is never normal prose.
+    /// More than one part, like aws_secret_access_key. Normal text never has such a name.
     multi: bool = false,
     /// The secret word is the last part: DB_PASSWORD yes, DB_PASSWORD_PROD no.
     last: bool = true,
@@ -188,7 +186,7 @@ fn isSecretPart(part: []const u8) bool {
     return part.len > 4 and std.mem.endsWith(u8, part, "pass") and !inList(&pass_words, part);
 }
 
-/// Decide from the name alone. `word` may start with dashes (a flag).
+/// Only looks at the name. `word` can start with dashes (a flag).
 pub fn classifyName(word: []const u8) Name {
     var buf: [80]u8 = undefined;
     const trimmed = std.mem.trimStart(u8, word, "-");
@@ -208,7 +206,7 @@ pub fn classifyName(word: []const u8) Name {
     var last: []const u8 = "";
     var before: []const u8 = "";
     var count: usize = 0;
-    // The place of the last part that says "secret". 0 when there is none.
+    // The last part that says "secret", or 0.
     var hit: usize = 0;
     var parts = std.mem.tokenizeAny(u8, lower, "_-");
     while (parts.next()) |part| {
@@ -271,7 +269,7 @@ fn lineEnd(s: []const u8, start: usize) usize {
     return std.mem.indexOfScalarPos(u8, s, start, '\n') orelse s.len;
 }
 
-/// Where the command around `pos` starts. A line that ends with a backslash goes on in the next one.
+/// Where the command around `pos` starts. A backslash at the end of a line continues it.
 fn commandStart(s: []const u8, pos: usize) usize {
     var start = lineStart(s, pos);
     while (start >= 2 and s[start - 2] == '\\') start = lineStart(s, start - 2);
@@ -282,13 +280,13 @@ fn lineHas(s: []const u8, pos: usize, needle: []const u8) bool {
     return std.mem.indexOf(u8, s[lineStart(s, pos)..lineEnd(s, pos)], needle) != null;
 }
 
-/// Is only punctuation left on this line after `pos`?
+/// True when only punctuation is left on this line after `pos`.
 fn lastOnLine(s: []const u8, pos: usize) bool {
     const rest = std.mem.trim(u8, s[pos..lineEnd(s, pos)], " \t\r,;\"')}]");
     return rest.len == 0;
 }
 
-/// "$NAME", "${NAME}" and "$(command)" point to a secret. They are not the secret.
+/// "$NAME", "${NAME}" and "$(command)" only point to a secret.
 fn isVarRef(v: []const u8) bool {
     if (v.len < 2 or v[0] != '$') return false;
     if (v[1] == '(') return v[v.len - 1] == ')';
@@ -321,8 +319,8 @@ fn jwtEnd(s: []const u8, start: usize) ?usize {
     return null;
 }
 
-/// May a token start at `i`? Not in the middle of a word.
-/// A token can be glued to the end of an escape: "\n", "%20". `fresh` is the place after a color code.
+/// A token can't start in the middle of a word, but it can come right after an escape
+/// like "\n" or "%20". `fresh` is the place after a color code.
 fn tokenBoundary(s: []const u8, i: usize, fresh: usize) bool {
     if (i == 0 or i == fresh) return true;
     const p = s[i - 1];
@@ -331,7 +329,7 @@ fn tokenBoundary(s: []const u8, i: usize, fresh: usize) bool {
     return i >= 3 and s[i - 3] == '%' and std.ascii.isHex(s[i - 2]) and std.ascii.isHex(p);
 }
 
-/// The end of the known token or JWT that starts at `i`. Null when there is none.
+/// The end of the token or JWT that starts at `i`, or null.
 fn tokenAt(s: []const u8, i: usize, fresh: usize) ?usize {
     if (!token_start[s[i]] or !tokenBoundary(s, i, fresh)) return null;
     for (prefixes) |p| {
@@ -350,9 +348,9 @@ fn tokenAt(s: []const u8, i: usize, fresh: usize) ?usize {
     return jwtEnd(s, i);
 }
 
-/// Does a backslash at `i` hide the next byte inside a quote `q`?
-/// In '...' the shell says no, but Python and JavaScript write "\'" for a quote inside.
-/// So "\'" counts when one more quote follows on the line.
+/// True when a backslash at `i` escapes the next byte inside a quote `q`.
+/// In the shell '...' has no escapes, but Python and JavaScript use "\'" there.
+/// So "\'" counts when there's one more quote later on the line.
 fn hides(s: []const u8, i: usize, q: u8, line_end: usize) bool {
     if (q != '\'') return true;
     if (i + 1 >= line_end or s[i + 1] != '\'') return false;
@@ -389,7 +387,7 @@ fn groupEnd(s: []const u8, open: usize, limit: usize) ?usize {
     return null;
 }
 
-/// The quote that is open at `pos`, counted from the start of the line. 0 when none is.
+/// The quote that's open at `pos`, counting from the start of the line, or 0.
 fn openQuote(s: []const u8, pos: usize) u8 {
     var q: u8 = 0;
     var i = lineStart(s, pos);
@@ -406,10 +404,10 @@ fn openQuote(s: []const u8, pos: usize) u8 {
     return q;
 }
 
-/// The end of a secret that starts at `start`: one word, as the shell reads it.
-/// Quoted pieces and escaped bytes belong to it: abc"d e"'f', ab\ cd, $'x', $(cmd).
-/// The secret can hold ";" or "&". It ends at a space, at the end of the line,
-/// at the quote it sits in (`outer`), or at a byte of `stop`.
+/// The end of the secret that starts at `start`. It's one word, like the shell reads it,
+/// so quoted and escaped parts belong to it: abc"d e"'f', ab\ cd, $'x', $(cmd).
+/// The secret can have ";" or "&" in it. It ends at a space, at the end of the line,
+/// at the quote around it (`outer`), or at a byte of `stop`.
 fn secretEnd(s: []const u8, start: usize, outer: u8, stop: []const u8) usize {
     const limit = lineEnd(s, start);
     var i = start;
@@ -439,7 +437,7 @@ fn secretEnd(s: []const u8, start: usize, outer: u8, stop: []const u8) usize {
     return i;
 }
 
-/// "getToken()", "os.environ[...]": a call or a lookup. That is code, not a stored secret.
+/// "getToken()" and "os.environ[...]" are code, a call or a lookup.
 fn looksLikeCode(s: []const u8, start: usize, end: usize) bool {
     const value = s[start..end];
     const open = std.mem.indexOfAny(u8, value, "([") orelse return false;
@@ -451,13 +449,13 @@ fn looksLikeCode(s: []const u8, start: usize, end: usize) bool {
     return std.mem.indexOfScalarPos(u8, s[0..lineEnd(s, start)], start + open, closer) != null;
 }
 
-/// Return a copy of `input` with secrets replaced. Caller frees.
+/// Returns a copy of `input` with the secrets replaced. Caller frees.
 pub fn redact(gpa: Allocator, input: []const u8) Allocator.Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     try out.ensureTotalCapacity(gpa, input.len + 16);
 
-    // A word starts here, also when the byte before looks like a part of it.
+    // A new word starts here, even if the byte before looks like a part of it.
     var fresh: usize = 0;
     var i: usize = 0;
     while (i < input.len) {
@@ -477,7 +475,7 @@ pub fn redact(gpa: Allocator, input: []const u8) Allocator.Error![]u8 {
         }
 
         if (c == ':') {
-            // "://", and ":\/\/" as JSON writes it.
+            // "://", or ":\/\/" in JSON.
             const skip: usize = if (std.mem.startsWith(u8, input[i..], "://"))
                 3
             else if (std.mem.startsWith(u8, input[i..], ":\\/\\/"))
@@ -508,7 +506,7 @@ pub fn redact(gpa: Allocator, input: []const u8) Allocator.Error![]u8 {
             fresh = e;
             continue;
         }
-        // A line break written as text: "\n". The text after it is a new word.
+        // A line break written as "\n". The text after it is a new word.
         if (c == '\\' and i + 1 < input.len and (input[i + 1] == 'n' or input[i + 1] == 't' or input[i + 1] == 'r')) {
             try out.appendSlice(gpa, input[i .. i + 2]);
             i += 2;
@@ -516,7 +514,6 @@ pub fn redact(gpa: Allocator, input: []const u8) Allocator.Error![]u8 {
             continue;
         }
 
-        // Known token shapes.
         if (tokenAt(input, i, fresh)) |end| {
             try out.appendSlice(gpa, mask);
             i = end;
@@ -530,7 +527,7 @@ pub fn redact(gpa: Allocator, input: []const u8) Allocator.Error![]u8 {
             continue;
         }
 
-        // The word. It stops where a token or a key block starts: "-ghp_..." in a diff.
+        // The word. Stop where a token or a key block starts, like "-ghp_..." in a diff.
         var w = i + 1;
         while (w < input.len and isWordChar(input[w])) : (w += 1) {
             if (tokenAt(input, w, fresh) != null) break;
@@ -566,7 +563,7 @@ pub fn redact(gpa: Allocator, input: []const u8) Allocator.Error![]u8 {
 /// `i` is at the ":", `start` is after the slashes.
 fn redactUrl(gpa: Allocator, out: *std.ArrayList(u8), input: []const u8, i: usize, start: usize) Allocator.Error!?usize {
     // The URL ends at a space. In quotes or in <...> it ends where they close.
-    // A quote inside a password does not end it.
+    // A quote inside a password doesn't end it.
     var closer = openQuote(input, i);
     if (closer == 0) {
         var k = i;
@@ -579,7 +576,7 @@ fn redactUrl(gpa: Allocator, out: *std.ArrayList(u8), input: []const u8, i: usiz
         if (isSpace(c) or c == '\n' or c == '\r') break;
         if (closer != 0 and c == closer) break;
     }
-    // \" closes it in JSON that sits in a shell string.
+    // In JSON inside a shell string, \" closes it.
     if (closer != 0 and end > start and end < input.len and input[end - 1] == '\\') end -= 1;
 
     const url = input[start..end];
@@ -601,7 +598,7 @@ fn redactUrl(gpa: Allocator, out: *std.ArrayList(u8), input: []const u8, i: usiz
             const query = std.mem.indexOfAny(u8, url, "?#") orelse url.len;
             if (query < first_at or std.mem.indexOfScalar(u8, host, '.') != null or std.ascii.eqlIgnoreCase(host, "localhost")) return null;
         }
-        // A password may hold "@" and "/". Hide up to the last "@".
+        // A password can have "@" and "/" in it, so hide up to the last "@".
         const last_at = std.mem.lastIndexOfScalar(u8, url, '@').?;
         const user = url[0..c];
         // A token can be the user name: "https://ghp_...:x-oauth-basic@github.com".
@@ -700,8 +697,8 @@ const short_flags = [_]ShortFlag{
     .{ .tool = "unzip", .flag = "-P", .form = .both },
 };
 
-/// Is the tool `name` a word of this command, before `pos`?
-/// A command can take several lines. It can also be a list: ["mysql", "-uroot", "-pX"].
+/// True when `name` is a word of this command, before `pos`.
+/// A command can have several lines, or be a list: ["mysql", "-uroot", "-pX"].
 fn toolBefore(s: []const u8, pos: usize, name: []const u8, whole: bool) bool {
     const region = s[commandStart(s, pos)..pos];
     var from: usize = 0;
@@ -714,7 +711,7 @@ fn toolBefore(s: []const u8, pos: usize, name: []const u8, whole: bool) bool {
     return false;
 }
 
-/// The word input[start..w] may be a flag that carries a password.
+/// Checks if input[start..w] is a flag with a password.
 fn redactShortFlag(gpa: Allocator, out: *std.ArrayList(u8), input: []const u8, start: usize, w: usize) Allocator.Error!?usize {
     const word = input[start..w];
     if (word.len < 2 or word[0] != '-') return null;
@@ -729,12 +726,12 @@ fn redactShortFlag(gpa: Allocator, out: *std.ArrayList(u8), input: []const u8, s
                 if (f.form == .attached) continue;
                 v = w;
                 while (v < input.len and isSpace(input[v])) v += 1;
-                // The next flag is not a value.
+                // The next flag isn't a value.
                 if (v >= input.len or input[v] == '-') continue;
             } else if (long and input[w] == '=') {
                 v = w + 1;
             } else if (!long and f.form != .next) {
-                // -p'hunter2': the value starts with a byte that is no letter.
+                // -p'hunter2': the value doesn't start with a letter.
                 v = w;
             } else continue;
         } else if (!long and f.form != .next and std.mem.startsWith(u8, word, f.flag)) {
@@ -759,7 +756,7 @@ fn maskFlagValue(gpa: Allocator, out: *std.ArrayList(u8), input: []const u8, sta
     const end = secretEnd(input, v, outer, "");
     if (end == v) return null;
 
-    // The text without the quotes, when one pair goes around all of it.
+    // Drop the quotes when one pair goes around all of it.
     var from = v;
     var to = end;
     var q: u8 = 0;
@@ -772,7 +769,7 @@ fn maskFlagValue(gpa: Allocator, out: *std.ArrayList(u8), input: []const u8, sta
     if (body.len == 0) return null;
 
     if (!userpass) {
-        // A text in '...' is the password itself, also when it starts with "$".
+        // Text in '...' is the password itself, even when it starts with "$".
         if (q != '\'' and isVarRef(body)) return null;
         try out.appendSlice(gpa, input[start..from]);
         try out.appendSlice(gpa, mask);
@@ -794,8 +791,8 @@ fn maskFlagValue(gpa: Allocator, out: *std.ArrayList(u8), input: []const u8, sta
     return to;
 }
 
-/// The word input[start..w] is a secret name. Hide the value after it.
-/// Returns where to continue, or null when no value follows.
+/// input[start..w] is a secret name, so hide the value after it.
+/// Returns where to continue, or null when there's no value.
 fn redactAfterName(
     gpa: Allocator,
     out: *std.ArrayList(u8),
@@ -823,7 +820,7 @@ fn redactAfterName(
 
     const Sep = enum { equals, colon, space };
     var sep: Sep = undefined;
-    // "=>" is how PHP, Ruby and Perl write a setting. Only a text in quotes counts there.
+    // PHP, Ruby and Perl write settings with "=>". Only text in quotes counts there.
     var arrow = false;
     const rest = input[j..];
     if (rest[0] == '>' and !json_key and !space_before and start > 0 and input[start - 1] == '<') {
@@ -852,7 +849,7 @@ fn redactAfterName(
         sep = if (rest[0] == '=') .equals else .colon;
         j += 1;
     } else if (space_before and !json_key) {
-        // "tool fix-token-refresh origin/main": a name like that is a word, not a setting.
+        // In "tool fix-token-refresh origin/main" the name is just a word.
         if (!name.last) return null;
         // netrc: "login bob password hunter2"
         const netrc = std.ascii.eqlIgnoreCase(word, "password") and lineHas(input, start, "login ");
@@ -901,7 +898,7 @@ fn redactAfterName(
 
     if (isQuote(input[j])) {
         const q = input[j];
-        // A quoted value can go over more lines. One that never closes ends with its line.
+        // A quoted value can have more lines. If it never closes, stop at the end of its line.
         const close = quoteEnd(input, j, input.len) orelse {
             try out.appendSlice(gpa, input[start .. j + 1]);
             try out.appendSlice(gpa, mask);
@@ -909,7 +906,7 @@ fn redactAfterName(
         };
         const value = input[j + 1 .. close];
         if (value.len == 0) return null;
-        // More pieces of the same word: 'ab'\''cd', "ab"'cd'. JSON has no such thing.
+        // The word can have more parts: 'ab'\''cd', "ab"'cd'. JSON doesn't have that.
         var end = close + 1;
         if (!json_key and end < input.len and (isQuote(input[end]) or input[end] == '\\' or std.ascii.isAlphanumeric(input[end]))) {
             end = secretEnd(input, end, outer, "");
@@ -919,7 +916,7 @@ fn redactAfterName(
             try out.appendSlice(gpa, mask);
             return end;
         }
-        // "$NAME" in double quotes is filled in by a shell: PASSWORD="$DB_PASS".
+        // The shell expands "$NAME" in double quotes: PASSWORD="$DB_PASS".
         // In '...', in JSON and in a config line the text is the secret itself.
         const braces = value.len > 1 and (value[1] == '{' or value[1] == '(');
         const shell = !json_key and sep != .colon and !spaced;
@@ -933,7 +930,7 @@ fn redactAfterName(
     }
     if (arrow) return null;
 
-    // "?token=abc&page=2": in a URL the next "&" ends the value.
+    // In a URL the next "&" ends the value: "?token=abc&page=2".
     const in_query = start > 0 and (input[start - 1] == '?' or input[start - 1] == '&');
     const end = secretEnd(input, j, outer, if (in_query) "&#" else "");
     const value = input[j..end];
@@ -943,23 +940,23 @@ fn redactAfterName(
         ';', '&', '|', '<', '>', ')' => return null,
         else => {},
     }
-    // After a colon only "${NAME}" is a reference. YAML does not fill in "$name".
+    // After a colon only "${NAME}" is a reference. YAML doesn't expand "$name".
     if (isVarRef(value) and !(sep == .colon and value[1] != '{' and value[1] != '(')) return null;
-    // The next flag is not a value.
+    // The next flag isn't a value.
     if (sep == .space and value[0] == '-') return null;
     var lower_buf: [16]u8 = undefined;
     const bare = std.mem.trimEnd(u8, value, ",");
     if (bare.len <= lower_buf.len and inList(&plain_values, std.ascii.lowerString(&lower_buf, bare))) return null;
-    // Code and lists, not a stored secret: getToken(), os.environ[...], "tokens: [".
-    // "NAME=value" with no space and a flag value are always text.
+    // Skip code and lists: getToken(), os.environ[...], "tokens: [".
+    // "NAME=value" without spaces and flag values are always text.
     if (sep == .colon or (sep == .equals and spaced)) {
         if (value[0] == '[' or value[0] == '{' or value[0] == '(') return null;
         if (looksLikeCode(input, j, end)) return null;
     }
     switch (sep) {
         .colon => {
-            // Prose and error messages: "Unexpected token: punc (})". A real value ends the line,
-            // or ends the quotes it is in: -H "X-Token: abc". A name with more parts is never prose.
+            // Skip normal text like "Unexpected token: punc (})". A real value ends the line, or the
+            // quotes around it: -H "X-Token: abc". Normal text never has a name with more parts.
             const whole = lastOnLine(input, end) or (outer != 0 and end < input.len and input[end] == outer);
             if (!whole and !(name.multi and name.last)) return null;
         },

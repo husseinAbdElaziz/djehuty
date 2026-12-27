@@ -1,25 +1,24 @@
-//! Remove bytes that can drive a terminal or hide what a command says.
-//! Everything that comes from a model or a server goes through here before it is shown.
+//! Removes bytes that can control a terminal or hide what a command says.
+//! Everything from a model or a server goes through here before we show it.
 //!
-//! Removed: control bytes (ESC, BEL, CR ...), the 8-bit controls U+0080..U+009F,
-//! the "reverse the text direction" marks U+202A..U+202E and U+2066..U+2069,
-//! and every byte that is not part of a real letter (broken UTF-8).
+//! It removes control bytes (ESC, BEL, CR ...), the 8-bit controls U+0080..U+009F,
+//! the text direction marks U+202A..U+202E and U+2066..U+2069, and broken UTF-8.
 
 const std = @import("std");
 
 /// What to do with the bytes at s[i].
 const Step = union(enum) {
-    /// Good text: write this many bytes.
+    /// Write this many bytes.
     keep: usize,
-    /// Leave this many bytes out.
+    /// Skip this many bytes.
     drop: usize,
-    /// The text ends in the middle of a letter. More bytes are needed to tell.
+    /// The text ends in the middle of a letter, so we need more bytes.
     more,
 };
 
-/// Look at one letter. A letter can take up to four bytes.
-/// Bytes that form no letter are dropped. So what is left of one dropped letter
-/// can never join the bytes next to it into a new control letter.
+/// Looks at one letter, which can have up to four bytes.
+/// Drops bytes that aren't a letter, so what's left of one dropped letter can't join
+/// the bytes next to it into a new control letter.
 fn step(s: []const u8, i: usize) Step {
     const c = s[i];
     if (c < 0x80) {
@@ -39,7 +38,7 @@ fn step(s: []const u8, i: usize) Step {
     return if (bad) .{ .drop = len } else .{ .keep = len };
 }
 
-/// For text that arrives in pieces. A letter may be cut between two pieces.
+/// For text that arrives in pieces, where a letter can be split between two of them.
 pub const Filter = struct {
     pending: [3]u8 = undefined,
     pending_len: usize = 0,
@@ -63,7 +62,7 @@ pub const Filter = struct {
                     try out.writeAll(joined[0..n]);
                     try self.feed(joined[n..have], out);
                 },
-                // The first byte is bad: look at the others again.
+                // Only the first byte is bad, so look at the others again.
                 .drop => |n| try self.feed(joined[n..have], out),
             }
         }
@@ -85,15 +84,14 @@ pub const Filter = struct {
         }
     }
 
-    /// Call at the end. A letter that never finished is left out.
+    /// Call at the end. Drops a letter that never finished.
     pub fn finish(self: *Filter, out: *std.Io.Writer) std.Io.Writer.Error!void {
         _ = out;
         self.pending_len = 0;
     }
 };
 
-/// The start of `text`, at most `max` bytes long.
-/// A letter that takes several bytes is never cut in half.
+/// The first `max` bytes of `text`, without cutting a letter in half.
 pub fn cut(text: []const u8, max: usize) []const u8 {
     if (text.len <= max) return text;
     var end = max;
@@ -102,13 +100,13 @@ pub fn cut(text: []const u8, max: usize) []const u8 {
     return text[0..end];
 }
 
-/// Clean a whole text in place. Returns the kept part of `buf`.
+/// Returns the part of `buf` that was kept.
 pub fn inPlace(buf: []u8) []u8 {
     var w: usize = 0;
     var i: usize = 0;
     while (i < buf.len) {
         switch (step(buf, i)) {
-            // The text ends inside a letter: the rest is left out.
+            // The text ends in the middle of a letter, so drop the rest.
             .more => break,
             .keep => |n| {
                 std.mem.copyForwards(u8, buf[w..][0..n], buf[i..][0..n]);
