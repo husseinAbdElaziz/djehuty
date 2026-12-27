@@ -97,6 +97,8 @@ try {
     Set-PSReadLineOption -PredictionViewStyle ListView -ErrorAction Ignore
     if ((Get-PSReadLineOption).PredictionViewStyle -eq 'ListView') {
         Check 'the list has more rows' ((Ask 'git st').Count -gt 1) (Ask 'git st')
+        # git answers in the background, and the first time can be slow.
+        for ($i = 0; $i -lt 30 -and (Ask 'git add ') -notcontains "git add my$tick notes.md"; $i++) { Start-Sleep -Milliseconds 100 }
         Check 'git add lists changed files' ((Ask 'git add ') -contains "git add my$tick notes.md") (Ask 'git add ')
     }
 
@@ -107,6 +109,8 @@ try {
     Check ('an answer takes {0:n1} ms' -f $ms) ($ms -lt 10)
 
     'daemon'
+    # This waits forever when the daemon keeps our output open.
+    Check 'the output of a restart can be read' ((djehuty daemon restart) -eq 'Restarted.')
     Check 'it stops' ((djehuty daemon stop) -eq 'Stopped.')
     $null = Ran 'echo after the stop'
     $p.Wait()

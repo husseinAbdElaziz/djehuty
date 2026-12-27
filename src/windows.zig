@@ -70,6 +70,31 @@ pub fn setEnv(comptime name: []const u8, comptime value: []const u8) void {
     _ = SetEnvironmentVariableW(w(name), w(value));
 }
 
+/// Starts the daemon without our console and our open files.
+/// With the console, Ctrl-C in that window would stop the daemon too. With the files,
+/// a program that reads our output would wait until the daemon ends.
+pub fn startDaemon(program: []const u8) error{NotStarted}!void {
+    const w = std.os.windows;
+    var name: [Io.Dir.max_path_bytes]u16 = undefined;
+    if (program.len >= name.len) return error.NotStarted;
+    const n = std.unicode.wtf8ToWtf16Le(&name, program) catch return error.NotStarted;
+    name[n] = 0;
+    var startup = std.mem.zeroes(w.STARTUPINFOW);
+    startup.cb = @sizeOf(w.STARTUPINFOW);
+    // Without this it still gets our input and output.
+    startup.dwFlags = w.STARTF_USESTDHANDLES;
+    startup.hStdInput = w.INVALID_HANDLE_VALUE;
+    startup.hStdOutput = w.INVALID_HANDLE_VALUE;
+    startup.hStdError = w.INVALID_HANDLE_VALUE;
+    var process: w.PROCESS.INFORMATION = undefined;
+    // Windows writes into this text, so it can't be a constant.
+    var line = std.unicode.utf8ToUtf16LeStringLiteral("djehuty daemon run --detach").*;
+    const started = w.kernel32.CreateProcessW(name[0..n :0], &line, null, null, .FALSE, .{ .create_no_window = true }, null, null, &startup, &process);
+    if (!started.toBool()) return error.NotStarted;
+    w.CloseHandle(process.hThread);
+    w.CloseHandle(process.hProcess);
+}
+
 /// The full path of a program in PATH, or null.
 /// Windows also looks in the current folder, and that can be someone else's code.
 pub fn findProgram(arena: Allocator, io: Io, env: *const EnvMap, name: []const u8) Allocator.Error!?[]const u8 {

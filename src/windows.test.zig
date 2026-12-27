@@ -12,6 +12,9 @@ const powershell = @import("cli/powershell.zig");
 const specs = @import("specs.zig");
 const words = @import("menu/shell_words.zig");
 const Checker = @import("daemon/check.zig").Checker;
+const Daemon = @import("daemon.zig").Daemon;
+const plugin = @import("plugin.zig");
+const store = @import("daemon/store.zig");
 const CommandIndex = menu.CommandIndex;
 const Paths = @import("paths.zig").Paths;
 
@@ -175,4 +178,55 @@ test "a unix socket works on Windows" {
     var rbuf: [64]u8 = undefined;
     var r = stream.reader(io, &rbuf);
     try testing.expectEqualStrings("hello", (try r.interface.takeDelimiter('\n')).?);
+}
+
+test "the daemon keeps its history after a restart" {
+    if (!platform.is_windows) return error.SkipZigTest;
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = platform.plainSlashes(try tmp.dir.realPathFileAlloc(io, ".", arena));
+    var env = std.process.Environ.Map.init(arena);
+    try env.put("USERPROFILE", root);
+    const paths = try Paths.init(arena, &env);
+    const cfg: @import("config.zig").Config = .{};
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "ps.txt", .data = "docker compose up -d\r\nlogin --password hunter22222\r\n" });
+    // Twice, because the first start makes the files.
+    for (0..2) |round| {
+        try paths.makeStateDir(io);
+        try plugin.write(io, &paths, gpa);
+        try plugin.writeOne(io, paths.zsh_histfile, try std.fmt.allocPrint(arena, "{s}/ps.txt", .{root}), gpa);
+        var d: Daemon = .{
+            .gpa = gpa,
+            .io = io,
+            .env = &env,
+            .paths = &paths,
+            .cfg = &cfg,
+            .engine = @import("llm.zig").Engine.init(gpa, io, &env, &cfg),
+            .history = @import("history.zig").History.init(gpa),
+            .fs = .{ .gpa = gpa },
+            .started = Io.Clock.awake.now(io),
+        };
+        defer d.engine.deinit();
+        defer d.history.deinit();
+        defer d.sessions.deinit(gpa);
+        defer d.stats.deinit(gpa);
+        try store.loadHistory(&d);
+        defer d.history_file.?.close(io);
+        // The line with the password isn't imported.
+        try testing.expectEqual(1 + round * 2, d.history.entries.items.len);
+        try store.onExecuted(&d, "0", root, "zig build", "7");
+        try store.onExecuted(&d, "0", root, if (round == 0) "zig fmt src" else "echo last", "7");
+        try @import("daemon/counts.zig").onCounts(&d, "9", "history:1:5");
+    }
+    const text = try Io.Dir.cwd().readFileAlloc(io, paths.history_file, arena, .limited(4096));
+    // The second start added its lines at the end.
+    try testing.expectEqual(4, std.mem.count(u8, text, "\n"));
+    try testing.expect(std.mem.indexOf(u8, text, "echo last").? > std.mem.indexOf(u8, text, "zig fmt src").?);
+    try Io.Dir.cwd().access(io, paths.stats_file, .{});
 }

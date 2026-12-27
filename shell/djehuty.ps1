@@ -290,7 +290,7 @@ namespace Djehuty
             Move-Item -LiteralPath $new $dll -Force -ErrorAction Ignore
         }
         Add-Type -LiteralPath $dll
-        $global:_dj.Predictor = [Djehuty.Predictor]::new($global:_dj.Program, "$dir/daemon.sock",
+        $global:_dj.Predictor = [Djehuty.Predictor]::new($global:_dj.Program, [IO.Path]::GetFullPath("$dir/daemon.sock"),
             (Get-PSReadLineOption).HistorySavePath, [Microsoft.PowerShell.PSConsoleReadLine])
         [System.Management.Automation.Subsystem.SubsystemManager]::RegisterSubsystem(
             [System.Management.Automation.Subsystem.SubsystemKind]::CommandPredictor, $global:_dj.Predictor)

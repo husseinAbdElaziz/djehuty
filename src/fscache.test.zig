@@ -88,6 +88,8 @@ test "a folder listing sees new files" {
     try testing.expect(has(first, "sub", true));
     try testing.expect(first.ptr == (try f.dir("")).?.ptr);
 
+    // The change time only moves every 16 ms on Windows.
+    try testing.io.sleep(.fromMilliseconds(50), .awake);
     try f.write("c.txt", "x");
     const second = (try f.dir("")).?;
     try testing.expectEqual(@as(usize, 3), second.len);

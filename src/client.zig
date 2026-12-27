@@ -6,6 +6,7 @@ const net = Io.net;
 const Allocator = std.mem.Allocator;
 const timeout = @import("timeout.zig");
 const owner = @import("owner.zig");
+const platform = @import("platform.zig");
 
 pub const Error = error{ NotRunning, Timeout, BadReply, OutOfMemory, Canceled };
 
@@ -70,12 +71,16 @@ pub fn isRunning(gpa: Allocator, io: Io, socket: []const u8) bool {
 pub fn start(gpa: Allocator, io: Io, socket: []const u8) !void {
     var buf: [Io.Dir.max_path_bytes]u8 = undefined;
     const self = buf[0..try std.process.executablePath(io, &buf)];
-    _ = try std.process.spawn(io, .{
-        .argv = &.{ self, "daemon", "run", "--detach" },
-        .stdin = .ignore,
-        .stdout = .ignore,
-        .stderr = .ignore,
-    });
+    if (platform.is_windows) {
+        try @import("windows.zig").startDaemon(self);
+    } else {
+        _ = try std.process.spawn(io, .{
+            .argv = &.{ self, "daemon", "run", "--detach" },
+            .stdin = .ignore,
+            .stdout = .ignore,
+            .stderr = .ignore,
+        });
+    }
     // The old daemon can take 2 seconds to exit, and the new one waits for it.
     var waited: usize = 0;
     while (waited < 70) : (waited += 1) {

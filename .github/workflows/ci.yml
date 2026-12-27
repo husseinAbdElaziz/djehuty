@@ -63,9 +63,13 @@ jobs:
           version: 0.17.1
       - name: Unit tests
         run: zig build test --summary all
+      # These also run when a unit test fails, so one run shows every problem.
       - name: Build
+        if: ${{ !cancelled() }}
         run: zig build
       - name: End-to-end tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
         run: pwsh -NoProfile -File test/e2e.ps1 zig-out/bin/djehuty.exe
 
   windows-archives:
