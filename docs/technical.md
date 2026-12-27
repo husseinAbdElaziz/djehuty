@@ -475,7 +475,14 @@ djehuty init
 
 This takes about a minute and installs into `~/.local/bin`. If the script says that `~/.local/bin` isn't on your `PATH`, add the line it prints to your shell start file and open a new terminal.
 
-On Windows, run `zig build -Doptimize=safe` in Git Bash instead of the script. The program is `zig-out\bin\djehuty.exe`. A build for Windows downloads PowerShell 7.4.0 into `.zig-cache` the first time (up to 110 MB), because it compiles the C# part of the plugin.
+On Windows you need Zig and Git. Run this in the `djehuty` folder:
+
+```powershell
+winget install zig.zig --version 0.17.1
+powershell -ExecutionPolicy Bypass -File scripts\install-local.ps1
+```
+
+It installs into the same folder as the [install script](#windows), and sets up your `PATH` and PowerShell too. A build for Windows downloads PowerShell 7.4.0 into `.zig-cache` the first time (up to 110 MB), because it compiles the C# part of the plugin.
 
 | Option | How |
 | --- | --- |
@@ -631,7 +638,7 @@ Run `djehuty doctor` first. It checks the setup and tells you what is wrong.
 3. Delete the Djehuty line from your shell start file: `~/.zshrc`, `~/.bashrc` or `~/.bash_profile`.
 4. Delete `~/.config/djehuty` and `~/.local/state/djehuty`.
 
-On Windows, stop the daemon, delete the Djehuty lines from `$PROFILE`, and close PowerShell. Then delete `djehuty` in `%LOCALAPPDATA%\Programs`, `%LOCALAPPDATA%` and `%APPDATA%`, and take the `Programs\djehuty` folder out of your `PATH`.
+On Windows, stop the daemon, delete the Djehuty lines from `$PROFILE`, and close PowerShell. Then delete `djehuty` in `%LOCALAPPDATA%\Programs`, `%LOCALAPPDATA%` and `%APPDATA%`, and take the `Programs\djehuty` folder out of your `PATH`. If you have the source, `scripts\install-local.ps1 -Uninstall` removes the program and the `PATH` entry.
 
 ## Limitations
 
