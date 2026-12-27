@@ -362,7 +362,7 @@ Measured on an Apple Silicon Mac.
 | The shell draws an answer with a 40-row menu | About 0.6 ms |
 | Loading the plugin in a new shell | About 4 ms |
 
-`zig build bench -Doptimize=fast` checks these numbers. It fails when p99 exceeds 10 ms, or the plugin load exceeds 5 ms. CI runs the same check on the release build on every change.
+`zig build bench -Doptimize=fast` checks these numbers. It fails when p99 exceeds 10 ms, or the plugin load exceeds 5 ms. CI doesn't run it, because the Intel Mac there is too slow for the load limit. Run it on your Mac before a release.
 
 `PATH` and `git status` are read in the background. The model is asked only after you pause typing for 350 ms, and nothing else waits for it.
 

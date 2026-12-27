@@ -34,9 +34,6 @@ jobs:
         run: zig build e2e
       - name: Universal release build
         run: scripts/release.sh ci macos
-      # On the same build that users get.
-      - name: Speed limits
-        run: zsh test/bench.zsh dist/djehuty-ci-macos-universal/djehuty
 
   # The same tests on Linux.
   test-linux:
