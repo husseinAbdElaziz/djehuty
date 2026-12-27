@@ -69,13 +69,6 @@ param([string] $Program)
         [Environment]::SetEnvironmentVariable('DJEHUTY_NONE', [NullString]::Value, 'User')
     }
 
-    # The setup makes this file, so it's here when this was an update.
-    if (Test-Path "$env:LOCALAPPDATA\djehuty\plugin.ps1") {
-        # Writes the new plugin, so the next window already has it.
-        $null = & $exe init powershell
-        Write-Host "Open a new PowerShell 7 window (pwsh) to use it."
-        return
-    }
     # Windows comes with PowerShell 5.1, and djehuty needs the new one.
     if (-not (Get-Command pwsh -ErrorAction Ignore) -and (Get-Command winget -ErrorAction Ignore)) {
         if ((Read-Host 'Djehuty needs PowerShell 7. Install it now? [Y/n]') -notmatch '^n') {
@@ -84,7 +77,17 @@ param([string] $Program)
             $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
         }
     }
+    if ((Get-Command pwsh -ErrorAction Ignore) -and ((& $exe doctor) -match '^shell +loaded')) {
+        # Already set up, so this was an update. This writes the new plugin.
+        $null = & $exe init powershell
+    } else {
+        Write-Host ''
+        & $exe init
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "It's installed, but not set up yet. Open a new terminal and run: djehuty init"
+            return
+        }
+    }
     Write-Host ''
-    & $exe init
-    if ($LASTEXITCODE -ne 0) { Write-Host "It's installed, but not set up yet. Open a new terminal and run: djehuty init" }
+    Write-Host 'Djehuty works only in PowerShell 7, not in the old 5.1. To open it, type: pwsh'
 }
