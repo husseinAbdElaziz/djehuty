@@ -457,7 +457,7 @@ cp djehuty-$V-linux-$A/djehuty ~/.local/bin/
 djehuty init
 ```
 
-On Windows, take `djehuty-<version>-windows-x86_64.zip` (or `-aarch64.zip` for ARM), put `djehuty.exe` in a folder of your choice and run `djehuty init` there.
+On Windows, take `djehuty-<version>-windows-x86_64.zip` (or `-aarch64.zip` for ARM), put `djehuty.exe` in a folder of your choice and run `.\djehuty init` there.
 
 ### From source
 
@@ -503,19 +503,15 @@ Tested on Debian 13 with zsh 5.9 and bash 5.2.
 
 Djehuty works in PowerShell 7.4 or newer, on Windows 10 and 11 (x86_64 and ARM64). It's new, so please [open an issue](https://github.com/husseinAbdElaziz/djehuty/issues) if something breaks.
 
-The PowerShell that comes with Windows is 5.1, and it can't show suggestions from a plugin. Install the new one next to it:
-
-```powershell
-winget install Microsoft.PowerShell
-```
-
-Then open PowerShell 7 and install Djehuty:
+Install it from any PowerShell window:
 
 ```powershell
 irm https://raw.githubusercontent.com/husseinAbdElaziz/djehuty/main/scripts/install.ps1 | iex
 ```
 
-This puts `djehuty.exe` in `%LOCALAPPDATA%\Programs\djehuty`, and `djehuty init` adds a line to your `$PROFILE`. To set it up by hand, add this at the end of that file:
+The PowerShell that comes with Windows is 5.1, and it can't show suggestions from a plugin. If you don't have PowerShell 7, the script asks to install it next to the old one, with `winget`. Then use Djehuty in a PowerShell 7 window.
+
+This puts `djehuty.exe` in `%LOCALAPPDATA%\Programs\djehuty` and adds that folder to your `PATH`. `djehuty init` adds a line to your `$PROFILE`. To set it up by hand, add this at the end of that file:
 
 ```powershell
 djehuty init powershell | Out-String | Invoke-Expression
@@ -635,7 +631,7 @@ Run `djehuty doctor` first. It checks the setup and tells you what is wrong.
 3. Delete the Djehuty line from your shell start file: `~/.zshrc`, `~/.bashrc` or `~/.bash_profile`.
 4. Delete `~/.config/djehuty` and `~/.local/state/djehuty`.
 
-On Windows, stop the daemon, delete the Djehuty lines from `$PROFILE`, and close PowerShell. Then delete `djehuty` in `%LOCALAPPDATA%\Programs`, `%LOCALAPPDATA%` and `%APPDATA%`.
+On Windows, stop the daemon, delete the Djehuty lines from `$PROFILE`, and close PowerShell. Then delete `djehuty` in `%LOCALAPPDATA%\Programs`, `%LOCALAPPDATA%` and `%APPDATA%`, and take the `Programs\djehuty` folder out of your `PATH`.
 
 ## Limitations
 
