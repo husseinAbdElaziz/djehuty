@@ -54,12 +54,30 @@
     }
     Write-Host "Installed: $(& $exe version) in $dir"
 
+    # Add it to PATH, so every new terminal finds djehuty.
+    if ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' -notcontains $dir) {
+        # Read it raw, so names like %USERPROFILE% stay in it.
+        $path = (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+        $path = (@(($path -split ';') -ne '') + $dir) -join ';'
+        Set-ItemProperty HKCU:\Environment Path $path -Type ExpandString
+        # This changes nothing, but it tells Windows to read PATH again.
+        [Environment]::SetEnvironmentVariable('DJEHUTY_NONE', [NullString]::Value, 'User')
+    }
+
     # The setup makes this file, so it's here when this was an update.
     if (Test-Path "$env:LOCALAPPDATA\djehuty\plugin.ps1") {
         Write-Host "Open a new PowerShell 7 window (pwsh) to use it."
         return
     }
+    # Windows comes with PowerShell 5.1, and djehuty needs the new one.
+    if (-not (Get-Command pwsh -ErrorAction Ignore) -and (Get-Command winget -ErrorAction Ignore)) {
+        if ((Read-Host 'Djehuty needs PowerShell 7. Install it now? [Y/n]') -notmatch '^n') {
+            winget install --id Microsoft.PowerShell --source winget
+            # This window still has the old PATH, so the setup can't find pwsh without this.
+            $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+        }
+    }
     Write-Host ''
     & $exe init
-    if ($LASTEXITCODE -ne 0) { Write-Host "It's installed, but not set up yet. The setup command is: & '$exe' init" }
+    if ($LASTEXITCODE -ne 0) { Write-Host "It's installed, but not set up yet. Open a new terminal and run: djehuty init" }
 }
