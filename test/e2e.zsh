@@ -511,7 +511,7 @@ counts=$(<$T/st/djehuty/stats.tsv)
 [[ $counts == *$'\t'next:<1->:<1->:<23->$'\t'* ]] && ok "a taken suggestion is counted" || bad "a taken suggestion is counted" $counts
 hasnt "the counts hold numbers, not commands" "$counts" "step"
 has "stats shows what was typed for the user" "$($DJ stats 1 2>&1)" "next command"
-has "stats says no when asked for too many days" "$($DJ stats 1000 2>&1)" "not a number of days"
+has "stats says no when asked for too many days" "$($DJ stats 1000 2>&1)" "isn't a number of days"
 # The last line with one word changed ends the same way.
 send $'print reuse-one --with $((40+2))\n'
 wait_for "reuse-one --with 42" 3
