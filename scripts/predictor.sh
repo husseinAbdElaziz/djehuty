@@ -37,11 +37,17 @@ if [ ! -d "$dir" ]; then
   [ "${got%% *}" = "$want" ] || { echo "predictor.sh: the checksum of $file doesn't match" >&2; exit 1; }
   mkdir "$tmp/new"
   case $file in
-    *.zip) unzip -q "$tmp/$file" -d "$tmp/new" ;;
+    # The tar of Windows opens a zip. Git Bash has another tar, and that one can't.
+    *.zip) "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf "$tmp/$file" -C "$tmp/new" ;;
     *) tar -xzf "$tmp/$file" -C "$tmp/new" && chmod +x "$tmp/new/pwsh" ;;
   esac
   # Two builds can run at the same time, and the other one can be faster.
-  mv "$tmp/new" "$dir" 2>/dev/null || [ -d "$dir" ]
+  # Windows refuses the move while an antivirus reads the new files, so try again.
+  for wait in 1 2 4 8 0; do
+    mv "$tmp/new" "$dir" 2>/dev/null || [ -d "$dir" ] && break
+    sleep "$wait"
+  done
+  [ -d "$dir" ] || { echo "predictor.sh: can't make $dir" >&2; exit 1; }
 fi
 
 # Its own home, so it doesn't write into yours.
@@ -49,5 +55,5 @@ HOME=$tmp POWERSHELL_TELEMETRY_OPTOUT=1 POWERSHELL_UPDATECHECK=Off DOTNET_SYSTEM
   "$dir/pwsh" -NoLogo -NoProfile -NonInteractive -Command '
     $ErrorActionPreference = "Stop"
     Add-Type -TypeDefinition (Get-Content -Raw -LiteralPath $env:SOURCE) -OutputType Library `
-      -OutputAssembly ([IO.Path]::GetFullPath($env:OUT)) -CompilerOptions "/optimize+"
+      -OutputAssembly ([IO.Path]::GetFullPath($env:OUT)) -CompilerOptions "-optimize+"
   ' </dev/null
