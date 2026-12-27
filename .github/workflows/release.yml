@@ -11,7 +11,8 @@ permissions:
 
 jobs:
   macos:
-    runs-on: macos-26
+    # Often there's no free arm64 Mac. This one is Intel, and it builds for both chips.
+    runs-on: macos-26-intel
     # Stop a run that hangs.
     timeout-minutes: 20
     steps:
