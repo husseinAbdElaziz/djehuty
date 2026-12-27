@@ -3,6 +3,7 @@
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const EnvMap = std.process.Environ.Map;
 const posix = std.posix;
 
 const Daemon = @import("../daemon.zig").Daemon;
@@ -60,6 +61,14 @@ const Line = struct {
     session: []const u8,
 };
 
+/// HISTFILE from the zsh plugin, or null when it isn't the full history.
+/// The macOS Terminal gives each tab its own small file, which ends with "historynew".
+pub fn zshHistfile(env: *const EnvMap) ?[]const u8 {
+    const path = env.get("HISTFILE") orelse return null;
+    if (path.len == 0 or std.mem.endsWith(u8, path, ".historynew")) return null;
+    return path;
+}
+
 pub fn loadHistory(d: *Daemon) !void {
     const io = d.io;
     const gpa = d.gpa;
@@ -96,20 +105,24 @@ pub fn loadHistory(d: *Daemon) !void {
 
     // Load the shell's own history first, it goes further back.
     // Skip the runs that our file has too, so nothing counts twice.
-    var path_buf: [Io.Dir.max_path_bytes]u8 = undefined;
-    const histfile: []const u8 = d.env.get("HISTFILE") orelse "";
-    const zsh_file = if (histfile.len > 0)
-        histfile
-    else
-        std.fmt.bufPrint(&path_buf, "{s}/.zsh_history", .{d.paths.home}) catch "";
+    // Without a path from a plugin, use the one we saved.
+    var bash_buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const bash_file: []const u8 = d.env.get("DJEHUTY_BASH_HISTFILE") orelse
+        cwd.readFile(io, d.paths.bash_histfile, &bash_buf) catch "";
+    var zsh_buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const zsh_file: []const u8 = given: {
+        // With "export HISTFILE" in bash, HISTFILE is the bash file.
+        if (zshHistfile(d.env)) |path| if (!std.mem.eql(u8, path, bash_file)) break :given path;
+        const saved = cwd.readFile(io, d.paths.zsh_histfile, &zsh_buf) catch "";
+        if (saved.len > 0) break :given saved;
+        break :given std.fmt.bufPrint(&zsh_buf, "{s}/.zsh_history", .{d.paths.home}) catch "";
+    };
     if (zsh_file.len > 0) {
         if (readTail(io, gpa, zsh_file, max_bytes)) |zsh| {
             defer gpa.free(zsh.text);
             try d.history.importZsh(zsh.text, &counts);
         } else |_| {}
     }
-    // Only the bash plugin sets this.
-    const bash_file: []const u8 = d.env.get("DJEHUTY_BASH_HISTFILE") orelse "";
     if (std.fs.path.isAbsolute(bash_file) and !std.mem.eql(u8, bash_file, zsh_file)) {
         if (readTail(io, gpa, bash_file, max_bytes)) |bash| {
             defer gpa.free(bash.text);

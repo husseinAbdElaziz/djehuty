@@ -26,7 +26,8 @@ pub fn write(io: Io, paths: *const Paths, gpa: Allocator) !void {
     for (std.enums.values(Shell)) |shell| try writeOne(io, paths.pluginFile(shell), script(shell), gpa);
 }
 
-fn writeOne(io: Io, path: []const u8, text: []const u8, gpa: Allocator) !void {
+/// Writes only when the text changed.
+pub fn writeOne(io: Io, path: []const u8, text: []const u8, gpa: Allocator) !void {
     const cwd = Io.Dir.cwd();
     if (cwd.readFileAlloc(io, path, gpa, .limited(1 << 20))) |current| {
         defer gpa.free(current);

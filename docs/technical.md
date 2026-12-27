@@ -38,7 +38,7 @@ The zsh plugin asks the daemon over a Unix socket on every key press, so no proc
 
 Those two commands and Ctrl-G get their text through a pipe, so other users can't see it in `ps`.
 
-When the daemon starts, it imports your zsh history file. If bash started it, it also imports the bash history file. That way you get suggestions from the first minute.
+When the daemon starts, it imports your zsh history file. If you use bash, it also imports the bash history file. That way you get suggestions from the first minute.
 
 ### Files
 
@@ -46,6 +46,7 @@ When the daemon starts, it imports your zsh history file. If bash started it, it
 | --- | --- |
 | `~/.config/djehuty/config.yaml` | Your settings |
 | `~/.local/state/djehuty/history.tsv` | The commands Djehuty learned, each with its folder |
+| `~/.local/state/djehuty/zsh.histfile` and `bash.histfile` | Where your zsh and bash history files are |
 | `~/.local/state/djehuty/stats.tsv` | Usage counts, one line per day, without any commands |
 | `~/.local/state/djehuty/daemon.sock` | The socket between the shell and the daemon |
 | `~/.local/state/djehuty/plugin.zsh` | The zsh plugin |

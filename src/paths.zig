@@ -17,6 +17,9 @@ pub const Paths = struct {
     state_dir: []const u8,
     socket: []const u8,
     history_file: []const u8,
+    /// These hold the paths of the history files of zsh and bash. Only the plugins know them.
+    zsh_histfile: []const u8,
+    bash_histfile: []const u8,
     /// What the user accepted, per day. Only numbers.
     stats_file: []const u8,
     lock_file: []const u8,
@@ -56,6 +59,8 @@ pub const Paths = struct {
             .state_dir = state_dir,
             .socket = socket,
             .history_file = try join(arena, &.{ state_dir, "history.tsv" }),
+            .zsh_histfile = try join(arena, &.{ state_dir, "zsh.histfile" }),
+            .bash_histfile = try join(arena, &.{ state_dir, "bash.histfile" }),
             .stats_file = try join(arena, &.{ state_dir, "stats.tsv" }),
             .lock_file = try join(arena, &.{ state_dir, "daemon.lock" }),
             .plugin_file = try join(arena, &.{ state_dir, "plugin.zsh" }),

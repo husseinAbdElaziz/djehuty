@@ -21,6 +21,8 @@ test "default and xdg paths" {
     p = try Paths.init(arena, &env);
     try std.testing.expectEqualStrings("/cfg/djehuty/config.yaml", p.config_file);
     try std.testing.expectEqualStrings("/st/djehuty/history.tsv", p.history_file);
+    try std.testing.expectEqualStrings("/st/djehuty/zsh.histfile", p.zsh_histfile);
+    try std.testing.expectEqualStrings("/st/djehuty/bash.histfile", p.bash_histfile);
     try std.testing.expectEqualStrings("/tmp/x.sock", p.socket);
 
     // Relative paths are ignored.

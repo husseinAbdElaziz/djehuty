@@ -739,6 +739,20 @@ if zsocket $XDG_STATE_HOME/djehuty/daemon.sock; then
   exec {fd}>&-
 fi
 
+# Only the plugins know where the history files are. The daemon must find them after a restart too.
+print -r -- $'#1700000100\noldbash from-before' > $T/old_bash_hist
+print -r -- ': 1700000100:0;oldzsh from-before' > $T/old_zsh_hist
+DJEHUTY_BASH_HISTFILE=$T/old_bash_hist HISTFILE='' $DJ daemon start
+HISTFILE=$T/old_zsh_hist $DJ daemon start
+(unset HISTFILE; $DJ daemon restart >/dev/null)
+for name in bash zsh; do
+  out=$(print -rn -- "old$name fr" | $DJ fill 4242)
+  [[ $out == "om-before" ]] && ok "a restart keeps the $name history" || bad "a restart keeps the $name history" $out
+done
+# Back to the history file of these tests.
+$DJ daemon start
+$DJ daemon restart >/dev/null
+
 # Setup when the login shell is bash.
 BASH_RC=.bash_profile
 (( LINUX )) && BASH_RC=.bashrc

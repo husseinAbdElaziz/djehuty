@@ -6,6 +6,9 @@ const Io = std.Io;
 const build_options = @import("build_options");
 const client = @import("../client.zig");
 const daemon = @import("../daemon.zig");
+const plugin = @import("../plugin.zig");
+const Shell = @import("../shell.zig").Shell;
+const zshHistfile = @import("../daemon/store.zig").zshHistfile;
 const wire = @import("../wire.zig");
 const sanitize = @import("../sanitize.zig");
 const config_file = @import("config_file.zig");
@@ -49,6 +52,21 @@ fn stop(ctx: *const Ctx) !bool {
     return client.stop(ctx.gpa, ctx.io, ctx.paths.socket);
 }
 
+/// The plugins run "daemon start" and say where the history file is.
+/// We save that, so the daemon also finds the file after "daemon restart".
+fn rememberHistfiles(ctx: *const Ctx) !void {
+    if (ctx.env.get("DJEHUTY_BASH_HISTFILE")) |path| try remember(ctx, ctx.paths.bash_histfile, path);
+    // When you type "djehuty daemon start" in bash, HISTFILE is the bash file.
+    if (Shell.of(ctx.env) == .bash) return;
+    if (zshHistfile(ctx.env)) |path| try remember(ctx, ctx.paths.zsh_histfile, path);
+}
+
+fn remember(ctx: *const Ctx, file: []const u8, path: []const u8) !void {
+    if (!std.fs.path.isAbsolute(path)) return;
+    try ctx.paths.makeStateDir(ctx.io);
+    try plugin.writeOne(ctx.io, file, path, ctx.gpa);
+}
+
 pub fn daemonCmd(ctx: *const Ctx) !void {
     const action = ctx.action("status");
     if (eql(u8, action, "run")) {
@@ -63,6 +81,7 @@ pub fn daemonCmd(ctx: *const Ctx) !void {
             else => return ctx.fail("daemon stopped: {s}", .{@errorName(err)}),
         };
     } else if (eql(u8, action, "start")) {
+        rememberHistfiles(ctx) catch {};
         if (runningVersion(ctx)) |version| {
             if (eql(u8, version, build_options.version)) return;
             // This one is from before an upgrade, so replace it.

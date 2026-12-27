@@ -46,7 +46,7 @@ _dj_precmd() {
         # In the background, so the prompt doesn't wait. The ( ) hides the job number.
         # Piped, because other users can see the arguments of a program.
         # HISTFILE='' so a new daemon doesn't read the bash file as a zsh file.
-        ( builtin printf '%s' "$_DJ_NEW_TEXT" | DJEHUTY_BASH_HISTFILE=${HISTFILE-} HISTFILE='' command djehuty record "$code" "$_DJ_PWD" "$$" >/dev/null 2>&1 & )
+        ( builtin printf '%s' "$_DJ_NEW_TEXT" | HISTFILE='' command djehuty record "$code" "$_DJ_PWD" "$$" >/dev/null 2>&1 & )
       fi
     else
       # bash didn't keep this line (leading space, a repeat, or HISTIGNORE),
@@ -172,7 +172,8 @@ if shopt -q promptvars; then
   PROMPT_COMMAND="_dj_precmd${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
 fi
 
-# Start the daemon. Does nothing when one is running.
+# Start the daemon, and tell it where the bash history is.
+# When one is running, this only saves the path.
 ( DJEHUTY_BASH_HISTFILE=${HISTFILE-} HISTFILE='' command djehuty daemon start >/dev/null 2>&1 & )
 
 fi
