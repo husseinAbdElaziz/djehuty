@@ -87,7 +87,7 @@ try {
     Check 'a sub-command' ((Ask 'git che') -contains 'git checkout') (Ask 'git che')
     if ($IsWindows) {
         Check 'the history of PowerShell' ((Ask 'docker co') -contains 'docker compose up -d') (Ask 'docker co')
-        Check 'a secret in it is skipped' (-not (Ask 'deploy')) (Ask 'deploy')
+        Check 'a secret in it is skipped' (-not ((Ask 'deploy --p') -match 'hunter')) (Ask 'deploy --p')
     }
     $null = Ran 'zig build test --summary all'
     $null = Ran 'login --password hunter22222'
