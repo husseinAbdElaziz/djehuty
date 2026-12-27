@@ -17,7 +17,8 @@ concurrency:
 
 jobs:
   test:
-    runs-on: macos-26
+    # Intel, because often there's no free arm64 Mac.
+    runs-on: macos-26-intel
     # Stop a run that hangs.
     timeout-minutes: 20
     steps:
