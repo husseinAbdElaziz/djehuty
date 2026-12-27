@@ -13,6 +13,7 @@ extern "kernel32" fn Sleep(ms: u32) callconv(.winapi) void;
 extern "kernel32" fn LocalFree(mem: ?*anyopaque) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn GetCurrentProcess() callconv(.winapi) Handle;
 extern "kernel32" fn CloseHandle(h: Handle) callconv(.winapi) i32;
+extern "kernel32" fn SetCurrentDirectoryW(path: [*:0]const u16) callconv(.winapi) i32;
 extern "kernel32" fn SetEnvironmentVariableW(name: [*:0]const u16, value: [*:0]const u16) callconv(.winapi) i32;
 extern "advapi32" fn OpenProcessToken(process: Handle, access: u32, token: *Handle) callconv(.winapi) i32;
 extern "advapi32" fn GetTokenInformation(token: Handle, class: u32, info: *anyopaque, len: u32, need: *u32) callconv(.winapi) i32;
@@ -39,16 +40,31 @@ pub fn sleep(ms: u32) void {
     Sleep(ms);
 }
 
+const WideBuf = [Io.Dir.max_path_bytes]u16;
+
+/// The path as Windows wants it, with a zero at the end. Null when it's too long or broken.
+fn widePath(buf: *WideBuf, path: []const u8) ?[:0]const u16 {
+    if (path.len >= buf.len) return null;
+    const n = std.unicode.wtf8ToWtf16Le(buf, path) catch return null;
+    buf[n] = 0;
+    return buf[0..n :0];
+}
+
+/// The one in Zig's library forgets the zero at the end of the path.
+pub fn setCurrentDir(path: []const u8) error{BadPath}!void {
+    var buf: WideBuf = undefined;
+    const wide = widePath(&buf, path) orelse return error.BadPath;
+    if (SetCurrentDirectoryW(wide) == 0) return error.BadPath;
+}
+
 /// True when the file belongs to us, or to the Administrators group. What an
 /// administrator makes belongs to that group, and those users can change our files anyway.
 pub fn isMine(path: []const u8) bool {
-    var wide: [Io.Dir.max_path_bytes]u16 = undefined;
-    if (path.len >= wide.len) return false;
-    const n = std.unicode.wtf8ToWtf16Le(&wide, path) catch return false;
-    wide[n] = 0;
+    var buf: WideBuf = undefined;
+    const wide = widePath(&buf, path) orelse return false;
     var owner: ?Sid = null;
     var descriptor: ?*anyopaque = null;
-    if (GetNamedSecurityInfoW(wide[0..n :0], file_object, owner_info, &owner, null, null, null, &descriptor) != 0) return false;
+    if (GetNamedSecurityInfoW(wide, file_object, owner_info, &owner, null, null, null, &descriptor) != 0) return false;
     defer _ = LocalFree(descriptor);
     const sid = owner orelse return false;
     if (IsWellKnownSid(sid, builtin_administrators) != 0) return true;
@@ -75,10 +91,8 @@ pub fn setEnv(comptime name: []const u8, comptime value: []const u8) void {
 /// a program that reads our output would wait until the daemon ends.
 pub fn startDaemon(program: []const u8) error{NotStarted}!void {
     const w = std.os.windows;
-    var name: [Io.Dir.max_path_bytes]u16 = undefined;
-    if (program.len >= name.len) return error.NotStarted;
-    const n = std.unicode.wtf8ToWtf16Le(&name, program) catch return error.NotStarted;
-    name[n] = 0;
+    var buf: WideBuf = undefined;
+    const name = widePath(&buf, program) orelse return error.NotStarted;
     var startup = std.mem.zeroes(w.STARTUPINFOW);
     startup.cb = @sizeOf(w.STARTUPINFOW);
     // Without this it still gets our input and output.
@@ -89,7 +103,7 @@ pub fn startDaemon(program: []const u8) error{NotStarted}!void {
     var process: w.PROCESS.INFORMATION = undefined;
     // Windows writes into this text, so it can't be a constant.
     var line = std.unicode.utf8ToUtf16LeStringLiteral("djehuty daemon run --detach").*;
-    const started = w.kernel32.CreateProcessW(name[0..n :0], &line, null, null, .FALSE, .{ .create_no_window = true }, null, null, &startup, &process);
+    const started = w.kernel32.CreateProcessW(name, &line, null, null, .FALSE, .{ .create_no_window = true }, null, null, &startup, &process);
     if (!started.toBool()) return error.NotStarted;
     w.CloseHandle(process.hThread);
     w.CloseHandle(process.hProcess);

@@ -57,7 +57,15 @@ try {
     Check 'the plugin loads' ($null -ne $_dj.Predictor) ($Error | Select-Object -First 1)
     $p = $_dj.Predictor
     $p.Wait()
-    Check 'it starts the daemon' ((djehuty daemon status) -like 'Running*') (djehuty daemon status)
+    $status = djehuty daemon status 2>$null
+    Check 'it starts the daemon' ($status -like 'Running*') $status
+    if ($status -notlike 'Running*') {
+        # Run it here, so the log says why.
+        $run = Start-Process $Program 'daemon', 'run' -PassThru -NoNewWindow -RedirectStandardError "$t/error.txt"
+        if (-not $run.WaitForExit(5000)) { $run.Kill() }
+        Get-Content "$t/error.txt" | Select-Object -First 25
+        throw 'The other tests need the daemon.'
+    }
 
     $client = [System.Management.Automation.Subsystem.Prediction.PredictionClient]::new('test', 'Terminal')
     function Ask($line) {
@@ -94,7 +102,8 @@ try {
     Check 'a file name with a space' ((Ask 'cat my') -contains "cat my$tick notes.md") (Ask 'cat my')
     Check 'a file in a folder' ((Ask "cat src${slash}m") -contains "cat src${slash}main.zig") (Ask "cat src${slash}m")
 
-    Set-PSReadLineOption -PredictionViewStyle ListView -ErrorAction Ignore
+    # Windows refuses this when the output isn't a terminal.
+    try { Set-PSReadLineOption -PredictionViewStyle ListView } catch { }
     if ((Get-PSReadLineOption).PredictionViewStyle -eq 'ListView') {
         Check 'the list has more rows' ((Ask 'git st').Count -gt 1) (Ask 'git st')
         # git answers in the background, and the first time can be slow.

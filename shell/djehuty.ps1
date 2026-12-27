@@ -295,8 +295,8 @@ namespace Djehuty
         [System.Management.Automation.Subsystem.SubsystemManager]::RegisterSubsystem(
             [System.Management.Automation.Subsystem.SubsystemKind]::CommandPredictor, $global:_dj.Predictor)
         # Only "Plugin", because our history already has the lines of PSReadLine.
-        # This fails when the output isn't a terminal, and then there's nothing to draw.
-        Set-PSReadLineOption -PredictionSource Plugin -ErrorAction Ignore
+        # A program that reads the output of PowerShell has no terminal, so there's nothing to draw.
+        if (-not [Console]::IsOutputRedirected) { Set-PSReadLineOption -PredictionSource Plugin }
     } catch {
         Write-Warning "djehuty: no suggestions in this window: $_"
     }

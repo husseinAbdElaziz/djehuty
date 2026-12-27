@@ -157,7 +157,8 @@ pub fn run(
     var server = try addr.listen(io, .{});
     defer cwd.deleteFile(io, paths.socket) catch {};
     defer server.deinit(io);
-    cwd.setFilePermissions(io, paths.socket, paths_mod.private_file, .{}) catch {};
+    // Zig can't do this on Windows yet, it panics. The folder there is private already.
+    if (!platform.is_windows) cwd.setFilePermissions(io, paths.socket, paths_mod.private_file, .{}) catch {};
 
     var d: Daemon = .{
         .gpa = gpa,
@@ -198,7 +199,7 @@ pub fn run(
     // All our paths are full paths, and we already read HISTFILE above.
     if (platform.is_windows) {
         // Windows looks for programs in the current folder first, so use one that's ours.
-        try std.process.setCurrentPath(io, paths.state_dir);
+        try windows.setCurrentDir(paths.state_dir);
     } else {
         if (detach) std.process.setCurrentPath(io, "/") catch {};
 
