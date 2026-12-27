@@ -50,6 +50,8 @@ if [ ! -d "$dir" ]; then
   [ -d "$dir" ] || { echo "predictor.sh: can't make $dir" >&2; exit 1; }
 fi
 
+# Zig can run this again with an old file still there, and PowerShell doesn't overwrite it.
+rm -f "$OUT"
 # Its own home, so it doesn't write into yours.
 HOME=$tmp POWERSHELL_TELEMETRY_OPTOUT=1 POWERSHELL_UPDATECHECK=Off DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 \
   "$dir/pwsh" -NoLogo -NoProfile -NonInteractive -Command '
