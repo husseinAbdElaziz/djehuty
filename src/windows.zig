@@ -1,0 +1,84 @@
+//! The calls to Windows that Zig's library doesn't have.
+//! Nothing here is used on macOS and Linux.
+
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const EnvMap = std.process.Environ.Map;
+
+const Handle = *anyopaque;
+const Sid = *anyopaque;
+
+extern "kernel32" fn Sleep(ms: u32) callconv(.winapi) void;
+extern "kernel32" fn LocalFree(mem: ?*anyopaque) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn GetCurrentProcess() callconv(.winapi) Handle;
+extern "kernel32" fn CloseHandle(h: Handle) callconv(.winapi) i32;
+extern "kernel32" fn SetEnvironmentVariableW(name: [*:0]const u16, value: [*:0]const u16) callconv(.winapi) i32;
+extern "advapi32" fn OpenProcessToken(process: Handle, access: u32, token: *Handle) callconv(.winapi) i32;
+extern "advapi32" fn GetTokenInformation(token: Handle, class: u32, info: *anyopaque, len: u32, need: *u32) callconv(.winapi) i32;
+extern "advapi32" fn EqualSid(a: Sid, b: Sid) callconv(.winapi) i32;
+extern "advapi32" fn IsWellKnownSid(sid: Sid, kind: u32) callconv(.winapi) i32;
+extern "advapi32" fn GetNamedSecurityInfoW(
+    name: [*:0]const u16,
+    object: u32,
+    info: u32,
+    owner: *?Sid,
+    group: ?*?Sid,
+    dacl: ?*?*anyopaque,
+    sacl: ?*?*anyopaque,
+    descriptor: *?*anyopaque,
+) callconv(.winapi) u32;
+
+const token_query = 0x8;
+const token_user = 1;
+const file_object = 1;
+const owner_info = 1;
+const builtin_administrators = 26;
+
+pub fn sleep(ms: u32) void {
+    Sleep(ms);
+}
+
+/// True when the file belongs to us, or to the Administrators group. What an
+/// administrator makes belongs to that group, and those users can change our files anyway.
+pub fn isMine(path: []const u8) bool {
+    var wide: [Io.Dir.max_path_bytes]u16 = undefined;
+    if (path.len >= wide.len) return false;
+    const n = std.unicode.wtf8ToWtf16Le(&wide, path) catch return false;
+    wide[n] = 0;
+    var owner: ?Sid = null;
+    var descriptor: ?*anyopaque = null;
+    if (GetNamedSecurityInfoW(wide[0..n :0], file_object, owner_info, &owner, null, null, null, &descriptor) != 0) return false;
+    defer _ = LocalFree(descriptor);
+    const sid = owner orelse return false;
+    if (IsWellKnownSid(sid, builtin_administrators) != 0) return true;
+
+    var token: Handle = undefined;
+    if (OpenProcessToken(GetCurrentProcess(), token_query, &token) == 0) return false;
+    defer _ = CloseHandle(token);
+    // The struct starts with a pointer to our id, and the id comes after it.
+    var user: [256]u8 align(8) = undefined;
+    var need: u32 = 0;
+    if (GetTokenInformation(token, token_user, &user, user.len, &need) == 0) return false;
+    const me: *const Sid = @ptrCast(&user);
+    return EqualSid(sid, me.*) != 0;
+}
+
+/// Programs that we start get this too.
+pub fn setEnv(comptime name: []const u8, comptime value: []const u8) void {
+    const w = std.unicode.utf8ToUtf16LeStringLiteral;
+    _ = SetEnvironmentVariableW(w(name), w(value));
+}
+
+/// The full path of a program in PATH, or null.
+/// Windows also looks in the current folder, and that can be someone else's code.
+pub fn findProgram(arena: Allocator, io: Io, env: *const EnvMap, name: []const u8) Allocator.Error!?[]const u8 {
+    var dirs = std.mem.tokenizeScalar(u8, env.get("PATH") orelse "", ';');
+    while (dirs.next()) |dir| {
+        if (!std.fs.path.isAbsolute(dir)) continue;
+        const path = try std.fs.path.join(arena, &.{ dir, name });
+        // Not "open", because a program from the Windows store can't be opened like a file.
+        if (Io.Dir.cwd().access(io, path, .{})) return path else |_| {}
+    }
+    return null;
+}

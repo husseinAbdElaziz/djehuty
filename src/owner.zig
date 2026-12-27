@@ -2,9 +2,12 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const platform = @import("platform.zig");
+const windows = @import("windows.zig");
 
 /// Follows links. False when we can't check the file.
 pub fn isMine(path: []const u8) bool {
+    if (platform.is_windows) return windows.isMine(path);
     var buf: [std.posix.PATH_MAX]u8 = undefined;
     if (path.len >= buf.len) return false;
     @memcpy(buf[0..path.len], path);

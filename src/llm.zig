@@ -127,6 +127,11 @@ pub fn plainHttpHint(arena: Allocator, provider: []const u8) Allocator.Error![]c
 /// Shown when there's no key for a provider. `shell` is for the name of the start file.
 pub fn keyHint(arena: Allocator, shell: Shell, provider: []const u8, env_name: []const u8) Allocator.Error![]const u8 {
     if (platform.is_mac) return std.fmt.allocPrint(arena, "Run: djehuty key set {s}", .{provider});
+    if (platform.is_windows) return std.fmt.allocPrint(
+        arena,
+        "Add this line to $PROFILE and open a new terminal: $env:{s} = '<your key>'",
+        .{if (env_name.len > 0) env_name else "MY_API_KEY"},
+    );
     if (env_name.len > 0) {
         return std.fmt.allocPrint(arena, "Set it in your shell: export {s}=<your key>   (put the line in {s} to keep it)", .{ env_name, shell.envFile() });
     }

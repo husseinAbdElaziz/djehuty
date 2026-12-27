@@ -8,6 +8,7 @@ const daemon = @import("../daemon.zig");
 const fscache = @import("../fscache.zig");
 const history = @import("../history.zig");
 const menu = @import("../menu.zig");
+const platform = @import("../platform.zig");
 const sanitize = @import("../sanitize.zig");
 const shell_words = @import("../menu/shell_words.zig");
 const specs = @import("../specs.zig");
@@ -155,7 +156,7 @@ pub fn onSuggest(
             const around = if (p.isLocal() and commit_spot == null) try aroundText(arena, src) else "";
             job = try ai.Job.create(conn, p, seq, buffer, cwd, around);
             job.?.commit = commit_spot;
-            if (std.mem.indexOfScalar(u8, flags, 's') != null) job.?.shell = .bash;
+            if (!platform.is_windows and std.mem.indexOfScalar(u8, flags, 's') != null) job.?.shell = .bash;
             if (commit_spot) |spot| job.?.now = d.ready.soon(io, cwd, spot.all, buffer[buffer.len - spot.typed_len ..]);
         }
     }

@@ -3,6 +3,7 @@
 //! It runs on every key press, so no allocation and no I/O.
 
 const std = @import("std");
+const platform = @import("platform.zig");
 
 pub const Opt = struct {
     /// All spellings, for example "-m" and "--message".
@@ -67,7 +68,7 @@ fn lastSegment(buffer: []const u8) ?[]const u8 {
     while (i < buffer.len) : (i += 1) {
         const c = buffer[i];
         if (quote != 0) {
-            if (c == '\\' and quote == '"') {
+            if (c == platform.escape and quote == '"') {
                 i += 1;
             } else if (c == quote) {
                 quote = 0;
@@ -76,8 +77,12 @@ fn lastSegment(buffer: []const u8) ?[]const u8 {
         }
         switch (c) {
             '\'', '"' => quote = c,
-            '\\' => i += 1,
+            platform.escape => i += 1,
             '|', ';', '\n', '(' => start = i + 1,
+            // "foreach { git st" in PowerShell.
+            '{' => if (platform.is_windows) {
+                start = i + 1;
+            },
             // The "&" in "2>&1" and "&>file" is a redirect, so the command goes on.
             '&' => {
                 const after_arrow = i > 0 and (buffer[i - 1] == '>' or buffer[i - 1] == '<');
@@ -123,7 +128,7 @@ fn trailingWord(segment: []const u8) []const u8 {
     var start = segment.len;
     while (start > 0) : (start -= 1) {
         const c = segment[start - 1];
-        if ((c == ' ' or c == '\t') and !(start >= 2 and segment[start - 2] == '\\')) break;
+        if ((c == ' ' or c == '\t') and !(start >= 2 and segment[start - 2] == platform.escape)) break;
     }
     return segment[start..];
 }

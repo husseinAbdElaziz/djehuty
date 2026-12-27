@@ -7,6 +7,7 @@ const EnvMap = std.process.Environ.Map;
 const posix = std.posix;
 
 const Paths = @import("../paths.zig").Paths;
+const platform = @import("../platform.zig");
 const sanitize = @import("../sanitize.zig");
 const Shell = @import("../shell.zig").Shell;
 
@@ -64,6 +65,7 @@ pub const Ctx = struct {
     pub fn currentDir(self: *const Ctx) []const u8 {
         var buf: [Io.Dir.max_path_bytes]u8 = undefined;
         const n = std.process.currentPath(self.io, &buf) catch return "";
+        if (platform.is_windows) _ = platform.plainSlashes(buf[0..n]);
         return self.arena.dupe(u8, buf[0..n]) catch "";
     }
 
@@ -85,7 +87,8 @@ pub const Ctx = struct {
     /// Like `readLine`, but hides what you type.
     pub fn readSecret(self: *const Ctx, label: []const u8) !?[]const u8 {
         const stdin = Io.File.stdin();
-        if (!self.stdinIsTty()) return self.readLine();
+        // Only the Mac stores keys, so nobody asks for one on Windows.
+        if (platform.is_windows or !self.stdinIsTty()) return self.readLine();
         try self.out.writeAll(label);
         try self.out.flush();
         const original = try posix.tcgetattr(stdin.handle);

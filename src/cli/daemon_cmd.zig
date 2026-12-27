@@ -6,6 +6,7 @@ const Io = std.Io;
 const build_options = @import("build_options");
 const client = @import("../client.zig");
 const daemon = @import("../daemon.zig");
+const platform = @import("../platform.zig");
 const plugin = @import("../plugin.zig");
 const Shell = @import("../shell.zig").Shell;
 const zshHistfile = @import("../daemon/store.zig").zshHistfile;
@@ -55,6 +56,10 @@ fn stop(ctx: *const Ctx) !bool {
 /// The plugins run "daemon start" and say where the history file is.
 /// We save that, so the daemon also finds the file after "daemon restart".
 fn rememberHistfiles(ctx: *const Ctx) !void {
+    if (platform.is_windows) {
+        if (ctx.env.get("DJEHUTY_PS_HISTFILE")) |path| try remember(ctx, ctx.paths.zsh_histfile, path);
+        return;
+    }
     if (ctx.env.get("DJEHUTY_BASH_HISTFILE")) |path| try remember(ctx, ctx.paths.bash_histfile, path);
     // When you type "djehuty daemon start" in bash, HISTFILE is the bash file.
     if (Shell.of(ctx.env) == .bash) return;
@@ -111,6 +116,7 @@ pub fn daemonCmd(ctx: *const Ctx) !void {
 
 /// $PWD, the same folder the zsh plugin sends.
 fn shellDir(ctx: *const Ctx) []const u8 {
+    if (platform.is_windows) return ctx.currentDir();
     const pwd = ctx.env.get("PWD") orelse "";
     return if (pwd.len > 0 and pwd[0] == '/') pwd else ctx.currentDir();
 }

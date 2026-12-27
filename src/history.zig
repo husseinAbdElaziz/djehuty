@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const platform = @import("platform.zig");
 const redact = @import("redact.zig");
 const places_mod = @import("history/places.zig");
 const shape = @import("history/shape.zig");
@@ -706,6 +707,10 @@ pub const History = struct {
         return self.importFile(BashReader, text, known);
     }
 
+    pub fn importPowerShell(self: *History, text: []const u8, known: ?*std.StringHashMapUnmanaged(u32)) Allocator.Error!void {
+        return self.importFile(PowerShellReader, text, known);
+    }
+
     fn importFile(self: *History, comptime Reader: type, text: []const u8, known: ?*std.StringHashMapUnmanaged(u32)) Allocator.Error!void {
         var arena_state = std.heap.ArenaAllocator.init(self.gpa);
         defer arena_state.deinit();
@@ -817,6 +822,36 @@ pub const BashReader = struct {
     }
 };
 
+/// Reads the history file of PowerShell, one command at a time.
+/// In a command with many lines, each line except the last one ends with a "`".
+pub const PowerShellReader = struct {
+    lines: std.mem.SplitIterator(u8, .scalar),
+    cmd: std.ArrayList(u8) = .empty,
+
+    pub fn init(text: []const u8) PowerShellReader {
+        return .{ .lines = std.mem.splitScalar(u8, text, '\n') };
+    }
+
+    pub fn deinit(self: *PowerShellReader, gpa: Allocator) void {
+        self.cmd.deinit(gpa);
+    }
+
+    /// Null at the end. The text is valid until the next call.
+    pub fn next(self: *PowerShellReader, gpa: Allocator) Allocator.Error!?[]const u8 {
+        self.cmd.clearRetainingCapacity();
+        while (self.lines.next()) |raw| {
+            const line = std.mem.trimEnd(u8, raw, "\r");
+            if (!std.mem.endsWith(u8, line, "`")) {
+                try self.cmd.appendSlice(gpa, line);
+                return self.cmd.items;
+            }
+            try self.cmd.appendSlice(gpa, line[0 .. line.len - 1]);
+            try self.cmd.append(gpa, '\n');
+        }
+        return if (self.cmd.items.len > 0) self.cmd.items else null;
+    }
+};
+
 /// For the searches in `order`.
 const TextRef = struct {
     h: *const History,
@@ -858,7 +893,7 @@ fn pieceEnd(cmd: []const u8, pos: usize) usize {
         switch (cmd[i]) {
             ' ', '\t', '\n' => return i,
             '/', '=', '"', '\'' => return i + 1,
-            else => {},
+            else => |c| if (platform.is_windows and c == '\\') return i + 1,
         }
     }
     return i;

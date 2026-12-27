@@ -35,7 +35,6 @@ jobs:
       - name: Universal release build
         run: scripts/release.sh ci macos
 
-  # The same tests on Linux.
   test-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -51,6 +50,35 @@ jobs:
         run: zig build test --summary all
       - name: End-to-end tests
         run: zig build e2e
+
+  test-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Keep the line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Unit tests
+        run: zig build test --summary all
+      - name: Build
+        run: zig build
+      - name: End-to-end tests
+        run: pwsh -NoProfile -File test/e2e.ps1 zig-out/bin/djehuty.exe
+
+  windows-archives:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+          use-cache: false
+      - name: Windows release builds
+        run: scripts/release.sh ci windows
 
   # Linux runners start fast, Mac runners don't.
   linux-archives:

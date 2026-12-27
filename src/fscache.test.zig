@@ -1,5 +1,6 @@
 const std = @import("std");
 const testing = std.testing;
+const platform = @import("platform.zig");
 const Io = std.Io;
 const fscache = @import("fscache.zig");
 const FsCache = fscache.FsCache;
@@ -20,7 +21,7 @@ const Fixture = struct {
         };
         var buf: [Io.Dir.max_path_bytes]u8 = undefined;
         const n = try f.tmp.dir.realPath(testing.io, &buf);
-        f.root = try f.arena.allocator().dupe(u8, buf[0..n]);
+        f.root = try f.arena.allocator().dupe(u8, platform.plainSlashes(buf[0..n]));
         return f;
     }
 

@@ -21,10 +21,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     mod.addOptions("build_options", options);
-    mod.addAnonymousImport("djehuty.zsh", .{ .root_source_file = b.path("shell/djehuty.zsh") });
-    mod.addAnonymousImport("djehuty.bash", .{ .root_source_file = b.path("shell/djehuty.bash") });
-    const live = liveModule(b, target);
-    mod.addAnonymousImport("live.so", .{ .root_source_file = live });
+    addPlugins(b, mod, target);
     const exe = b.addExecutable(.{ .name = "djehuty", .root_module = mod });
     b.installArtifact(exe);
 
@@ -52,9 +49,7 @@ pub fn build(b: *std.Build) void {
     // Every name.test.zig must be listed in src/tests.zig, or it never runs.
     const test_mod = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = optimize, .link_libc = true });
     test_mod.addOptions("build_options", options);
-    test_mod.addAnonymousImport("djehuty.zsh", .{ .root_source_file = b.path("shell/djehuty.zsh") });
-    test_mod.addAnonymousImport("djehuty.bash", .{ .root_source_file = b.path("shell/djehuty.bash") });
-    test_mod.addAnonymousImport("live.so", .{ .root_source_file = live });
+    addPlugins(b, test_mod, target);
     const tests = b.addTest(.{ .root_module = test_mod });
     const run_tests = b.addRunArtifact(tests);
     b.step("test", "Run unit tests").dependOn(&run_tests.step);
@@ -75,6 +70,17 @@ pub fn build(b: *std.Build) void {
     const replay = b.addRunArtifact(b.addExecutable(.{ .name = "djehuty-replay", .root_module = replay_mod }));
     replay.addPassthruArgs();
     b.step("replay", "Measure how many key presses the grey text saves on a real history").dependOn(&replay.step);
+}
+
+/// The shell plugins that go inside the program.
+fn addPlugins(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarget) void {
+    if (target.result.os.tag == .windows) {
+        mod.addAnonymousImport("djehuty.ps1", .{ .root_source_file = b.path("shell/djehuty.ps1") });
+        return;
+    }
+    mod.addAnonymousImport("djehuty.zsh", .{ .root_source_file = b.path("shell/djehuty.zsh") });
+    mod.addAnonymousImport("djehuty.bash", .{ .root_source_file = b.path("shell/djehuty.bash") });
+    mod.addAnonymousImport("live.so", .{ .root_source_file = liveModule(b, target) });
 }
 
 /// The library bash loads for live suggestions.

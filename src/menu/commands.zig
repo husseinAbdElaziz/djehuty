@@ -9,6 +9,22 @@ const Sources = base.Sources;
 const extends = base.extends;
 const specs = @import("../specs.zig");
 const words = @import("shell_words.zig");
+const platform = @import("../platform.zig");
+
+/// Shell built-ins aren't files, so PATH doesn't list them.
+const built_ins: []const []const u8 = if (platform.is_windows)
+    &.{ "cd", "cls", "ls", "dir", "cat", "cp", "mv", "rm", "echo", "pwd", "history", "pushd", "popd", "exit" }
+else
+    &.{ "cd", "echo", "export", "source", "alias", "unset", "exit", "history", "which", "pushd", "popd", "type", "exec", "eval" };
+
+/// The name you type for a program: "Code.cmd" is "code". Null when it isn't a program.
+fn windowsName(arena: Allocator, file: []const u8) Allocator.Error!?[]const u8 {
+    const ext = std.fs.path.extension(file);
+    for ([_][]const u8{ ".exe", ".cmd", ".bat", ".com", ".ps1" }) |known| {
+        if (std.ascii.eqlIgnoreCase(ext, known)) return try std.ascii.allocLowerString(arena, file[0 .. file.len - ext.len]);
+    }
+    return null;
+}
 
 pub fn addCommands(list: *List, src: Sources, partial: []const u8) Allocator.Error!void {
     // Tools with a spec go first, because they have a description.
@@ -57,16 +73,15 @@ pub const CommandIndex = struct {
         defer seen.deinit(gpa);
         var names: std.ArrayList([]const u8) = .empty;
 
-        // Shell built-ins aren't files, so PATH doesn't list them.
-        for ([_][]const u8{ "cd", "echo", "export", "source", "alias", "unset", "exit", "history", "which", "pushd", "popd", "type", "exec", "eval" }) |b| {
+        for (built_ins) |b| {
             try seen.put(gpa, b, {});
             try names.append(arena, b);
         }
 
-        var dirs = std.mem.tokenizeScalar(u8, path_env, ':');
+        var dirs = std.mem.tokenizeScalar(u8, path_env, std.fs.path.delimiter);
         while (dirs.next()) |dir_path| {
             // "." in PATH means the folder of the shell, not ours.
-            if (dir_path[0] != '/') continue;
+            if (if (platform.is_windows) !std.fs.path.isAbsolute(dir_path) else dir_path[0] != '/') continue;
             var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch continue;
             defer dir.close(io);
             var it = dir.iterate();
@@ -77,6 +92,12 @@ pub const CommandIndex = struct {
                 if (entry.kind == .directory or entry.name.len == 0 or entry.name[0] == '.') continue;
                 // The name goes on the command line without escaping.
                 if (!words.isSafe(entry.name)) continue;
+                if (platform.is_windows) {
+                    const program = try windowsName(arena, entry.name) orelse continue;
+                    if (program.len == 0 or (try seen.getOrPut(gpa, program)).found_existing) continue;
+                    try names.append(arena, program);
+                    continue;
+                }
                 if (seen.contains(entry.name)) continue;
                 const owned = try arena.dupe(u8, entry.name);
                 try seen.put(gpa, owned, {});

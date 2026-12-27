@@ -55,7 +55,7 @@ pub fn run(ctx: *const Ctx) !void {
         if (!setup.rcLoadsUs(ctx, rc, shell)) continue;
         loaded = true;
         try ctx.print("shell      loaded from {s}\n", .{rc});
-        if (shell == .bash) if (try setup.oldBash(ctx)) |v| {
+        if (!platform.is_windows and shell == .bash) if (try setup.oldBash(ctx)) |v| {
             problems += 1;
             try ctx.print("           NOT WORKING. Your bash is {s}, and djehuty needs bash 4.4 or newer.\n", .{v});
         };

@@ -1,5 +1,6 @@
 const std = @import("std");
 const testing = std.testing;
+const platform = @import("../platform.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Cache = @import("git_status.zig").Cache;
@@ -36,6 +37,8 @@ fn ask(cache: *Cache, arena: Allocator, cwd: []const u8) ?[]const u8 {
 }
 
 test "an answer is kept, and a failure too" {
+    // The folders in this test are Unix ones.
+    if (platform.is_windows) return error.SkipZigTest;
     const io = testing.io;
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
@@ -59,6 +62,8 @@ test "an answer is kept, and a failure too" {
 }
 
 test "a slow git in one folder does not hold up another folder" {
+    // The folders in this test are Unix ones.
+    if (platform.is_windows) return error.SkipZigTest;
     const io = testing.io;
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
@@ -87,7 +92,7 @@ test "the real git is asked the right way" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var buf: [Io.Dir.max_path_bytes]u8 = undefined;
-    const root = buf[0..try tmp.dir.realPath(io, &buf)];
+    const root = platform.plainSlashes(buf[0..try tmp.dir.realPath(io, &buf)]);
 
     // This test needs a real git. Skip it where there is none.
     const made = std.process.run(testing.allocator, io, .{ .argv = &.{ "git", "-C", root, "init", "-q" } }) catch return error.SkipZigTest;
@@ -128,7 +133,7 @@ test "a program named in the repo's settings is not run" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var buf: [Io.Dir.max_path_bytes]u8 = undefined;
-    const root = buf[0..try tmp.dir.realPath(io, &buf)];
+    const root = platform.plainSlashes(buf[0..try tmp.dir.realPath(io, &buf)]);
     if (!gitDo(root, &.{ "init", "-q" })) return error.SkipZigTest;
     try tmp.dir.writeFile(io, .{ .sub_path = "new.txt", .data = "x" });
     try testing.expect(gitDo(root, &.{ "add", "new.txt" }));

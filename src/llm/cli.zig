@@ -8,6 +8,7 @@ const Allocator = std.mem.Allocator;
 const config = @import("../config.zig");
 const llm = @import("../llm.zig");
 const apple = @import("apple.zig");
+const platform = @import("../platform.zig");
 
 pub fn generate(
     engine: *llm.Engine,
@@ -19,8 +20,11 @@ pub fn generate(
 ) anyerror!void {
     const io = engine.io;
     // Run it through the shell, so quotes in the command work.
+    var windows_env = if (platform.is_windows) try windowsEnv(engine, arena, p.command) else {};
     var child = std.process.spawn(io, .{
-        .argv = &.{ "/bin/sh", "-c", p.command },
+        .argv = if (platform.is_windows) try windowsArgv(engine, arena) else &.{ "/bin/sh", "-c", p.command },
+        .environ_map = if (platform.is_windows) &windows_env else null,
+        .create_no_window = platform.is_windows,
         .stdin = .pipe,
         .stdout = .pipe,
         // stderr isn't part of the answer.
@@ -75,6 +79,22 @@ pub fn generate(
             return error.ProviderFailed;
         },
     }
+}
+
+/// cmd.exe reads quotes in its own way, so it takes the command from a variable.
+/// The full path, because Windows looks for programs in the current folder first.
+fn windowsArgv(engine: *llm.Engine, arena: Allocator) Allocator.Error![]const []const u8 {
+    const root = engine.env.get("SystemRoot") orelse "C:\\Windows";
+    const cmd = try std.fs.path.join(arena, &.{ root, "System32", "cmd.exe" });
+    return arena.dupe([]const u8, &.{ cmd, "/d", "/s", "/c", "%DJEHUTY_COMMAND%" });
+}
+
+fn windowsEnv(engine: *llm.Engine, arena: Allocator, command: []const u8) Allocator.Error!std.process.Environ.Map {
+    var env = try engine.env.clone(arena);
+    try env.put("DJEHUTY_COMMAND", command);
+    // cmd.exe also looks in the current folder first. This turns it off.
+    try env.put("NoDefaultCurrentDirectoryInExePath", "1");
+    return env;
 }
 
 fn sendPrompt(w: *std.Io.Writer, arena: Allocator, req: llm.Request) !void {

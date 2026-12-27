@@ -13,11 +13,14 @@ const Allocator = std.mem.Allocator;
 
 const menu_git = @import("../menu/git.zig");
 const owner = @import("../owner.zig");
+const platform = @import("../platform.zig");
+const windows = @import("../windows.zig");
 
 /// Goes before "git". In a partial clone git fetches missing objects by itself,
 /// with a program from the repo's config. The first setting blocks every way to fetch,
 /// and the second one tells a newer git not to try.
-const no_fetch = [_][]const u8{
+/// Windows has no "env", see `run`.
+const no_fetch = if (platform.is_windows) [_][]const u8{} else [_][]const u8{
     "/usr/bin/env",
     "GIT_ALLOW_PROTOCOL=",
     "GIT_NO_LAZY_FETCH=1",
@@ -51,6 +54,11 @@ pub const no_submodules = "--ignore-submodules=dirty";
 pub fn run(gpa: Allocator, io: Io, cwd: []const u8, args: []const []const u8, limit: usize, give_up: Io.Duration) Io.Cancelable!?[]u8 {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
+    if (platform.is_windows) {
+        // The same two settings as in `no_fetch`. No protocol has the name "none".
+        windows.setEnv("GIT_ALLOW_PROTOCOL", "none");
+        windows.setEnv("GIT_NO_LAZY_FETCH", "1");
+    }
     const line = (argv(arena_state.allocator(), io, cwd, args) catch return null) orelse return null;
     const res = std.process.run(gpa, io, .{
         .argv = line,

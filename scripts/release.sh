@@ -3,17 +3,19 @@
 # Usage: scripts/release.sh <version> [part]      example: scripts/release.sh 0.1.0
 # Without a part it builds everything, which needs a Mac.
 # CI runs the parts on different machines: macos and linux, then formula.
+# Windows is only built when you ask for it: scripts/release.sh 0.1.0 windows
 # It makes these in dist/, each archive with its sha256:
 #   djehuty-<version>-macos-universal.tar.gz
 #   djehuty-<version>-linux-aarch64.tar.gz and -linux-x86_64.tar.gz
 #   djehuty.rb, the Homebrew formula
+#   djehuty-<version>-windows-aarch64.zip and -windows-x86_64.zip
 set -eu
 
-version=${1:?usage: scripts/release.sh <version> [macos|linux|formula]}
+version=${1:?usage: scripts/release.sh <version> [macos|linux|formula|windows]}
 part=${2:-all}
 case $part in
-  all|macos|linux|formula) ;;
-  *) echo "bad part '$part': use macos, linux or formula" >&2; exit 1 ;;
+  all|macos|linux|formula|windows) ;;
+  *) echo "bad part '$part': use macos, linux, formula or windows" >&2; exit 1 ;;
 esac
 # The version goes into file names and the formula, so only allow safe characters.
 case $version in
@@ -73,6 +75,21 @@ build_linux() {
   done
 }
 
+# Windows opens a zip without extra tools.
+build_windows() {
+  build_two aarch64-windows build-windows-aarch64 x86_64-windows build-windows-x86_64
+  for arch in aarch64 x86_64; do
+    win=djehuty-$version-windows-$arch
+    mkdir -p "dist/$win/docs"
+    cp "dist/build-windows-$arch/bin/djehuty.exe" README.md LICENSE "dist/$win/"
+    cp docs/technical.md docs/icon.png "dist/$win/docs/"
+    # zip adds to an old file, so start with a new one.
+    rm -f "dist/$win.zip"
+    (cd dist && zip -qr "$win.zip" "$win")
+    checksum "$win.zip"
+  done
+}
+
 # The formula needs the checksum of each archive.
 sum() {
   s=$(cut -d' ' -f1 "dist/djehuty-$version-$1.tar.gz.sha256")
@@ -94,5 +111,6 @@ case $part in
   macos) build_macos ;;
   linux) build_linux ;;
   formula) make_formula ;;
+  windows) build_windows ;;
   all) build_macos; build_linux; make_formula ;;
 esac

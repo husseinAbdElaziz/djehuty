@@ -13,6 +13,10 @@ const files = @import("menu/files.zig");
 const git = @import("menu/git.zig");
 const project = @import("menu/project.zig");
 const shell_words = @import("menu/shell_words.zig");
+const platform = @import("platform.zig");
+
+/// What a path on the line can end with.
+const slashes = if (platform.is_windows) "/\\" else "/";
 
 pub const max_items = base.max_items;
 pub const Kind = base.Kind;
@@ -184,6 +188,7 @@ pub fn addJumps(arena: Allocator, m: *Menu, src: Sources, spots: []const history
         }
         try shell_words.escape(arena, &text, name);
         try text.append(arena, '/');
+        if (platform.is_windows) std.mem.replaceScalar(u8, text.items, '/', '\\');
         var dup = false;
         for (out.items) |item| {
             if (std.mem.eql(u8, item.text, text.items)) dup = true;
@@ -218,7 +223,7 @@ pub fn applyHistory(arena: Allocator, m: *Menu, hist: *History, buffer: []const 
     var by_text: std.StringHashMapUnmanaged(u32) = .empty;
     try by_text.ensureTotalCapacity(arena, @intCast(m.items.len));
     for (m.items, 0..) |item, i| {
-        const slot = by_text.getOrPutAssumeCapacity(std.mem.trimEnd(u8, item.text, "/"));
+        const slot = by_text.getOrPutAssumeCapacity(std.mem.trimEnd(u8, item.text, slashes));
         if (!slot.found_existing) slot.value_ptr.* = @intCast(i);
     }
     var rows: std.ArrayList(Item) = .empty;
@@ -292,9 +297,9 @@ pub fn applyHistory(arena: Allocator, m: *Menu, hist: *History, buffer: []const 
 /// Finds the row that a word from the history counts for.
 /// "src/menu.zig" also counts for the folder "src/".
 fn rowFor(by_text: *const std.StringHashMapUnmanaged(u32), word: []const u8) ?u32 {
-    if (by_text.get(std.mem.trimEnd(u8, word, "/"))) |i| return i;
+    if (by_text.get(std.mem.trimEnd(u8, word, slashes))) |i| return i;
     var from: usize = 0;
-    while (std.mem.indexOfScalarPos(u8, word, from, '/')) |slash| : (from = slash + 1) {
+    while (platform.findSlash(word, from)) |slash| : (from = slash + 1) {
         if (by_text.get(word[0..slash])) |i| return i;
     }
     return null;
@@ -328,7 +333,8 @@ pub fn commonRest(m: *const Menu, typed: []const u8) ?[]const u8 {
 
 fn looksLikePath(word: []const u8) bool {
     if (word.len == 0) return false;
-    return word[0] == '.' or word[0] == '~' or std.mem.indexOfScalar(u8, word, '/') != null;
+    return word[0] == '.' or word[0] == '~' or std.mem.indexOfScalar(u8, word, '/') != null or
+        (platform.is_windows and std.mem.indexOfScalar(u8, word, '\\') != null);
 }
 
 pub fn isNodeTool(root: []const u8) bool {
@@ -336,6 +342,7 @@ pub fn isNodeTool(root: []const u8) bool {
 }
 
 fn wantsFolder(root: []const u8) bool {
+    if (platform.is_windows and inList(&.{ "Set-Location", "sl", "md" }, root)) return true;
     return inList(&.{ "cd", "pushd", "rmdir", "mkdir" }, root);
 }
 
@@ -345,6 +352,9 @@ fn wantsJump(root: []const u8) bool {
 
 /// Tools that are nearly always followed by a file or folder name.
 fn isFileTool(root: []const u8) bool {
+    if (platform.is_windows and inList(&.{
+        "Get-Content", "Get-ChildItem", "Remove-Item", "Copy-Item", "Move-Item", "gc", "dir", "type", "copy", "move", "del", "ii", "start", "notepad",
+    }, root)) return true;
     return wantsFolder(root) or inList(&.{
         "cat",  "ls",    "ll",  "la",    "vim",  "nvim",  "vi",    "nano",   "code",    "open", "less", "more",
         "head", "tail",  "rm",  "cp",    "mv",   "touch", "chmod", "chown",  "source",  "bat",  "wc",   "diff",

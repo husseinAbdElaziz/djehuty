@@ -103,9 +103,9 @@ pub fn keyCmd(ctx: *const Ctx) !void {
     if (!platform.is_mac) {
         // There's no Keychain on Linux, the key comes from the environment.
         if (eql(u8, action, "set")) {
-            return ctx.fail("keys aren't stored on Linux. {s}", .{try llm.keyHint(ctx.arena, ctx.shell(), name, provider.api_key_env)});
+            return ctx.fail("keys aren't stored on " ++ platform.name ++ ". {s}", .{try llm.keyHint(ctx.arena, ctx.shell(), name, provider.api_key_env)});
         }
-        if (eql(u8, action, "delete")) return ctx.fail("keys aren't stored on Linux, so there is nothing to delete", .{});
+        if (eql(u8, action, "delete")) return ctx.fail("keys aren't stored on " ++ platform.name ++ ", so there is nothing to delete", .{});
     }
 
     if (eql(u8, action, "set")) {

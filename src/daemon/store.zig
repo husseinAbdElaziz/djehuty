@@ -10,6 +10,7 @@ const Daemon = @import("../daemon.zig").Daemon;
 const History = @import("../history.zig").History;
 const menu = @import("../menu.zig");
 const private_file = @import("../paths.zig").private_file;
+const platform = @import("../platform.zig");
 const redact = @import("../redact.zig");
 const wire = @import("../wire.zig");
 
@@ -105,29 +106,33 @@ pub fn loadHistory(d: *Daemon) !void {
 
     // Load the shell's own history first, it goes further back.
     // Skip the runs that our file has too, so nothing counts twice.
-    // Without a path from a plugin, use the one we saved.
-    var bash_buf: [Io.Dir.max_path_bytes]u8 = undefined;
-    const bash_file: []const u8 = d.env.get("DJEHUTY_BASH_HISTFILE") orelse
-        cwd.readFile(io, d.paths.bash_histfile, &bash_buf) catch "";
-    var zsh_buf: [Io.Dir.max_path_bytes]u8 = undefined;
-    const zsh_file: []const u8 = given: {
-        // With "export HISTFILE" in bash, HISTFILE is the bash file.
-        if (zshHistfile(d.env)) |path| if (!std.mem.eql(u8, path, bash_file)) break :given path;
-        const saved = cwd.readFile(io, d.paths.zsh_histfile, &zsh_buf) catch "";
-        if (saved.len > 0) break :given saved;
-        break :given std.fmt.bufPrint(&zsh_buf, "{s}/.zsh_history", .{d.paths.home}) catch "";
-    };
-    if (zsh_file.len > 0) {
-        if (readTail(io, gpa, zsh_file, max_bytes)) |zsh| {
-            defer gpa.free(zsh.text);
-            try d.history.importZsh(zsh.text, &counts);
-        } else |_| {}
-    }
-    if (std.fs.path.isAbsolute(bash_file) and !std.mem.eql(u8, bash_file, zsh_file)) {
-        if (readTail(io, gpa, bash_file, max_bytes)) |bash| {
-            defer gpa.free(bash.text);
-            try d.history.importBash(bash.text, &counts);
-        } else |_| {}
+    if (platform.is_windows) {
+        try loadPowerShell(d, &counts);
+    } else {
+        // Without a path from a plugin, use the one we saved.
+        var bash_buf: [Io.Dir.max_path_bytes]u8 = undefined;
+        const bash_file: []const u8 = d.env.get("DJEHUTY_BASH_HISTFILE") orelse
+            cwd.readFile(io, d.paths.bash_histfile, &bash_buf) catch "";
+        var zsh_buf: [Io.Dir.max_path_bytes]u8 = undefined;
+        const zsh_file: []const u8 = given: {
+            // With "export HISTFILE" in bash, HISTFILE is the bash file.
+            if (zshHistfile(d.env)) |path| if (!std.mem.eql(u8, path, bash_file)) break :given path;
+            const saved = cwd.readFile(io, d.paths.zsh_histfile, &zsh_buf) catch "";
+            if (saved.len > 0) break :given saved;
+            break :given std.fmt.bufPrint(&zsh_buf, "{s}/.zsh_history", .{d.paths.home}) catch "";
+        };
+        if (zsh_file.len > 0) {
+            if (readTail(io, gpa, zsh_file, max_bytes)) |zsh| {
+                defer gpa.free(zsh.text);
+                try d.history.importZsh(zsh.text, &counts);
+            } else |_| {}
+        }
+        if (std.fs.path.isAbsolute(bash_file) and !std.mem.eql(u8, bash_file, zsh_file)) {
+            if (readTail(io, gpa, bash_file, max_bytes)) |bash| {
+                defer gpa.free(bash.text);
+                try d.history.importBash(bash.text, &counts);
+            } else |_| {}
+        }
     }
 
     // The previous command is per shell. Old lines have no shell, so use the line before.
@@ -143,6 +148,10 @@ pub fn loadHistory(d: *Daemon) !void {
         if (line.session.len > 0) try last_of.put(arena, line.session, id);
     }
 
+    if (platform.is_windows) {
+        d.history_file = openToAppend(io, d.paths.history_file) catch null;
+        return;
+    }
     const path_z = try gpa.dupeSentinel(u8, d.paths.history_file, 0);
     defer gpa.free(path_z);
     const fd = posix.openat(cwd.handle, path_z, .{
@@ -152,6 +161,24 @@ pub fn loadHistory(d: *Daemon) !void {
         .CLOEXEC = true,
     }, 0o600) catch return;
     d.history_file = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+}
+
+fn loadPowerShell(d: *Daemon, counts: *std.StringHashMapUnmanaged(u32)) !void {
+    var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const path = Io.Dir.cwd().readFile(d.io, d.paths.zsh_histfile, &buf) catch return;
+    if (!std.fs.path.isAbsolute(path)) return;
+    const file = readTail(d.io, d.gpa, path, max_bytes) catch return;
+    defer d.gpa.free(file.text);
+    try d.history.importPowerShell(file.text, counts);
+}
+
+/// Only the daemon writes to this file, so we can start at its end.
+fn openToAppend(io: Io, path: []const u8) !Io.File {
+    const file = try Io.Dir.cwd().createFile(io, path, .{ .truncate = false });
+    errdefer file.close(io);
+    var writer: Io.File.Writer = .initStreaming(file, io, &.{});
+    try writer.seekTo(try file.length(io));
+    return file;
 }
 
 /// Atomic, so a crash can't leave half a file.

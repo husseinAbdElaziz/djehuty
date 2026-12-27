@@ -10,6 +10,7 @@ const config = @import("../config.zig");
 const daemon = @import("../daemon.zig");
 const llm = @import("../llm.zig");
 const prompt = @import("../prompt.zig");
+const platform = @import("../platform.zig");
 const Shell = @import("../shell.zig").Shell;
 const wire = @import("../wire.zig");
 const commit = @import("commit.zig");
@@ -27,7 +28,7 @@ pub const Job = struct {
     around: []u8,
     /// Set when the line is a commit message. The model then reads the changes.
     commit: ?commit.Spot = null,
-    shell: Shell = .zsh,
+    shell: Shell = if (platform.is_windows) .powershell else .zsh,
     /// The answer is ready or on its way, so don't wait for a pause.
     now: bool = false,
 

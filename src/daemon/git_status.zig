@@ -7,6 +7,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const safe_git = @import("safe_git.zig");
+const platform = @import("../platform.zig");
 
 /// A key press waits this long for git when there's nothing to show yet.
 const max_wait_ms = 250;
@@ -44,7 +45,7 @@ pub const Cache = struct {
 
     /// The result lives in `arena`.
     pub fn get(self: *Cache, gpa: Allocator, arena: Allocator, io: Io, cwd: []const u8) ?[]const u8 {
-        if (cwd.len == 0 or cwd[0] != '/') return null;
+        if (!platform.isFullPath(cwd)) return null;
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
 
@@ -70,7 +71,7 @@ pub const Cache = struct {
 
     /// Starts git early, so the answer is there when the user gets to "git add ".
     pub fn warm(self: *Cache, gpa: Allocator, io: Io, cwd: []const u8) void {
-        if (cwd.len == 0 or cwd[0] != '/') return;
+        if (!platform.isFullPath(cwd)) return;
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
         if (self.ageOf(io, cwd) >= keep_ms and !self.runsFor(cwd)) _ = self.start(gpa, io, cwd);

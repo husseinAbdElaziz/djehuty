@@ -15,8 +15,10 @@ const llm = @import("llm.zig");
 const menu = @import("menu.zig");
 const paths_mod = @import("paths.zig");
 const Paths = paths_mod.Paths;
+const platform = @import("platform.zig");
 const plugin = @import("plugin.zig");
 const Stats = @import("stats.zig").Stats;
+const windows = @import("windows.zig");
 const wire = @import("wire.zig");
 const FsCache = @import("fscache.zig").FsCache;
 const Ai = @import("daemon/ai.zig").Ai;
@@ -128,9 +130,11 @@ pub fn run(
     config_then: ConfigStamp,
     detach: bool,
 ) !void {
-    if (detach) _ = std.c.setsid();
-    // New files are only for the owner.
-    _ = std.c.umask(0o077);
+    if (!platform.is_windows) {
+        if (detach) _ = std.c.setsid();
+        // New files are only for the owner.
+        _ = std.c.umask(0o077);
+    }
 
     const cwd = Io.Dir.cwd();
     // Only the owner may see the socket and the history.
@@ -192,14 +196,19 @@ pub fn run(
 
     // Leave the folder of the first shell, or its disk can't be ejected.
     // All our paths are full paths, and we already read HISTFILE above.
-    if (detach) std.process.setCurrentPath(io, "/") catch {};
+    if (platform.is_windows) {
+        // Windows looks for programs in the current folder first, so use one that's ours.
+        try std.process.setCurrentPath(io, paths.state_dir);
+    } else {
+        if (detach) std.process.setCurrentPath(io, "/") catch {};
 
-    const act: posix.Sigaction = .{ .handler = .{ .handler = onSignal }, .mask = posix.sigemptyset(), .flags = 0 };
-    posix.sigaction(.INT, &act, null);
-    posix.sigaction(.TERM, &act, null);
-    const ign: posix.Sigaction = .{ .handler = .{ .handler = posix.SIG.IGN }, .mask = posix.sigemptyset(), .flags = 0 };
-    posix.sigaction(.PIPE, &ign, null);
-    posix.sigaction(.HUP, &ign, null);
+        const act: posix.Sigaction = .{ .handler = .{ .handler = onSignal }, .mask = posix.sigemptyset(), .flags = 0 };
+        posix.sigaction(.INT, &act, null);
+        posix.sigaction(.TERM, &act, null);
+        const ign: posix.Sigaction = .{ .handler = .{ .handler = posix.SIG.IGN }, .mask = posix.sigemptyset(), .flags = 0 };
+        posix.sigaction(.PIPE, &ign, null);
+        posix.sigaction(.HUP, &ign, null);
+    }
 
     var accept_task = try io.concurrent(acceptLoop, .{ &d, &server });
     // "djehuty daemon stop" wakes this right away. A signal can take a second.
@@ -229,6 +238,10 @@ pub fn configStamp(io: Io, path: []const u8) ConfigStamp {
 }
 
 fn exitLater() void {
+    if (platform.is_windows) {
+        windows.sleep(2000);
+        std.process.exit(0);
+    }
     const two_seconds: std.c.timespec = .{ .sec = 2, .nsec = 0 };
     _ = std.c.nanosleep(&two_seconds, null);
     std.process.exit(0);
@@ -360,7 +373,7 @@ fn dispatch(conn: *Conn, line: []const u8) error{ Quit, OutOfMemory }!void {
         const uptime = d.started.untilNow(d.io, .awake).toSeconds();
         var buf: [256]u8 = undefined;
         conn.sendLine(std.fmt.bufPrint(&buf, "stat\t{d}\t{d}\t{d}\t{d}\t{d}", .{
-            entries, uptime, n, avg_us, std.c.getpid(),
+            entries, uptime, n, avg_us, if (platform.is_windows) std.os.windows.GetCurrentProcessId() else std.c.getpid(),
         }) catch return);
     } else if (std.mem.eql(u8, op, "q")) {
         conn.sendLine("q");

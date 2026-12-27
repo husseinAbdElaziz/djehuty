@@ -5,10 +5,13 @@ const Allocator = std.mem.Allocator;
 const EnvMap = std.process.Environ.Map;
 const Io = std.Io;
 const Shell = @import("shell.zig").Shell;
+const platform = @import("platform.zig");
+const owner = @import("owner.zig");
 
 /// Only the owner may read or write these.
-pub const private_file: Io.File.Permissions = @fromBackingInt(0o600);
-pub const private_dir: Io.File.Permissions = @fromBackingInt(0o700);
+/// On Windows the folders in your profile are already closed to other users.
+pub const private_file: Io.File.Permissions = if (platform.is_windows) .default_file else @fromBackingInt(0o600);
+pub const private_dir: Io.File.Permissions = if (platform.is_windows) .default_dir else @fromBackingInt(0o700);
 
 pub const Paths = struct {
     home: []const u8,
@@ -33,6 +36,7 @@ pub const Paths = struct {
     /// Doesn't create anything. All paths are full paths, because the daemon
     /// doesn't stay in the folder it started in.
     pub fn init(arena: Allocator, env: *const EnvMap) Allocator.Error!Paths {
+        if (platform.is_windows) return initWindows(arena, env);
         const home = absolute(env.get("HOME")) orelse "/";
         const join = std.fs.path.join;
 
@@ -69,7 +73,34 @@ pub const Paths = struct {
         };
     }
 
+    /// Keep the state folder the same as in shell/djehuty.ps1.
+    fn initWindows(arena: Allocator, env: *const EnvMap) Allocator.Error!Paths {
+        const home = try windowsDir(arena, env, "USERPROFILE") orelse "C:/";
+        const config_base = try windowsDir(arena, env, "APPDATA") orelse try std.fmt.allocPrint(arena, "{s}/AppData/Roaming", .{home});
+        const state_base = try windowsDir(arena, env, "LOCALAPPDATA") orelse try std.fmt.allocPrint(arena, "{s}/AppData/Local", .{home});
+        const config_dir = try std.fmt.allocPrint(arena, "{s}/djehuty", .{config_base});
+        const state_dir = try std.fmt.allocPrint(arena, "{s}/djehuty", .{state_base});
+        const plugin_file = try std.fmt.allocPrint(arena, "{s}/plugin.ps1", .{state_dir});
+        return .{
+            .home = home,
+            .config_dir = config_dir,
+            .config_file = try std.fmt.allocPrint(arena, "{s}/config.yaml", .{config_dir}),
+            .state_dir = state_dir,
+            .socket = try std.fmt.allocPrint(arena, "{s}/daemon.sock", .{state_dir}),
+            .history_file = try std.fmt.allocPrint(arena, "{s}/history.tsv", .{state_dir}),
+            // PowerShell's own history. Only the plugin knows where it is.
+            .zsh_histfile = try std.fmt.allocPrint(arena, "{s}/powershell.histfile", .{state_dir}),
+            .bash_histfile = "",
+            .stats_file = try std.fmt.allocPrint(arena, "{s}/stats.tsv", .{state_dir}),
+            .lock_file = try std.fmt.allocPrint(arena, "{s}/daemon.lock", .{state_dir}),
+            .plugin_file = plugin_file,
+            .bash_plugin_file = "",
+            .live_file = "",
+        };
+    }
+
     pub fn pluginFile(self: *const Paths, shell: Shell) []const u8 {
+        if (platform.is_windows) return self.plugin_file;
         return switch (shell) {
             .zsh => self.plugin_file,
             .bash => self.bash_plugin_file,
@@ -81,9 +112,17 @@ pub const Paths = struct {
     pub fn makeStateDir(self: *const Paths, io: Io) !void {
         const cwd = Io.Dir.cwd();
         try cwd.createDirPath(io, self.state_dir);
+        if (platform.is_windows) return if (owner.isMine(self.state_dir)) {} else error.UnsafeStateDir;
         cwd.setFilePermissions(io, self.state_dir, private_dir, .{}) catch return error.UnsafeStateDir;
     }
 };
+
+/// A folder from the environment, with "/" and without one at the end.
+fn windowsDir(arena: Allocator, env: *const EnvMap, name: []const u8) Allocator.Error!?[]const u8 {
+    const path = platform.plainSlashes(try arena.dupe(u8, env.get(name) orelse return null));
+    if (!platform.isFullPath(path)) return null;
+    return std.mem.trimEnd(u8, path, "/");
+}
 
 /// The XDG rules say to ignore relative paths.
 fn absolute(v: ?[]const u8) ?[]const u8 {

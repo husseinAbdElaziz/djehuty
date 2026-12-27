@@ -145,6 +145,7 @@ pub fn explain(ctx: *const Ctx) !void {
 
     var output = try ctx.readPiped();
     if (last_cmd.len == 0 and output.len == 0) {
+        if (platform.is_windows) return ctx.fail("no last command to explain. Set up PowerShell first: djehuty init", .{});
         return ctx.fail(
             \\no last command to explain.
             \\Load the shell integration first:  eval "$(djehuty init {s})"
@@ -156,7 +157,7 @@ pub fn explain(ctx: *const Ctx) !void {
         // --rerun: run the command again to see its output.
         const res = std.process.run(ctx.arena, ctx.io, .{
             // bash can be anywhere, so find it in PATH.
-            .argv = &.{ switch (ctx.shell()) {
+            .argv = if (platform.is_windows) &.{ ctx.env.get("DJEHUTY_PWSH") orelse return ctx.fail("open a new terminal first", .{}), "-NoProfile", "-Command", last_cmd } else &.{ switch (ctx.shell()) {
                 .zsh => "/bin/zsh",
                 .bash => "bash",
             }, "-c", last_cmd },

@@ -11,6 +11,7 @@ const extends = base.extends;
 const inList = base.inList;
 const words = @import("shell_words.zig");
 const owner = @import("../owner.zig");
+const platform = @import("../platform.zig");
 
 /// Sub-commands that work on changed files.
 pub fn showsChanged(sub: []const u8) bool {
@@ -20,7 +21,7 @@ pub fn showsChanged(sub: []const u8) bool {
 /// The first folder upwards from `cwd` with a ".git" in it, or empty.
 /// The result is a piece of `cwd`.
 pub fn projectRoot(io: Io, cwd: []const u8) []const u8 {
-    if (cwd.len == 0 or cwd[0] != '/') return "";
+    if (!platform.isFullPath(cwd)) return "";
     var buf: [Io.Dir.max_path_bytes]u8 = undefined;
     var at: []const u8 = cwd;
     var depth: usize = 0;
@@ -35,7 +36,7 @@ pub fn projectRoot(io: Io, cwd: []const u8) []const u8 {
 /// Null outside a repo.
 pub fn findRepo(arena: Allocator, src: Sources, cwd: []const u8) Allocator.Error!?Repo {
     const io = src.io;
-    if (cwd.len == 0 or cwd[0] != '/') return null;
+    if (!platform.isFullPath(cwd)) return null;
     var at: []const u8 = cwd;
     var depth: usize = 0;
     while (depth < 40) : (depth += 1) {
@@ -49,12 +50,16 @@ pub fn findRepo(arena: Allocator, src: Sources, cwd: []const u8) Allocator.Error
                 const text = src.read(arena, dot_git) orelse return null;
                 const line = std.mem.trim(u8, text, " \t\r\n");
                 if (!std.mem.startsWith(u8, line, "gitdir: ")) return null;
-                git_dir = try std.fs.path.resolve(arena, &.{ at, line["gitdir: ".len..] });
+                const real = platform.plainSlashes(try std.fs.path.resolve(arena, &.{ at, line["gitdir: ".len..] }));
+                if (platform.is_windows and !platform.isFullPath(real)) return null;
+                git_dir = real;
             }
             var common = git_dir;
             const common_file = try std.fs.path.join(arena, &.{ git_dir, "commondir" });
             if (src.read(arena, common_file)) |text| {
-                common = try std.fs.path.resolve(arena, &.{ git_dir, std.mem.trim(u8, text, " \t\r\n") });
+                const real = platform.plainSlashes(try std.fs.path.resolve(arena, &.{ git_dir, std.mem.trim(u8, text, " \t\r\n") }));
+                if (platform.is_windows and !platform.isFullPath(real)) return null;
+                common = real;
             }
             return .{ .root = at, .git = git_dir, .common = common };
         } else |_| {}
@@ -152,6 +157,7 @@ fn addChanged(list: *List, src: Sources, root: []const u8, sub: []const u8, part
         if (words.hasControl(entry[3..])) continue;
         const abs = try std.fs.path.join(arena, &.{ root, entry[3..] });
         const rel = try std.fs.path.relativeAlloc(arena, "/", null, src.cwd, abs);
+        if (platform.is_windows) std.mem.replaceScalar(u8, rel, '\\', platform.slashFor(partial));
         var text: std.ArrayList(u8) = .empty;
         // "git diff --output=x" must not come from a file with that name.
         try words.escapeHere(arena, &text, rel);

@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const platform = @import("../platform.zig");
 
 /// A count fades to half after this many commands.
 pub const half: f32 = 2000;
@@ -68,7 +69,7 @@ pub const Places = struct {
 
     /// Command number `id` ran in `path`. `seq` counts all commands.
     pub fn bump(self: *Places, path: []const u8, id: u32, seq: u64) Allocator.Error!void {
-        if (path.len == 0 or path[0] != '/') return;
+        if (!platform.isFullPath(path)) return;
         const at = self.index.get(path) orelse blk: {
             if (self.list.items.len >= max_places) try self.dropWeak(seq);
             const owned = try self.arena.allocator().dupe(u8, path);

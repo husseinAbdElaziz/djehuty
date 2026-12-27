@@ -1,10 +1,13 @@
 const std = @import("std");
 const testing = std.testing;
+const platform = @import("platform.zig");
 const paths = @import("paths.zig");
 const Paths = paths.Paths;
 const EnvMap = std.process.Environ.Map;
 
 test "default and xdg paths" {
+    // The folders in this test are Unix ones.
+    if (platform.is_windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

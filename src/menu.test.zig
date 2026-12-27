@@ -1,5 +1,6 @@
 const std = @import("std");
 const testing = std.testing;
+const platform = @import("platform.zig");
 const menu = @import("menu.zig");
 const max_items = menu.max_items;
 const build = menu.build;
@@ -36,7 +37,7 @@ const Fixture = struct {
         var f: Fixture = .{ .tmp = testing.tmpDir(.{}), .arena = std.heap.ArenaAllocator.init(testing.allocator), .root = "" };
         var buf: [Io.Dir.max_path_bytes]u8 = undefined;
         const n = try f.tmp.dir.realPath(testing.io, &buf);
-        f.root = try f.arena.allocator().dupe(u8, buf[0..n]);
+        f.root = try f.arena.allocator().dupe(u8, platform.plainSlashes(buf[0..n]));
         return f;
     }
 
@@ -90,6 +91,8 @@ test "sub-commands and flags" {
 }
 
 test "files and folders" {
+    // The paths in this test are Unix ones. See windows.test.zig.
+    if (platform.is_windows) return error.SkipZigTest;
     var f = try Fixture.init();
     defer f.deinit();
     try f.write("src/main.zig", "x");
@@ -114,6 +117,8 @@ test "files and folders" {
 }
 
 test "a file name with a newline is never offered" {
+    // The paths in this test are Unix ones. See windows.test.zig.
+    if (platform.is_windows) return error.SkipZigTest;
     var f = try Fixture.init();
     defer f.deinit();
     // Accepting such a row would put a second command on the line.
@@ -128,6 +133,8 @@ test "a file name with a newline is never offered" {
 }
 
 test "a file name that looks like an option is offered as a file" {
+    // The paths in this test are Unix ones. See windows.test.zig.
+    if (platform.is_windows) return error.SkipZigTest;
     var f = try Fixture.init();
     defer f.deinit();
     // Without "./", rm would read "-rf" as an option, and vim would run "+cmd".
@@ -232,6 +239,8 @@ test "a branch without a commit is still the current branch" {
 }
 
 test "git add lists changed files" {
+    // The paths in this test are Unix ones. See windows.test.zig.
+    if (platform.is_windows) return error.SkipZigTest;
     var f = try Fixture.init();
     defer f.deinit();
     try f.write(".git/HEAD", "ref: refs/heads/main\n");
@@ -370,6 +379,8 @@ fn noGone(_: *anyopaque, line: []const u8) bool {
 }
 
 test "a line that can not work here is not a row" {
+    // The paths in this test are Unix ones. See windows.test.zig.
+    if (platform.is_windows) return error.SkipZigTest;
     var f = try Fixture.init();
     defer f.deinit();
     try f.write("src/main.zig", "x");
@@ -385,6 +396,8 @@ test "a line that can not work here is not a row" {
 }
 
 test "cd offers folders from somewhere else" {
+    // The paths in this test are Unix ones. See windows.test.zig.
+    if (platform.is_windows) return error.SkipZigTest;
     var f = try Fixture.init();
     defer f.deinit();
     try f.write("work-here/x", "x");
@@ -472,6 +485,8 @@ test "nothing for an empty line or an open quote" {
 }
 
 test "command index reads PATH" {
+    // The paths in this test are Unix ones. See windows.test.zig.
+    if (platform.is_windows) return error.SkipZigTest;
     var f = try Fixture.init();
     defer f.deinit();
     try f.write("bin/zz-tool", "x");
@@ -504,5 +519,6 @@ test "a file of mine is mine, a missing file is not" {
     try testing.expect(owner.isMine(path));
     try testing.expect(!owner.isMine(try std.fs.path.join(f.arena.allocator(), &.{ f.root, "gone.txt" })));
     // "/" belongs to root.
+    if (platform.is_windows) return;
     if (std.c.geteuid() != 0) try testing.expect(!owner.isMine("/"));
 }

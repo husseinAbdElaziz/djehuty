@@ -15,7 +15,8 @@ comptime {
     _ = @import("fscache.test.zig");
     _ = @import("history.test.zig");
     _ = @import("keychain.test.zig");
-    _ = @import("live/state.test.zig");
+    // Only for bash.
+    if (!@import("platform.zig").is_windows) _ = @import("live/state.test.zig");
     _ = @import("llm.test.zig");
     _ = @import("menu.test.zig");
     _ = @import("llm/http.test.zig");
@@ -23,11 +24,13 @@ comptime {
     _ = @import("paths.test.zig");
     _ = @import("prompt.test.zig");
     _ = @import("redact.test.zig");
+    _ = @import("redact_powershell.test.zig");
     _ = @import("sanitize.test.zig");
     _ = @import("shell.test.zig");
     _ = @import("specs.test.zig");
     _ = @import("sse.test.zig");
     _ = @import("stats.test.zig");
     _ = @import("timeout.test.zig");
+    _ = @import("windows.test.zig");
     _ = @import("wire.test.zig");
 }

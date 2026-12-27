@@ -1,5 +1,6 @@
 const std = @import("std");
 const testing = std.testing;
+const platform = @import("platform.zig");
 const history = @import("history.zig");
 const max_entries = history.max_entries;
 const History = history.History;
@@ -22,6 +23,8 @@ fn runAll(h: *History, cmds: []const []const u8) !?u32 {
 }
 
 test "the command used last wins" {
+    // The folders in this test are Unix ones.
+    if (platform.is_windows) return error.SkipZigTest;
     var h = History.init(testing.allocator);
     defer h.deinit();
     _ = try run(&h, "git status", "/a");
@@ -84,6 +87,8 @@ test "what came after the last command comes first" {
 }
 
 test "the same folder wins over newer" {
+    // The folders in this test are Unix ones.
+    if (platform.is_windows) return error.SkipZigTest;
     var h = History.init(testing.allocator);
     defer h.deinit();
     _ = try run(&h, "npm run dev", "/web");
@@ -262,6 +267,8 @@ test "words, and the heaviest lines on the way" {
 }
 
 test "jump finds the folders used most" {
+    // The folders in this test are Unix ones.
+    if (platform.is_windows) return error.SkipZigTest;
     var h = History.init(testing.allocator);
     defer h.deinit();
     for (0..3) |_| _ = try run(&h, "ls", "/work/tools/Djehuty");
@@ -311,6 +318,8 @@ test "history stays bounded and keeps the newest" {
 }
 
 test "private and tiny commands are skipped" {
+    // The folders in this test are Unix ones.
+    if (platform.is_windows) return error.SkipZigTest;
     var h = History.init(testing.allocator);
     defer h.deinit();
     try testing.expect(try run(&h, " export SECRET=1", "/a") == null);
@@ -394,4 +403,14 @@ test "bash history with times: a time is no command, and many lines stay one com
     try h.importBash("#1700000000\ndocker login -u bob -p hunter2 reg.io\n#1700000001\ndocker ps -a\n", null);
     try testing.expectEqual(@as(usize, 1), h.entries.items.len);
     try testing.expectEqualStrings(" ps -a", guess(&h, "docker", .{}));
+}
+
+test "a PowerShell history file keeps commands with many lines together" {
+    const gpa = std.testing.allocator;
+    var reader = @import("history.zig").PowerShellReader.init("git status\r\nforeach ($i in 1..2) {`\r\n  $i`\r\n}\r\nls");
+    defer reader.deinit(gpa);
+    try std.testing.expectEqualStrings("git status", (try reader.next(gpa)).?);
+    try std.testing.expectEqualStrings("foreach ($i in 1..2) {\n  $i\n}", (try reader.next(gpa)).?);
+    try std.testing.expectEqualStrings("ls", (try reader.next(gpa)).?);
+    try std.testing.expect(try reader.next(gpa) == null);
 }

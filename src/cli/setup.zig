@@ -9,13 +9,15 @@ const plugin = @import("../plugin.zig");
 const Shell = @import("../shell.zig").Shell;
 const config_file = @import("config_file.zig");
 const Ctx = @import("ctx.zig").Ctx;
+const powershell = @import("powershell.zig");
 const settings = @import("settings.zig");
 
 const eql = std.mem.eql;
-const Pairs = std.ArrayList([2][]const u8);
+pub const Pairs = std.ArrayList([2][]const u8);
 
 /// The start file of the shell, where the plugin line goes.
 pub fn rcPath(ctx: *const Ctx, shell: Shell) ![]const u8 {
+    if (platform.is_windows) return powershell.profilePath(ctx);
     switch (shell) {
         .zsh => {
             const zdotdir: []const u8 = ctx.env.get("ZDOTDIR") orelse "";
@@ -32,7 +34,7 @@ pub fn rcLoadsUs(ctx: *const Ctx, rc: []const u8, shell: Shell) bool {
     });
 }
 
-fn rcHas(ctx: *const Ctx, rc: []const u8, needle: []const u8) bool {
+pub fn rcHas(ctx: *const Ctx, rc: []const u8, needle: []const u8) bool {
     const text = Io.Dir.cwd().readFileAlloc(ctx.io, rc, ctx.arena, .limited(4 << 20)) catch return false;
     return std.mem.indexOf(u8, text, needle) != null;
 }
@@ -55,6 +57,7 @@ fn loginShell(ctx: *const Ctx) []const u8 {
 
 /// The bash version when it's too old for the plugin, like the 3.2 on a Mac. Else null.
 pub fn oldBash(ctx: *const Ctx) !?[]const u8 {
+    if (platform.is_windows) return null;
     // The plugin called us, so this bash is new enough.
     if (Shell.named(ctx.env) != null) return null;
     const login = loginShell(ctx);
@@ -100,6 +103,7 @@ fn quotePath(ctx: *const Ctx, path: []const u8) ![]const u8 {
 }
 
 pub fn run(ctx: *const Ctx) !void {
+    if (platform.is_windows) return powershell.run(ctx);
     if (ctx.args.len > 0) {
         if (Shell.parse(ctx.args[0])) |shell| {
             // The bash plugin loads a library from the state folder, so write it first.
@@ -146,7 +150,7 @@ pub fn run(ctx: *const Ctx) !void {
 
 /// Question 1. Fills `pairs` with the config to save.
 /// Returns the provider that needs a key ("" for none), or null when the input ended.
-fn askModel(ctx: *const Ctx, pairs: *Pairs) !?[]const u8 {
+pub fn askModel(ctx: *const Ctx, pairs: *Pairs) !?[]const u8 {
     try ctx.print(
         \\Djehuty setup. 3 questions.
         \\
@@ -216,11 +220,11 @@ else
 ;
 
 /// Question 2: the API key for `name`.
-fn askKey(ctx: *const Ctx, shell: Shell, name: []const u8) !void {
+pub fn askKey(ctx: *const Ctx, shell: Shell, name: []const u8) !void {
     const env_name: []const u8 = if (eql(u8, name, "anthropic")) "ANTHROPIC_API_KEY" else "OPENAI_API_KEY";
     const has_env = if (ctx.env.get(env_name)) |v| v.len > 0 else false;
     if (!platform.is_mac) {
-        // There's no Keychain on Linux, the key comes from the environment.
+        // There's no Keychain here, the key comes from the environment.
         if (has_env) return ctx.print("\n2/3  API key. Found in ${s}.\n", .{env_name});
         return ctx.print("\n2/3  API key. {s}\n", .{try llm.keyHint(ctx.arena, shell, name, env_name)});
     }

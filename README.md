@@ -4,7 +4,7 @@
 
 # Djehuty
 
-Shell autocomplete that learns how you work, for zsh and bash. It suggests the rest of your command as you type and shows a menu of what can come next. It can also turn plain English into a command. Everything runs on your machine unless you pick a cloud model.
+Shell autocomplete that learns how you work, for zsh, bash and PowerShell. It suggests the rest of your command as you type and shows a menu of what can come next. It can also turn plain English into a command. Everything runs on your machine unless you pick a cloud model.
 
 [![CI](https://github.com/husseinAbdElaziz/djehuty/actions/workflows/ci.yml/badge.svg)](https://github.com/husseinAbdElaziz/djehuty/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -83,12 +83,15 @@ Djehuty works in zsh and in bash 4.4 or newer, with the same features and one sh
 | --- | --- | --- |
 | macOS 26 or newer (Apple Silicon and Intel) | Apple on-device model | macOS Keychain |
 | Linux (x86_64 and aarch64) | none, until you pick one | environment variable |
+| Windows 10 and 11, PowerShell 7.4 or newer | none, until you pick one | environment variable |
+
+Windows support is new. The keys and the menu are a bit different there, see [Windows](docs/technical.md#windows).
 
 ## Installation
 
 ### 1. Install
 
-On macOS and Linux:
+On macOS and Linux (also in WSL):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/husseinAbdElaziz/djehuty/main/scripts/install.sh | sh
@@ -99,6 +102,12 @@ Or with [Homebrew](https://brew.sh):
 ```sh
 brew install husseinAbdElaziz/tap/djehuty
 djehuty init
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/husseinAbdElaziz/djehuty/main/scripts/install.ps1 | iex
 ```
 
 You can also [download a binary or build from source](docs/technical.md#installation).
@@ -153,7 +162,7 @@ Start typing and the suggestions show up.
 | Esc | Close the menu for this command line |
 | Ctrl-G | Turn the text you typed into a command |
 
-In bash, Alt-G also inserts the best suggestion.
+In bash, Alt-G also inserts the best suggestion. In PowerShell the menu opens with F2, and the [keys](docs/technical.md#powershell) are a bit different.
 
 You can change the Ctrl-G and Alt-G keys with [environment variables](docs/technical.md#environment-variables).
 
@@ -181,7 +190,7 @@ Suggestions from your history and the menu work without a model. You need one fo
 | `openai` | cloud | API key |
 | Local server (LM Studio, Ollama, llama.cpp) | on your machine | a running server |
 | `claude` | the Claude Code CLI | Claude Code, logged in. No API key. |
-| `none` (default on Linux) | | nothing. AI is off. |
+| `none` (default on Linux and Windows) | | nothing. AI is off. |
 
 Switch with `djehuty init`, or directly:
 
@@ -202,7 +211,7 @@ If you pick a cloud model:
 - What you type at the prompt stays on your machine. Only what you send with Ctrl-G, `ask`, `explain` or `chat` goes to the cloud, unless you also turn on cloud suggestions.
 - Staged changes are never sent. Only a model on your machine reads them.
 - Passwords, tokens and keys are removed from a request before it's sent. This catches most secrets, but don't count on it for all of them.
-- Your API key is kept in the macOS Keychain. On Linux it's read from an environment variable. Djehuty never writes it to a file.
+- Your API key is kept in the macOS Keychain. On Linux and Windows it's read from an environment variable. Djehuty never writes it to a file.
 
 More in [privacy and security](docs/technical.md#privacy-and-security).
 

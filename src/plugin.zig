@@ -6,8 +6,10 @@ const Allocator = std.mem.Allocator;
 const paths_mod = @import("paths.zig");
 const Paths = paths_mod.Paths;
 const Shell = @import("shell.zig").Shell;
+const platform = @import("platform.zig");
 
 pub fn script(shell: Shell) []const u8 {
+    if (platform.is_windows) return @embedFile("djehuty.ps1");
     return switch (shell) {
         .zsh => @embedFile("djehuty.zsh"),
         .bash => @embedFile("djehuty.bash"),
@@ -15,14 +17,14 @@ pub fn script(shell: Shell) []const u8 {
 }
 
 /// The library for live suggestions in bash.
-const live = @embedFile("live.so");
+const live = if (platform.is_windows) "" else @embedFile("live.so");
 
 /// Updates the copies on disk, so the next shell gets the new plugin after an upgrade.
 pub fn write(io: Io, paths: *const Paths, gpa: Allocator) !void {
     // Shells source these files, so the folder must be ours.
     try paths.makeStateDir(io);
     // Goes first, because the bash plugin loads it.
-    try writeOne(io, paths.live_file, live, gpa);
+    if (!platform.is_windows) try writeOne(io, paths.live_file, live, gpa);
     for (std.enums.values(Shell)) |shell| try writeOne(io, paths.pluginFile(shell), script(shell), gpa);
 }
 

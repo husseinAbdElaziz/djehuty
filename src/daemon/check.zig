@@ -14,6 +14,7 @@ const history = @import("../history.zig");
 const menu = @import("../menu.zig");
 const specs = @import("../specs.zig");
 const shell_words = @import("../menu/shell_words.zig");
+const platform = @import("../platform.zig");
 const inList = @import("../menu/base.zig").inList;
 
 pub const Checker = struct {
@@ -73,10 +74,12 @@ pub const Checker = struct {
 
     /// A file that a tool should read has to exist.
     fn pathIsThere(self: *Checker, line: []const u8, word: []const u8, wants_folder: bool) bool {
-        if (word[0] == '~' and !std.mem.startsWith(u8, word, "~/")) return true;
+        if (word[0] == '~' and !std.mem.startsWith(u8, word, "~/") and !(platform.is_windows and std.mem.startsWith(u8, word, "~\\"))) return true;
+        // "\folder" is on the drive you're on, and "\\server\x" is on another computer.
+        if (platform.is_windows and platform.isSlash(word[0])) return true;
         if (!wants_folder) {
             // Only check words that look like a path. In "head -n 20 file", 20 isn't a file.
-            if (std.mem.indexOfAny(u8, word, "/.") == null) return true;
+            if (std.mem.indexOfAny(u8, word, if (platform.is_windows) "/\\." else "/.") == null) return true;
             // "https://site" and "notes.md:12" aren't plain paths.
             if (std.mem.indexOfScalar(u8, word, ':') != null) return true;
             // "--theme one.dark": the word can be the value of the flag before it.
@@ -84,12 +87,12 @@ pub const Checker = struct {
         }
 
         const cwd = self.src.cwd;
-        const plain = shell_words.unescape(self.arena, word) catch return true;
+        const plain = platform.plainSlashes(shell_words.unescape(self.arena, word) catch return true);
         const path = if (std.mem.startsWith(u8, plain, "~/"))
             std.fs.path.join(self.arena, &.{ self.src.home, plain[2..] }) catch return true
-        else if (plain[0] == '/')
+        else if (if (platform.is_windows) platform.isFullPath(plain) else plain[0] == '/')
             plain
-        else if (cwd.len > 0 and cwd[0] == '/')
+        else if (platform.isFullPath(cwd))
             std.fs.path.join(self.arena, &.{ cwd, plain }) catch return true
         else
             return true;

@@ -2,8 +2,27 @@
 
 const std = @import("std");
 const EnvMap = std.process.Environ.Map;
+const platform = @import("platform.zig");
 
-pub const Shell = enum {
+pub const Shell = if (platform.is_windows) WindowsShell else UnixShell;
+
+const WindowsShell = enum {
+    powershell,
+
+    pub fn parse(name: []const u8) ?Shell {
+        return std.meta.stringToEnum(Shell, name);
+    }
+
+    pub fn named(env: *const EnvMap) ?Shell {
+        return parse(env.get("DJEHUTY_SHELL") orelse return null);
+    }
+
+    pub fn of(_: *const EnvMap) Shell {
+        return .powershell;
+    }
+};
+
+const UnixShell = enum {
     zsh,
     bash,
 

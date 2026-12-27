@@ -5,6 +5,7 @@ const Io = std.Io;
 
 const build_options = @import("build_options");
 const Paths = @import("paths.zig").Paths;
+const platform = @import("platform.zig");
 const Ctx = @import("cli/ctx.zig").Ctx;
 const ai = @import("cli/ai.zig");
 const daemon_cmd = @import("cli/daemon_cmd.zig");
@@ -29,6 +30,17 @@ const help_text =
     \\  djehuty stats [days]       How much it typed for you. 7 days if not given.
     \\  djehuty version
     \\
+    \\
+++ keys_text;
+
+const keys_text = if (platform.is_windows)
+    \\In PowerShell:
+    \\  Right arrow          accept the grey suggestion
+    \\  Alt-F                accept one word
+    \\  F2                   show the suggestions as a list
+    \\  Ctrl-G               turn the line you typed into a command
+    \\
+else
     \\In zsh:
     \\  Right arrow or End   accept the grey suggestion
     \\  Alt-F                accept one word

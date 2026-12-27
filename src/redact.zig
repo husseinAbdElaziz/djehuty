@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const platform = @import("platform.zig");
 
 pub const mask = "[REDACTED]";
 
@@ -555,6 +556,11 @@ pub fn redact(gpa: Allocator, input: []const u8) Allocator.Error![]u8 {
         }
         try out.appendSlice(gpa, word);
         i = w;
+    }
+    if (platform.is_windows) {
+        const text = try out.toOwnedSlice(gpa);
+        defer gpa.free(text);
+        return @import("redact_powershell.zig").redact(gpa, text);
     }
     return out.toOwnedSlice(gpa);
 }

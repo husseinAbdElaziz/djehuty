@@ -7,6 +7,11 @@ const redact = @import("redact.zig");
 const sanitize = @import("sanitize.zig");
 const Shell = @import("shell.zig").Shell;
 
+const own_tools = if (platform.is_windows)
+    "Use PowerShell cmdlets (Get-ChildItem, Select-String, Where-Object) unless the request names another tool."
+else
+    std.fmt.comptimePrint("Use the tools that ship with {s} ({s} ls, sed, find, grep) unless the request names another tool.", .{ platform.name, platform.tools });
+
 // The prompts name the system, because a command for a Mac can fail on Linux.
 // Some also name the shell. There's one text per shell, made at build time.
 
@@ -15,11 +20,11 @@ pub fn systemCmd(shell: Shell) []const u8 {
         inline else => |s| comptime std.fmt.comptimePrint(
             \\You turn a request into one shell command for {s} on {s}.
             \\Reply with the command only. One line. No explanation, no markdown, no backticks.
-            \\Use the tools that ship with {s} ({s} ls, sed, find, grep) unless the request names another tool.
+            \\{s}
             \\Never invent flags. If you are not sure a flag exists, pick a simpler command.
             \\Write "." for the current folder, not its full path.
             \\If the request can not be done with a command, reply with one line that starts with "# " and says why.
-        , .{ @tagName(s), platform.name, platform.name, platform.tools }),
+        , .{ @tagName(s), platform.name, own_tools }),
     };
 }
 

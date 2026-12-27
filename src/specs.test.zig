@@ -1,4 +1,5 @@
 const std = @import("std");
+const platform = @import("platform.zig");
 const testing = std.testing;
 const specs = @import("specs.zig");
 const Where = specs.Where;
@@ -118,6 +119,8 @@ test "unknown command and complete words give nothing" {
 }
 
 test "context" {
+    // The paths in this test are Unix ones. See windows.test.zig.
+    if (platform.is_windows) return error.SkipZigTest;
     var c = contextIn(&test_cmds, "gi");
     try std.testing.expectEqual(Where.command, c.where);
     try std.testing.expectEqualStrings("gi", c.partial);

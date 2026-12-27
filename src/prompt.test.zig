@@ -1,5 +1,6 @@
 const std = @import("std");
 const testing = std.testing;
+const platform = @import("platform.zig");
 const prompt = @import("prompt.zig");
 const userSuggest = prompt.userSuggest;
 const userExplain = prompt.userExplain;
@@ -103,6 +104,7 @@ test "userCommit has the changes and the start that is typed" {
 }
 
 test "the prompts name the shell, and differ in nothing else" {
+    if (platform.is_windows) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     try std.testing.expect(std.mem.indexOf(u8, prompt.systemCmd(.zsh), "one shell command for zsh on ") != null);
     try std.testing.expect(std.mem.indexOf(u8, prompt.systemCmd(.bash), "one shell command for bash on ") != null);

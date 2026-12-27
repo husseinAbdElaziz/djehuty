@@ -17,6 +17,7 @@ On this page, "inline suggestion" is the grey text after the cursor, and "menu" 
 - [Performance](#performance)
 - [Installation](#installation)
 - [Linux](#linux)
+- [Windows](#windows)
 - [bash](#bash)
 - [Troubleshooting](#troubleshooting)
 - [Uninstall](#uninstall)
@@ -28,6 +29,7 @@ On this page, "inline suggestion" is the grey text after the cursor, and "menu" 
 ```
 zsh plugin           --unix socket-->            djehuty daemon  -->  history + tool specs   (about 0.1 ms)
 bash plugin          --unix socket-->                            -->  AI model, after you pause typing
+PowerShell plugin    --unix socket-->
 
 djehuty ask / cmd / explain / chat  -->  AI provider (Apple helper, HTTPS, or a local program)
 ```
@@ -55,7 +57,7 @@ When the daemon starts, it imports your zsh history file. If you use bash, it al
 | `~/.local/state/djehuty/live.tries` | Counts how often bash tried to load the library, so a broken file isn't loaded forever |
 | macOS Keychain | API keys (macOS only) |
 
-`XDG_CONFIG_HOME` and `XDG_STATE_HOME` are respected.
+`XDG_CONFIG_HOME` and `XDG_STATE_HOME` are respected. Windows has [other folders](#powershell).
 
 ## What it suggests
 
@@ -455,6 +457,8 @@ cp djehuty-$V-linux-$A/djehuty ~/.local/bin/
 djehuty init
 ```
 
+On Windows, take `djehuty-<version>-windows-x86_64.zip` (or `-aarch64.zip` for ARM), put `djehuty.exe` in a folder of your choice and run `djehuty init` there.
+
 ### From source
 
 Requirements:
@@ -470,6 +474,8 @@ djehuty init
 ```
 
 This takes about a minute and installs into `~/.local/bin`. If the script says that `~/.local/bin` isn't on your `PATH`, add the line it prints to your shell start file and open a new terminal.
+
+On Windows, run `zig build -Doptimize=safe` instead of the script. The program is `zig-out\bin\djehuty.exe`.
 
 | Option | How |
 | --- | --- |
@@ -492,6 +498,77 @@ export ANTHROPIC_API_KEY=<your key>
 `djehuty key status` shows where each key comes from. `djehuty key set` and `djehuty key delete` work only on macOS.
 
 Tested on Debian 13 with zsh 5.9 and bash 5.2.
+
+## Windows
+
+Djehuty works in PowerShell 7.4 or newer, on Windows 10 and 11 (x86_64 and ARM64). It's new, so please [open an issue](https://github.com/husseinAbdElaziz/djehuty/issues) if something breaks.
+
+The PowerShell that comes with Windows is 5.1, and it can't show suggestions from a plugin. Install the new one next to it:
+
+```powershell
+winget install Microsoft.PowerShell
+```
+
+Then open PowerShell 7 and install Djehuty:
+
+```powershell
+irm https://raw.githubusercontent.com/husseinAbdElaziz/djehuty/main/scripts/install.ps1 | iex
+```
+
+This puts `djehuty.exe` in `%LOCALAPPDATA%\Programs\djehuty`, and `djehuty init` adds a line to your `$PROFILE`. To set it up by hand, add this at the end of that file:
+
+```powershell
+djehuty init powershell | Out-String | Invoke-Expression
+```
+
+As on Linux there's no Apple model and no Keychain. Djehuty starts with `provider: none` and reads API keys from environment variables. Add yours to `$PROFILE`, before the Djehuty line:
+
+```powershell
+$env:ANTHROPIC_API_KEY = '<your key>'
+```
+
+### PowerShell
+
+PowerShell draws the suggestions itself, with its own line editor PSReadLine. That's why the keys are not the same as in zsh and bash:
+
+| Key | Action |
+| --- | --- |
+| Right arrow | Accept the inline suggestion |
+| Alt-F | Accept one word of it |
+| F2 | Switch between the inline suggestion and the menu |
+| Down / Up | Move in the menu |
+| Ctrl-G | Turn the text you typed into a command |
+
+Set `DJEHUTY_TRANSLATE_KEY` before the Djehuty line to use another key than Ctrl-G. It takes the names of PSReadLine, like `Ctrl+k`. The other variables of zsh and bash do nothing here.
+
+To always start with the menu, or to change the color of the inline suggestion:
+
+```powershell
+Set-PSReadLineOption -PredictionViewStyle ListView
+Set-PSReadLineOption -Colors @{ InlinePrediction = '#8a8a8a' }
+```
+
+PSReadLine can also suggest lines from its own history. Djehuty turns that off, because it imports the same history.
+
+A few things work differently from zsh:
+
+- PSReadLine asks for suggestions only when you press a key. An answer from the model comes later, so you see it at the next key press.
+- There's no suggestion on an empty line.
+- The menu has at most 10 rows, and PSReadLine picks its look.
+- cmd and Git Bash aren't supported.
+
+The files are in other folders too:
+
+| Path | Content |
+| --- | --- |
+| `%APPDATA%\djehuty\config.yaml` | Your settings |
+| `%LOCALAPPDATA%\djehuty\` | History, stats, the socket and the plugin, with the same names as in [Files](#files) |
+| `%LOCALAPPDATA%\djehuty\plugin.ps1` | The PowerShell plugin |
+| `%LOCALAPPDATA%\djehuty\predictor-*.dll` | The part of the plugin that talks to the daemon. PowerShell compiles it the first time, which takes about a second. |
+
+### WSL
+
+The Linux version should also run in [WSL](https://learn.microsoft.com/windows/wsl/install), but it isn't tested there yet. Install it in your Linux terminal as described in [Install script](#install-script). Everything in [Linux](#linux) applies there too. It has its own history, and doesn't share it with PowerShell.
 
 ## bash
 
@@ -558,9 +635,11 @@ Run `djehuty doctor` first. It checks the setup and tells you what is wrong.
 3. Delete the Djehuty line from your shell start file: `~/.zshrc`, `~/.bashrc` or `~/.bash_profile`.
 4. Delete `~/.config/djehuty` and `~/.local/state/djehuty`.
 
+On Windows, stop the daemon, delete the Djehuty lines from `$PROFILE`, and close PowerShell. Then delete `djehuty` in `%LOCALAPPDATA%\Programs`, `%LOCALAPPDATA%` and `%APPDATA%`.
+
 ## Limitations
 
-- Only zsh and [bash](#bash) 4.4 or newer are supported.
+- Only zsh, [bash](#bash) 4.4 or newer and [PowerShell](#powershell) 7.4 or newer (on Windows) are supported.
 - The Apple on-device model needs macOS 26 or newer.
 - The shell draws the menu under the cursor line. It isn't a floating window.
 - Subcommands and flags come from 27 built-in tool specs. Other tools get files, folders, program names, and the words you typed there before.
@@ -580,12 +659,14 @@ Djehuty is written in [Zig](https://ziglang.org) 0.17.1 and has no third-party d
 | `src/**/name.test.zig` | Unit tests, next to the code they test |
 | `shell/djehuty.zsh` | The zsh plugin |
 | `shell/djehuty.bash` | The bash plugin |
+| `shell/djehuty.ps1` | The PowerShell plugin |
 | `src/live.zig`, `src/live/` | The library for live suggestions in bash |
 
 ```sh
 zig build                            # build
 zig build test                       # unit tests
 zig build e2e                        # end-to-end: real daemon, real zsh and bash, fake cloud server
+pwsh -NoProfile -File test/e2e.ps1 zig-out/bin/djehuty.exe   # end-to-end on Windows
 zig build bench -Doptimize=fast      # performance limits
 zig build replay -- ~/.zsh_history   # key presses saved on your own history (numbers only)
 zig build test --fuzz                # fuzz the parsers
@@ -610,4 +691,5 @@ Notes:
 - The formula comes from `packaging/djehuty.rb`, so change it there. The next release overwrites the one in the tap.
 - To build the same files on your Mac, run `scripts/release.sh 0.2.0`. They go into `dist/`.
 - CI splits that in three: `scripts/release.sh 0.2.0 macos` on a Mac, `scripts/release.sh 0.2.0 linux` on Linux, and then `scripts/release.sh 0.2.0 formula`.
+- Windows has its own jobs, which add two zip files after the release is made. A problem there doesn't stop the macOS and Linux release. By hand: `scripts/release.sh 0.2.0 windows`.
 - The macOS archive has only an ad hoc signature, without an Apple Developer ID. Homebrew and `curl` accept it, but macOS can block it after a browser download.

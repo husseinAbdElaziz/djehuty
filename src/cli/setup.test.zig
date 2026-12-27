@@ -43,6 +43,7 @@ const User = struct {
 };
 
 test "init sets up the login shell, and refuses one we do not support" {
+    if (platform.is_windows) return error.SkipZigTest;
     var user: User = undefined;
     try user.init();
     defer user.deinit();
@@ -64,6 +65,7 @@ test "init sets up the login shell, and refuses one we do not support" {
 }
 
 test "a bash that is too old is found" {
+    if (platform.is_windows) return error.SkipZigTest;
     var user: User = undefined;
     try user.init();
     defer user.deinit();
@@ -92,6 +94,7 @@ test "a bash that is too old is found" {
 }
 
 test "init adds the PATH only when the shell can not find djehuty" {
+    if (platform.is_windows) return error.SkipZigTest;
     var user: User = undefined;
     try user.init();
     defer user.deinit();
