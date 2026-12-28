@@ -41,7 +41,7 @@ Djehuty is the Egyptian name of Thoth, the god of writing and knowledge.
 - Shows a menu with subcommands, flags, files, git branches and scripts. The shell draws it, so it works in every terminal app.
 - Knows where you are. Suggestions change with the folder, the git project and the command you just ran, and a command that can't work here is skipped.
 - Turns plain English into a command with Ctrl-G. Djehuty never runs it. You read it and press Enter yourself.
-- Writes a commit message from your staged changes.
+- Writes a commit message from your staged changes, and a name for a new branch.
 - Answers questions and explains failed commands in the terminal, with `djehuty ask`, `djehuty explain` and `djehuty chat`.
 
 ### Examples
@@ -157,14 +157,14 @@ Start typing and the suggestions show up.
 | Right arrow or End | Accept the inline suggestion |
 | Alt-F | Accept one word of it |
 | Down / Up | Move in the menu |
-| Tab | Insert the selected row, or the first one |
+| Tab | Complete the current word. After Down / Up, insert the selected row. |
 | Enter | Run the line as typed. After Down / Up, insert the selected row. |
 | Esc | Close the menu for this command line |
 | Ctrl-G | Turn the text you typed into a command |
 
 In bash, Alt-G also inserts the best suggestion.
 
-You can change the Ctrl-G and Alt-G keys with [environment variables](docs/technical.md#environment-variables).
+To give Tab back to your shell, run `djehuty config set suggest.tab shell`. You can change the Ctrl-G and Alt-G keys with [environment variables](docs/technical.md#environment-variables).
 
 ### Commands
 

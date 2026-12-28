@@ -10,6 +10,8 @@ On this page, "inline suggestion" is the grey text after the cursor, and "menu" 
 - [What it suggests](#what-it-suggests)
 - [Ranking](#ranking)
 - [Commit messages](#commit-messages)
+- [Branch names](#branch-names)
+- [Project notes](#project-notes)
 - [Command reference](#command-reference)
 - [Configuration](#configuration)
 - [AI providers](#ai-providers)
@@ -76,6 +78,7 @@ This is the same in zsh and bash. The few differences are listed under [bash](#b
 | Nothing, right after a command | The command you usually run next, when Djehuty is sure enough |
 | A line you ran before, with one word changed | The rest of that line. See [Reusing a line](#reusing-a-line). |
 | `git commit -m "` | A subject line for your staged changes. See [Commit messages](#commit-messages). |
+| `git checkout -b `, `git switch -c ` | A name for the new branch. See [Branch names](#branch-names). |
 | `find files bigger than 1 GB`, then Ctrl-G | The line becomes a real command. You review it, then press Enter. |
 
 ### Tool specs
@@ -106,7 +109,22 @@ Each row has an icon:
 
 The menu filters as you type and highlights the part you typed. Whole lines from your history are on top, then what you use most.
 
-When no menu is open, your keys do what they always did: Up and Down walk the history, and Tab completes.
+Tab inserts the row you selected with Down and Up. If you selected none, Tab completes the current word:
+
+- `cla` becomes `claude `. It takes one word of the inline suggestion, or else the first row that fits.
+- `git` becomes `git `. The word is already a command, so it only gets the space.
+- After `git `, there is no word yet. Tab goes to the first row, and the next Tab inserts it.
+
+When Djehuty has nothing for the word, or after Esc, Tab completes the way your shell always does. In PowerShell this also happens when no menu is open.
+
+You can change what Tab does without a selected row:
+
+```sh
+djehuty config set suggest.tab suggest   # all of the inline suggestion, or the first row
+djehuty config set suggest.tab shell     # always the completion of your shell
+```
+
+When no menu is open, Up and Down walk the history as always.
 
 ## Ranking
 
@@ -164,6 +182,37 @@ The model can't break out of the quotes. Djehuty adds the closing quote itself a
 
 To turn this off, run `djehuty config set suggest.ai false`. It turns off every other suggestion from the model too.
 
+## Branch names
+
+Type `git checkout -b ` or `git switch -c ` and pause. A model on your machine reads your changes, staged or not, and suggests a name.
+
+```
+~/my-app ❯ git checkout -b │fix/check-login-token
+```
+
+It also works with an alias like `gcb`. If you already typed the start, like `feature/`, the name continues from there.
+
+The name comes from a commit subject for the same changes. It gets a type like `fix/` when the project's commits have types and its branches have names with a `/`.
+
+No name is suggested when nothing changed, when only new files changed that git doesn't track yet, or when you use a cloud provider.
+
+## Project notes
+
+Many projects have an `AGENTS.md` or `CLAUDE.md` with notes for AI tools. The model can read it too:
+
+```sh
+djehuty config set privacy.project_notes true
+```
+
+Then `djehuty cmd run the unit tests` can answer with the test command of your project.
+
+- Djehuty looks in the current folder first, then in each folder above it, up to the top of the git project. The first file wins. In one folder `AGENTS.md` goes before `CLAUDE.md`.
+- The model gets up to 4,000 bytes from the start of the file. So put the commands first.
+- For commit messages and branch names it gets only the section with "commit" in its heading, up to 1,000 bytes. The whole file made the messages worse.
+- A link to a file outside the project isn't read.
+- It's off by default. With a cloud provider the text goes to the cloud, after secrets are removed.
+- In a project from someone else, the notes can tell the model to suggest a bad command. Djehuty never runs a suggestion by itself, so read it before you press Enter.
+
 ## Command reference
 
 | Command | Description |
@@ -201,8 +250,10 @@ djehuty config set suggest.next false    # change one
 | `suggest.min_chars` | `4` | Don't ask the model for shorter lines. |
 | `suggest.hints` | `true` | Show the menu. |
 | `suggest.next` | `true` | On an empty line, suggest the command you usually run next. |
+| `suggest.tab` | `word` | Tab with no selected row. `word`: complete the current word. `suggest`: take all of the inline suggestion, or the first row. `shell`: the completion of your shell. |
 | `privacy.redact` | `true` | Remove passwords, tokens and keys before a cloud request. |
 | `privacy.cloud_suggestions` | `false` | Allow inline suggestions to use a cloud provider. |
+| `privacy.project_notes` | `false` | Give the model the `AGENTS.md` or `CLAUDE.md` of the project. See [Project notes](#project-notes). |
 | `providers.<name>.kind` | | The API the server speaks: `apple`, `anthropic` or `openai`. Or `cli`: a local program answers. |
 | `providers.<name>.base_url` | | The address of the server. |
 | `providers.<name>.model` | | The model for `ask`, `chat`, `explain` and `cmd`. |
@@ -325,6 +376,7 @@ With the default settings nothing leaves your machine. There is no account and n
 
 - A cloud provider gets only what you send with Ctrl-G, `djehuty cmd`, `ask`, `explain` or `chat`. Everything else you type stays on your machine, unless you set `privacy.cloud_suggestions` to `true`. Then each suggestion also sends the folder path and your last 5 commands.
 - A cloud model never gets the git branch, your file names or your changes. With `djehuty cmd` and Ctrl-G it doesn't get the folder either.
+- With `privacy.project_notes` on, it also gets the text of your `AGENTS.md` or `CLAUDE.md`.
 - Before a request, passwords, tokens, keys and `user:password@` URLs are replaced with `[REDACTED]`. It can miss some, so don't paste secrets on purpose.
 - API keys are kept in the macOS Keychain and are never written to a file or passed as a command argument. On Linux Djehuty stores no key and reads it from an environment variable.
 - When you change the config file, the new settings apply within a second or two.
@@ -335,7 +387,7 @@ With the default settings nothing leaves your machine. There is no account and n
 - A server on `localhost` is treated as local. If that server forwards to a cloud, your text goes there too.
 - Secrets are redacted for a local server too. Only the Apple model receives the text unchanged.
 - A stored API key isn't sent over plain `http://`, unless you set `api_key_env` for that provider yourself.
-- A local model is also told the git branch, up to 30 file names of the folder, and your changes while you write a commit message.
+- A local model is also told the git branch, up to 30 file names of the folder, and your changes while you write a commit message or name a new branch.
 
 ### Untrusted repositories
 

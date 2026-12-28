@@ -14,6 +14,8 @@ const shell_words = @import("../menu/shell_words.zig");
 const specs = @import("../specs.zig");
 const wire = @import("../wire.zig");
 const ai = @import("ai.zig");
+const branch = @import("branch.zig");
+const tab = @import("tab.zig");
 const commit = @import("commit.zig");
 const Checker = @import("check.zig").Checker;
 const Daemon = daemon.Daemon;
@@ -37,10 +39,12 @@ pub const Ghost = struct {
 /// or empty without an alias. `session` is the name of the shell.
 /// `flags` are letters from the plugin:
 ///   p: send each menu row as one field
+///   t: the plugin knows the setting for Tab
 ///   c: "cd name" can go to a folder that isn't here (cdpath, or zoxide as "cd")
 ///   b: the shell reads only one answer (Alt-G in bash), so don't ask the model
 ///   n: not the first line of the command
 ///   s: the shell is bash
+///   k: the line is one word, and the shell knows it as an alias, a function or a builtin
 pub fn onSuggest(
     conn: *Conn,
     seq_text: []const u8,
@@ -69,6 +73,8 @@ pub fn onSuggest(
 
     var ghost: Ghost = .{};
     var list: menu.Menu = .{};
+    // The branches that exist don't fit a new name, so no menu there.
+    const hints = d.cfg.hints and branch.find(expanded) == null;
     if (d.cfg.suggest_enabled) {
         var checker: Checker = .{ .arena = arena, .src = src, .cd_anywhere = std.mem.indexOfScalar(u8, flags, 'c') != null };
         if (expanded.ptr != buffer.ptr) checker.setAlias(buffer, expanded);
@@ -87,7 +93,7 @@ pub fn onSuggest(
             const spec = specs.complete(expanded);
             ghost.known = spec.hint_count > 0;
             // The menu reads the disk, so build it before we lock the history.
-            if (d.cfg.hints) list = try buildMenu(d, arena, src, expanded);
+            if (hints) list = try buildMenu(d, arena, src, expanded);
             var spots: [max_jumps]history.Spot = undefined;
             var n_spots: usize = 0;
             {
@@ -99,7 +105,7 @@ pub fn onSuggest(
                 if (ghost.text.len == 0) {
                     if (try d.history.reuse(arena, buffer, q)) |rest| ghost = .{ .text = try arena.dupe(u8, rest), .source = "reuse", .known = ghost.known };
                 }
-                if (d.cfg.hints) {
+                if (hints) {
                     // What the user ran before goes on top.
                     try menu.applyHistory(arena, &list, &d.history, buffer, q);
                     if (list.jump.len > 0) n_spots = d.history.jump(list.jump, &spots);
@@ -122,14 +128,17 @@ pub fn onSuggest(
         }
     }
 
+    if (std.mem.indexOfScalar(u8, flags, 'k') != null) list.whole = true;
+
     // The history can't know a new commit message, so a local model writes it.
     const commit_spot = if (wantsModel(d, buffer, flags)) commitSpot(d, buffer, expanded) else null;
-    if (commit_spot != null) {
+    const branch_spot = if (wantsModel(d, buffer, flags)) branchSpot(d, buffer, expanded) else null;
+    if (commit_spot != null or branch_spot != null) {
         ghost = .{};
     } else if (d.aiAllowed()) |p| {
         // The history has an old message here, so stop the grey text before it.
         const ahead = try commit.cutOldMessage(p, arena, expanded, ghost.text);
-        ghost.text = ahead.ghost;
+        ghost.text = try branch.cutOldName(p, arena, expanded, ahead.ghost);
         // A commit message comes next, so write it now.
         // Not with "b", because Alt-G never asks for it.
         if (ahead.all) |all| if (std.mem.indexOfScalar(u8, flags, 'b') == null) conn.ai.prepare(conn, p, cwd, all);
@@ -141,7 +150,16 @@ pub fn onSuggest(
         if (conn.ai.reuse(conn, arena, buffer)) |rest| ghost = .{ .text = rest, .source = "ai" };
     }
 
-    conn.sendLine(try reply(arena, seq, ghost, list, std.mem.indexOfScalar(u8, flags, 'p') != null));
+    const format: Format = if (std.mem.indexOfScalar(u8, flags, 'p') == null)
+        .old
+    else if (std.mem.indexOfScalar(u8, flags, 't') == null)
+        .rows
+    else switch (d.cfg.tab) {
+        .shell => .rows,
+        .suggest => .rows_tab,
+        .word => .{ .rows_word = try tab.text(arena, buffer, ghost.text, std.mem.eql(u8, ghost.source, "menu"), list) },
+    };
+    conn.sendLine(try reply(arena, seq, ghost, list, format));
 
     _ = d.requests.fetchAdd(1, .monotonic);
     const elapsed = t0.untilNow(io, .awake).toNanoseconds();
@@ -152,10 +170,11 @@ pub fn onSuggest(
     if (provider) |p| {
         if (ghost.text.len == 0) {
             // A local model also gets the file names of the folder, a cloud model doesn't.
-            // For a commit message it reads the changes instead.
-            const around = if (p.isLocal() and commit_spot == null) try aroundText(arena, src) else "";
+            // For a commit message or a branch name it reads the changes instead.
+            const around = if (p.isLocal() and commit_spot == null and branch_spot == null) try aroundText(arena, src) else "";
             job = try ai.Job.create(conn, p, seq, buffer, cwd, around);
             job.?.commit = commit_spot;
+            job.?.branch = branch_spot;
             if (!platform.is_windows and std.mem.indexOfScalar(u8, flags, 's') != null) job.?.shell = .bash;
             if (commit_spot) |spot| job.?.now = d.ready.soon(io, cwd, spot.all, buffer[buffer.len - spot.typed_len ..]);
         }
@@ -167,6 +186,12 @@ pub fn onSuggest(
 fn commitSpot(d: *const Daemon, buffer: []const u8, expanded: []const u8) ?commit.Spot {
     const provider = d.aiAllowed() orelse return null;
     return commit.spotFor(provider, buffer, expanded);
+}
+
+/// Null when the model may not read the changes.
+fn branchSpot(d: *const Daemon, buffer: []const u8, expanded: []const u8) ?branch.Spot {
+    const provider = d.aiAllowed() orelse return null;
+    return branch.spotFor(provider, buffer, expanded);
 }
 
 fn wantsModel(d: *const Daemon, buffer: []const u8, flags: []const u8) bool {
@@ -181,21 +206,37 @@ fn wantsModel(d: *const Daemon, buffer: []const u8, flags: []const u8) bool {
 /// Separates the parts of a row. `wire.escape` drops this byte, so no part can have it.
 const row_sep = 0x02;
 
+/// How the plugin wants the menu.
+pub const Format = union(enum) {
+    /// Four fields per row, for older plugins.
+    old,
+    /// One field per row.
+    rows,
+    /// The same, and Tab takes a suggestion without a picked row.
+    rows_tab,
+    /// The same, and this is what Tab adds to the line.
+    rows_word: []const u8,
+};
+
 /// The answer line: s, seq, ghost, source, the row format, then the menu.
-pub fn reply(arena: Allocator, seq: u64, ghost: Ghost, list: menu.Menu, joined: bool) Allocator.Error![]const u8 {
+pub fn reply(arena: Allocator, seq: u64, ghost: Ghost, list: menu.Menu, format: Format) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.print(arena, "s\t{d}", .{seq});
     try wire.field(arena, &out, ghost.text);
     try wire.field(arena, &out, ghost.source);
-    // "p": one field per row. Empty: four fields per row, for older plugins.
-    try wire.field(arena, &out, if (joined) "p" else "");
+    try wire.field(arena, &out, switch (format) {
+        .old => "",
+        .rows => "p",
+        .rows_tab => "pt",
+        .rows_word => |add| try std.mem.concat(arena, u8, &.{ "pw", add }),
+    });
     if (list.items.len == 0) return out.items;
 
     // The menu: the word length, then kind, text, label and description per row.
     try out.print(arena, "\t{d}", .{list.token_len});
     for (list.items) |item| {
         const parts = [_][]const u8{ item.text, sanitize.cut(item.display, max_label), sanitize.cut(item.desc, max_label) };
-        if (joined) {
+        if (format != .old) {
             // zsh is slow with many small fields, so one field per row is much faster.
             try out.appendSlice(arena, &.{ '\t', @backingInt(item.kind) });
             for (parts) |part| {
@@ -233,8 +274,8 @@ fn buildMenu(d: *Daemon, arena: Allocator, src_in: menu.Sources, expanded: []con
 /// So we only pass plain names, without spaces, quotes or shell characters.
 fn aroundText(arena: Allocator, src: menu.Sources) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    const branch = try menu.currentBranch(arena, src);
-    if (branch.len <= 80 and menu.isSafeRef(branch)) try out.print(arena, "Git branch: {s}\n", .{branch});
+    const current = try menu.currentBranch(arena, src);
+    if (current.len <= 80 and menu.isSafeRef(current)) try out.print(arena, "Git branch: {s}\n", .{current});
     const entries = src.list(arena, src.cwd) orelse return out.items;
     var told: usize = 0;
     for (entries) |entry| {

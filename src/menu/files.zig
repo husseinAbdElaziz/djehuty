@@ -58,7 +58,10 @@ pub fn addPaths(list: *List, src: Sources, partial: []const u8, folders_only: bo
         if (typed_dir.len == 0) try words.escapeHere(arena, &text, f.name) else try words.escape(arena, &text, f.name);
         if (f.is_dir) try text.append(arena, platform.slashFor(typed_dir));
         // Already typed in full.
-        if (std.mem.eql(u8, text.items, partial)) continue;
+        if (std.mem.eql(u8, text.items, partial)) {
+            list.whole = true;
+            continue;
+        }
         const display = if (f.is_dir) try std.fmt.allocPrint(arena, "{s}/", .{f.name}) else f.name;
         try list.add(.{ .kind = if (f.is_dir) .folder else .file, .text = text.items, .display = display, .desc = if (f.is_dir) "folder" else "file" });
     }

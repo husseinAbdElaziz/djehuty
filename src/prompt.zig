@@ -53,6 +53,11 @@ pub const commit_with_type =
 pub const commit_with_verb =
     \\Start with one verb and no colon: Add (something new), Fix (a bug), Remove, Rename or Update.
 ;
+/// Goes before the project's own rules for commit messages.
+/// They work here in the system prompt. Next to the changes, the Apple model ignored them.
+pub const commit_rules =
+    \\The author of this project also asks:
+;
 /// Has to be the last line of the prompt. Further up, the Apple model gave "added"
 /// and wrong types.
 pub const commit_order =
@@ -134,6 +139,12 @@ pub fn userSuggest(
     try out.appendSlice(gpa, "Typed: ");
     try out.appendSlice(gpa, buffer);
     return out.toOwnedSlice(gpa);
+}
+
+/// Puts the notes of the project before `text`. They can be empty.
+pub fn withNotes(gpa: Allocator, notes: []const u8, text: []const u8) Allocator.Error![]const u8 {
+    if (notes.len == 0) return text;
+    return std.fmt.allocPrint(gpa, "Notes about this project, from its author:\n{s}\nEnd of the notes.\n\n{s}", .{ notes, text });
 }
 
 /// `changes` is what git is about to commit.

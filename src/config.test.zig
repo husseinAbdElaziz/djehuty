@@ -18,6 +18,7 @@ test "defaults parse" {
     try std.testing.expectEqualStrings(config.default_provider, cfg.provider);
     try std.testing.expect(cfg.redact);
     try std.testing.expect(!cfg.cloud_suggestions);
+    try std.testing.expect(!cfg.project_notes);
     try std.testing.expectEqual(@as(u32, 350), cfg.debounce_ms);
     // Apple model on a Mac, no model on Linux.
     try std.testing.expectEqual(platform.is_mac, cfg.active().?.isLocal());
@@ -32,6 +33,7 @@ test "empty file gives defaults" {
     try std.testing.expectEqualStrings(config.default_provider, cfg.provider);
     try std.testing.expectEqual(@as(usize, 5), cfg.providers.len);
     try std.testing.expect(cfg.suggest_next);
+    try std.testing.expectEqual(.word, cfg.tab);
 }
 
 test "the guess for an empty line can be turned off" {
@@ -269,4 +271,15 @@ test "provider none turns AI off" {
     var diag: Diag = .{};
     const cfg = try parse(arena_state.allocator(), "provider: none\n", &diag);
     try std.testing.expectEqual(Kind.none, cfg.active().?.kind);
+}
+
+test "what Tab does" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var diag: Diag = .{};
+    try std.testing.expectEqual(.word, (try parse(arena_state.allocator(), "", &diag)).tab);
+    const cfg = try parse(arena_state.allocator(), "suggest:\n  tab: suggest\n", &diag);
+    try std.testing.expectEqual(.suggest, cfg.tab);
+    try std.testing.expectError(error.InvalidConfig, parse(arena_state.allocator(), "suggest:\n  tab: maybe\n", &diag));
+    try std.testing.expectEqualStrings("tab must be word, suggest or shell", diag.message);
 }

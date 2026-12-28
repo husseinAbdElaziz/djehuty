@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 
 const config = @import("../config.zig");
 const llm = @import("../llm.zig");
+const notes = @import("../notes.zig");
 const platform = @import("../platform.zig");
 const prompt = @import("../prompt.zig");
 const sanitize = @import("../sanitize.zig");
@@ -71,6 +72,14 @@ const Session = struct {
         self.engine.deinit();
     }
 
+    /// Adds the notes of this project, when the user turned that on.
+    fn withNotes(self: *const Session, text: []const u8) ![]const u8 {
+        const cfg = self.engine.cfg;
+        if (!cfg.project_notes) return text;
+        const found = try notes.read(self.ctx.arena, self.ctx.io, self.ctx.currentDir(), llm.hidesSecrets(cfg, self.provider));
+        return prompt.withNotes(self.ctx.arena, found, text);
+    }
+
     /// Shows provider errors to the user.
     fn run(self: *Session, req: llm.Request, sink: llm.Sink) !void {
         var diag: llm.Diag = .{};
@@ -105,7 +114,7 @@ pub fn ask(ctx: *const Ctx) !void {
     defer session.close();
     try session.stream(.{
         .system = prompt.systemAsk(ctx.shell()),
-        .messages = &.{.{ .role = .user, .content = question }},
+        .messages = &.{.{ .role = .user, .content = try session.withNotes(question) }},
         .max_tokens = 800,
     });
 }
@@ -124,7 +133,7 @@ pub fn cmd(ctx: *const Ctx) !void {
     try session.run(.{
         .system = prompt.systemCmd(ctx.shell()),
         // Don't send your folder to a cloud. The model writes "." for it anyway.
-        .messages = &.{.{ .role = .user, .content = try prompt.userCmd(ctx.arena, request, if (session.provider.isLocal()) ctx.currentDir() else "") }},
+        .messages = &.{.{ .role = .user, .content = try session.withNotes(try prompt.userCmd(ctx.arena, request, if (session.provider.isLocal()) ctx.currentDir() else "")) }},
         .max_tokens = 200,
         .whole = true,
     }, collector.sink());
@@ -183,7 +192,7 @@ pub fn explain(ctx: *const Ctx) !void {
     const shown_cmd = if (last_cmd.len > 0) last_cmd else "(unknown)";
     try session.stream(.{
         .system = prompt.systemExplain(ctx.shell()),
-        .messages = &.{.{ .role = .user, .content = try prompt.userExplain(ctx.arena, shown_cmd, exit_text, output, llm.hidesSecrets(session.engine.cfg, session.provider)) }},
+        .messages = &.{.{ .role = .user, .content = try session.withNotes(try prompt.userExplain(ctx.arena, shown_cmd, exit_text, output, llm.hidesSecrets(session.engine.cfg, session.provider))) }},
         .max_tokens = 500,
     });
 }
@@ -192,6 +201,7 @@ pub fn chat(ctx: *const Ctx) !void {
     var session = try Session.open(ctx);
     defer session.close();
     const provider = session.provider;
+    const system = try session.withNotes(prompt.systemAsk(ctx.shell()));
 
     const tty = ctx.stdinIsTty();
     if (tty) {
@@ -217,7 +227,7 @@ pub fn chat(ctx: *const Ctx) !void {
         var diag: llm.Diag = .{};
         // One failed answer shouldn't end the chat.
         session.engine.generate(provider, .{
-            .system = prompt.systemAsk(ctx.shell()),
+            .system = system,
             .messages = messages.items,
             .max_tokens = 800,
         }, tee.sink(), &diag) catch |err| switch (err) {

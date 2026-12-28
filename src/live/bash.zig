@@ -363,17 +363,21 @@ fn keepsText(c: c_int) bool {
 /// True when the key was for us.
 fn take(c: c_int, stream: ?*File) bool {
     switch (c) {
-        '\t' => return pick(),
+        '\t' => {
+            if (!s.tabPicks()) return pick(s.takeTab());
+            s.down();
+            show();
+            return true;
+        },
         // Enter only picks a row after the user moved to one. Otherwise it runs the line.
-        '\r' => return s.sel > 0 and pick(),
+        '\r' => return s.sel > 0 and pick(s.takeRow()),
         0x05, 0x06 => return (boundTo(c, &rl_end_of_line) or boundTo(c, &rl_forward_char)) and change(s.takeGhost()),
         0x1b => return escape(stream),
         else => return false,
     }
 }
 
-fn pick() bool {
-    const edit = s.takeRow() orelse return false;
+fn pick(edit: ?state_mod.Edit) bool {
     if (!change(edit)) return false;
     s.clear();
     return true;
@@ -531,9 +535,9 @@ fn ask(line: []const u8, first: bool) void {
     const seq = std.fmt.bufPrint(&seq_buf, "{d}", .{s.seq}) catch return;
     var full_buf: [2 * state_mod.max_line]u8 = undefined;
     const full = withAliases(&full_buf, line);
-    var letters_buf: [flags_buf.len + 3]u8 = undefined;
+    var letters_buf: [flags_buf.len + 4]u8 = undefined;
     // "p": one field per row. "s": this is bash. "n": not the first line of the command.
-    const letters = std.fmt.bufPrint(&letters_buf, "ps{s}{s}", .{ flags, if (first) "" else "n" }) catch return;
+    const letters = std.fmt.bufPrint(&letters_buf, "pts{s}{s}", .{ flags, if (first) "" else "n" }) catch return;
     _ = send("s", &.{ seq, cwd, line, full, pidText(), letters });
 }
 

@@ -24,10 +24,12 @@ typeset -g _DJ_FD=""            # socket to the daemon, empty when not connected
 typeset -g _DJ_RBUF=""          # start of an answer, until the rest of its line comes
 typeset -gi _DJ_SEQ=0           # id of the newest request
 typeset -g _DJ_GHOST=""         # text shown after the cursor
+typeset -g _DJ_NEXT=""          # what Tab adds: the rest of the word, from the daemon
 typeset -g _DJ_SRC=""           # where that text came from: history, next, ai, ...
 typeset -gA _DJ_SHOWN=()        # for this line: the sources that showed grey text
 typeset -gA _DJ_TOOK=()         # for this line: letters taken, per source
 typeset -g _DJ_SEEN=""          # last buffer we asked about
+typeset -gi _DJ_ASKED=-1        # id of the request that has no answer yet
 typeset -gi _DJ_RETRY_AT=0      # don't try to connect before this time
 typeset -g _DJ_CMD=""           # command that is running now
 typeset -g _DJ_CMD_PWD=""       # folder it was typed in
@@ -51,11 +53,14 @@ typeset -gi _DJ_PW_FRESH=0      # 1 when the width was measured for this command
 typeset -gA _DJ_ORIG=()         # what our keys did before we took them
 typeset -gi _DJ_ROWS=${DJEHUTY_MENU_ROWS:-8}
 typeset -g _DJ_MENU_ON="${DJEHUTY_MENU:-1}"
+typeset -g _DJ_TAB=word         # suggest.tab in the config, comes with each answer
 typeset -g _DJ_HEAD=""          # the line before the word being typed
 # Letters that tell the daemon about this shell:
 #   p: send each menu row as one field
+#   t: we know the setting for Tab
 #   c: "cd name" can go to a folder that isn't here (cdpath, or zoxide in place of "cd")
-typeset -g _DJ_FLAGS=p
+#   k: the line is one word, and it's an alias, a function or a builtin
+typeset -g _DJ_FLAGS=pt
 typeset -gi _DJ_MIN_NAME=0      # the box doesn't get narrower while you type a word
 typeset -gi _DJ_MIN_DESC=0
 # Colors (numbers from the 256 color table).
@@ -120,6 +125,7 @@ _dj_send() {
 
 _dj_set_ghost() {
   _DJ_GHOST=$1
+  _DJ_NEXT=$2
   _dj_render
 }
 
@@ -330,9 +336,55 @@ _dj_menu_up() {
   fi
 }
 
+# You can press Tab before the answer is there. Wait for it, but not long.
+_dj_wait() {
+  [[ $BUFFER == "$_DJ_SEEN" ]] || _dj_redraw
+  local -F until=$(( EPOCHREALTIME + 0.15 ))
+  local -a reply
+  while (( _DJ_ASKED == _DJ_SEQ && EPOCHREALTIME < until )) && [[ -n $_DJ_FD ]]; do
+    zselect -t 15 -r $_DJ_FD 2>/dev/null || break
+    _dj_on_data $_DJ_FD
+  done
+}
+
+# Completes the current word. Fails when djehuty has nothing for it.
+_dj_tab_word() {
+  if [[ -n $_DJ_NEXT ]]; then
+    local src=list
+    [[ -n $_DJ_GHOST ]] && src=$_DJ_SRC
+    _dj_count $src ${#_DJ_NEXT%[[:space:]]}
+    BUFFER+=$_DJ_NEXT
+    CURSOR=$#BUFFER
+  elif [[ -n $_DJ_GHOST ]]; then
+    _dj_accept_word
+  elif (( $#_DJ_LIST )); then
+    # No word yet, so go to the first row. The next Tab takes it.
+    _DJ_SEL=1
+    _dj_render
+  else
+    return 1
+  fi
+}
+
 _dj_menu_tab() {
-  if (( $#_DJ_LIST )); then
-    _dj_insert $(( _DJ_SEL ? _DJ_SEL : 1 ))
+  if (( ! _DJ_SEL && ! _DJ_HIDE && CURSOR == $#BUFFER )) && [[ $_DJ_TAB != shell ]]; then
+    _dj_wait
+    [[ $_DJ_TAB == word ]] && _dj_tab_word && return
+  fi
+  if (( _DJ_SEL )); then
+    _dj_insert $_DJ_SEL
+  elif [[ $_DJ_TAB == suggest && -n $_DJ_GHOST ]] && (( ! _DJ_HIDE && CURSOR == $#BUFFER )); then
+    # Take the grey text.
+    # When a row says the same, take the row: it also adds the space.
+    local word="" s=$_DJ_SEP
+    local -i i
+    (( _DJ_TOK )) && word=${BUFFER[-_DJ_TOK,-1]}
+    for (( i = 1; i <= $#_DJ_LIST; i++ )); do
+      [[ $_DJ_LIST[i] == ?"$s$word$_DJ_GHOST$s"* ]] && { _dj_insert $i; return }
+    done
+    _dj_accept
+  elif [[ $_DJ_TAB == suggest ]] && (( $#_DJ_LIST )); then
+    _dj_insert 1
   else
     # The shell can show its own list now, so ours must stay away.
     # The new id drops an answer that is still on its way.
@@ -399,7 +451,7 @@ _dj_on_init() {
   _DJ_NAV=0
   _DJ_PW_FRESH=0
   # Once per line is enough, it can't change while you type.
-  _DJ_FLAGS=p
+  _DJ_FLAGS=pt
   if (( $#cdpath )) || [[ -o cdablevars || $functions[cd] == *zoxide* ]]; then _DJ_FLAGS+=c; fi
   # "n": not the first line of a command. We don't send the lines before it, so the
   # daemon can't tell if this line is inside a quote. No AI text then.
@@ -445,6 +497,7 @@ _dj_on_data() {
     # No new grey text, so keep the one you're typing along with.
     if [[ $f[1] == a || -n $f[3] || -z $_DJ_GHOST ]]; then
       _DJ_GHOST=$f[3]
+      if [[ $f[1] == a ]]; then _DJ_NEXT=$f[4]; else _DJ_NEXT=${${(M)f[5]:#pw*}#pw}; fi
       if [[ -n $f[3] ]]; then
         # For "djehuty stats": which part of djehuty showed this text.
         [[ $f[1] == a ]] && _DJ_SRC=ai || _DJ_SRC=$f[4]
@@ -453,6 +506,12 @@ _dj_on_data() {
     fi
     if [[ $f[1] == s ]]; then
       _dj_clear_menu
+      _DJ_ASKED=-1
+      case $f[5] in
+        pw*) _DJ_TAB=word ;;
+        pt) _DJ_TAB=suggest ;;
+        *) _DJ_TAB=shell ;;
+      esac
       # Field 6 is the length of the word. Then come the rows.
       if [[ $_DJ_MENU_ON == 1 && $_DJ_HIDE == 0 && $f[6] == <0-99999> ]]; then
         _DJ_TOK=0
@@ -461,7 +520,7 @@ _dj_on_data() {
           () { setopt localoptions nomultibyte; REPLY=${BUFFER[-$1,-1]} } $f[6]
           _DJ_TOK=$#REPLY
         fi
-        if [[ $f[5] == p ]]; then
+        if [[ $f[5] == p* ]]; then
           # One field per row, ready to use.
           _DJ_LIST=("${(@)f[7,-1]}")
         else
@@ -484,7 +543,8 @@ _dj_on_data() {
       fi
     fi
     _dj_render
-    zle -R
+    # -c: the list of the last Tab can still be there. Clear it, so ours isn't drawn over it.
+    zle -Rc
   done
 }
 
@@ -540,7 +600,8 @@ _dj_redraw() {
   # Keep the grey text while you type what it says, so it doesn't flicker.
   local old=$_DJ_SEEN$_DJ_GHOST
   if [[ -n $_DJ_GHOST && $old == $BUFFER* && $#BUFFER -gt $#_DJ_SEEN ]]; then
-    _dj_set_ghost "${old#$BUFFER}"
+    local more=${BUFFER[$#_DJ_SEEN+1,-1]}
+    _dj_set_ghost "${old#$BUFFER}" "${${(M)_DJ_NEXT:#$more*}#$more}"
   else
     _dj_set_ghost ""
   fi
@@ -564,7 +625,9 @@ _dj_redraw() {
     _dj_esc "$full"; exp=$REPLY
   fi
   # $$ is the name of this shell. The daemon knows what each shell ran last.
-  _dj_send "s"$'\t'"$_DJ_SEQ"$'\t'"$cwd"$'\t'"$buf"$'\t'"$exp"$'\t'"$$"$'\t'"$_DJ_FLAGS"
+  local flags=$_DJ_FLAGS
+  (( ${+aliases[$BUFFER]} || ${+functions[$BUFFER]} || ${+builtins[$BUFFER]} )) && flags+=k
+  _dj_send "s"$'\t'"$_DJ_SEQ"$'\t'"$cwd"$'\t'"$buf"$'\t'"$exp"$'\t'"$$"$'\t'"$flags" && _DJ_ASKED=$_DJ_SEQ
 }
 
 _dj_on_finish() {

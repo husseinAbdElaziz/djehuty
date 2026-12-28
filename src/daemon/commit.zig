@@ -162,7 +162,7 @@ fn scan(line: []const u8, after: usize) ?Found {
     return null;
 }
 
-const Word = struct {
+pub const Word = struct {
     start: usize,
     end: usize,
     /// The quote that's still open at the end of the line, or 0.
@@ -173,7 +173,7 @@ const Word = struct {
 };
 
 /// Reads the word at `start`. Quotes keep a word together, like in the shell.
-fn nextWord(line: []const u8, start: usize) Word {
+pub fn nextWord(line: []const u8, start: usize) Word {
     var i = start;
     if (isSeparator(line[i])) {
         while (i < line.len and isSeparator(line[i])) i += 1;
@@ -200,7 +200,7 @@ fn nextWord(line: []const u8, start: usize) Word {
     return .{ .start = start, .end = @min(i, line.len), .open = quote, .open_at = quote_at };
 }
 
-fn isBlank(c: u8) bool {
+pub fn isBlank(c: u8) bool {
     return c == ' ' or c == '\t';
 }
 
@@ -555,7 +555,7 @@ pub fn usesTypes(log: []const u8) bool {
     return all >= 2 and with_type * 2 > all;
 }
 
-fn hasType(subject: []const u8) bool {
+pub fn hasType(subject: []const u8) bool {
     var i: usize = 0;
     while (i < subject.len and std.ascii.isLower(subject[i])) i += 1;
     if (i == 0 or i > 12) return false;
@@ -600,7 +600,7 @@ pub fn suffix(arena: Allocator, typed: []const u8, quote: u8, answer: []const u8
 }
 
 /// The first line, without the quotes models like to put around it.
-fn subjectOf(answer: []const u8) []const u8 {
+pub fn subjectOf(answer: []const u8) []const u8 {
     var lines = std.mem.tokenizeAny(u8, answer, "\r\n");
     var line = std.mem.trim(u8, lines.next() orelse return "", " \t");
     while (line.len >= 2 and line[0] == line[line.len - 1] and std.mem.indexOfScalar(u8, "\"'`", line[0]) != null) {

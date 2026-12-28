@@ -72,9 +72,17 @@ pub const Sources = struct {
 pub const List = struct {
     arena: Allocator,
     items: std.ArrayList(Item) = .empty,
+    /// The typed word is already a full name.
+    whole: bool = false,
 
     pub fn full(self: *const List) bool {
         return self.items.items.len >= max_items;
+    }
+
+    /// Like `extends`, and remembers when the user typed the full name.
+    pub fn fits(self: *List, name: []const u8, partial: []const u8) bool {
+        if (std.mem.eql(u8, name, partial)) self.whole = true;
+        return extends(name, partial);
     }
 
     pub fn add(self: *List, item: Item) Allocator.Error!void {
