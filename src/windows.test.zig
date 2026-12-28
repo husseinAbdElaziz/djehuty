@@ -158,6 +158,15 @@ test "what PowerShell says about itself" {
     try testing.expect(powershell.parse("") == null);
 }
 
+test "a quote in the install path can't end the PATH line" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqualStrings("C:\\Users\\O''Brien", try powershell.doubleQuotes(arena, "C:\\Users\\O'Brien"));
+    // PowerShell reads a curly quote like a plain one.
+    try testing.expectEqualStrings("O\u{2019}\u{2019};x;\u{2018}\u{2018}", try powershell.doubleQuotes(arena, "O\u{2019};x;\u{2018}"));
+}
+
 test "a unix socket works on Windows" {
     if (!platform.is_windows) return error.SkipZigTest;
     const io = testing.io;

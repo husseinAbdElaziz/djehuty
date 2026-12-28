@@ -25,6 +25,8 @@ pub const Paths = struct {
     bash_histfile: []const u8,
     /// What the user accepted, per day. Only numbers.
     stats_file: []const u8,
+    /// What we read from the help of each tool, one file per tool.
+    specs_dir: []const u8,
     lock_file: []const u8,
     /// A copy of the zsh plugin. Sourcing a file is faster than running djehuty.
     plugin_file: []const u8,
@@ -66,6 +68,7 @@ pub const Paths = struct {
             .zsh_histfile = try join(arena, &.{ state_dir, "zsh.histfile" }),
             .bash_histfile = try join(arena, &.{ state_dir, "bash.histfile" }),
             .stats_file = try join(arena, &.{ state_dir, "stats.tsv" }),
+            .specs_dir = try join(arena, &.{ state_dir, "specs" }),
             .lock_file = try join(arena, &.{ state_dir, "daemon.lock" }),
             .plugin_file = try join(arena, &.{ state_dir, "plugin.zsh" }),
             .bash_plugin_file = try join(arena, &.{ state_dir, "plugin.bash" }),
@@ -92,6 +95,7 @@ pub const Paths = struct {
             .zsh_histfile = try std.fmt.allocPrint(arena, "{s}/powershell.histfile", .{state_dir}),
             .bash_histfile = "",
             .stats_file = try std.fmt.allocPrint(arena, "{s}/stats.tsv", .{state_dir}),
+            .specs_dir = try std.fmt.allocPrint(arena, "{s}/specs", .{state_dir}),
             .lock_file = try std.fmt.allocPrint(arena, "{s}/daemon.lock", .{state_dir}),
             .plugin_file = plugin_file,
             .bash_plugin_file = "",

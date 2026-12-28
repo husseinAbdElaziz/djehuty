@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const Io = std.Io;
+const Allocator = std.mem.Allocator;
 
 const plugin = @import("../plugin.zig");
 const Shell = @import("../shell.zig").Shell;
@@ -74,14 +75,25 @@ pub fn run(ctx: *const Ctx) !void {
     try ctx.print("\nDone. Config: {s}\nNext: open a new PowerShell 7 window (pwsh), then run: djehuty doctor\n", .{ctx.paths.config_file});
 }
 
-const load_line = "try { . \"$env:LOCALAPPDATA\\djehuty\\plugin.ps1\" } catch { djehuty init powershell | Out-String | Invoke-Expression }\n";
+// Without LOCALAPPDATA the path would start at the top of the drive, where anyone can put a file.
+const load_line = "if ($env:LOCALAPPDATA) { try { . \"$env:LOCALAPPDATA\\djehuty\\plugin.ps1\" } catch { djehuty init powershell | Out-String | Invoke-Expression } }\n";
 
 /// Empty when PowerShell already finds djehuty.
 fn pathLine(ctx: *const Ctx) ![]const u8 {
     if (try windows.findProgram(ctx.arena, ctx.io, ctx.env, "djehuty.exe") != null) return "";
     const dir = try std.process.executableDirPathAlloc(ctx.io, ctx.arena);
     // In single quotes, so PowerShell doesn't run anything in the path.
-    return std.fmt.allocPrint(ctx.arena, "$env:Path += ';{s}'\n", .{try std.mem.replaceOwned(u8, ctx.arena, dir, "'", "''")});
+    return std.fmt.allocPrint(ctx.arena, "$env:Path += ';{s}'\n", .{try doubleQuotes(ctx.arena, dir)});
+}
+
+/// PowerShell also ends a text at a curly quote, so those are doubled too.
+pub fn doubleQuotes(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    var out = text;
+    for ([_][]const u8{ "'", "\u{2018}", "\u{2019}", "\u{201A}", "\u{201B}" }) |quote| {
+        const twice = try std.mem.concat(arena, u8, &.{ quote, quote });
+        out = try std.mem.replaceOwned(u8, arena, out, quote, twice);
+    }
+    return out;
 }
 
 /// Question 3: add the plugin line to the profile, and PATH if needed.

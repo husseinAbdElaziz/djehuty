@@ -11,6 +11,7 @@ const platform = @import("../platform.zig");
 const prompt = @import("../prompt.zig");
 const sanitize = @import("../sanitize.zig");
 const config_file = @import("config_file.zig");
+const screen = @import("screen.zig");
 const Ctx = @import("ctx.zig").Ctx;
 
 /// Prints the answer as it arrives.
@@ -186,6 +187,8 @@ pub fn explain(ctx: *const Ctx) !void {
         try ctx.print("The last command worked (exit code 0): {s}\n", .{last_cmd});
         return;
     }
+    // Nothing piped in, so read what the command printed from the screen.
+    if (output.len == 0 and !rerun) output = screen.lastOutput(ctx.arena, ctx.io, ctx.env, last_cmd);
 
     var session = try Session.open(ctx);
     defer session.close();

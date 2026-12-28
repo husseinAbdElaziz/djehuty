@@ -5,6 +5,9 @@ const menu = @import("menu.zig");
 const max_items = menu.max_items;
 const build = menu.build;
 const applyHistory = menu.applyHistory;
+const addUrls = menu.addUrls;
+const commonRest = menu.commonRest;
+const Kind = menu.Kind;
 const specs = @import("specs.zig");
 const needsGitStatus = menu.needsGitStatus;
 const Menu = menu.Menu;
@@ -25,6 +28,7 @@ const test_specs = [_]specs.Cmd{
         } },
     } },
     .{ .name = "npm", .desc = "Node package manager", .subs = &.{.{ .name = "run", .desc = "Run a script" }} },
+    .{ .name = "bun", .desc = "JavaScript runtime", .subs = &.{ .{ .name = "run", .desc = "Run a script" }, .{ .name = "install", .desc = "Install packages" } } },
 };
 
 const Fixture = struct {
@@ -355,6 +359,58 @@ test "words typed before become rows" {
     try testing.expectEqual(@as(usize, 1), learned);
 }
 
+test "a URL gets its next part from the history" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    for ([_][]const u8{
+        "curl https://api.example.com/v1/users/42",
+        "curl -s https://api.example.com/v1/orders",
+        "open https://docs.example.com/guide",
+        "curl https://api.example.com/v1/users/42",
+    }) |cmd| _ = try h.record(.{ .cmd = cmd, .cwd = "/x" });
+    const arena = f.arena.allocator();
+
+    // It works after any tool, and the host used most is first.
+    var m = try f.menu("mytool https://");
+    try testing.expectEqualStrings("https://", m.url);
+    try addUrls(arena, &m, &h, .{});
+    try expectTexts(m, &.{ "https://api.example.com/", "https://docs.example.com/" });
+    try testing.expectEqual(Kind.host, m.items[0].kind);
+    try testing.expect(commonRest(&m, "https://") == null);
+
+    // One row left, so it is also the grey text.
+    m = try f.menu("curl -s https://api.");
+    try addUrls(arena, &m, &h, .{});
+    try expectTexts(m, &.{"https://api.example.com/"});
+    try testing.expectEqualStrings("example.com/", commonRest(&m, "https://api.").?);
+
+    // Then one folder at a time. The menu shows only the new part.
+    m = try f.menu("curl https://api.example.com/v1/");
+    try addUrls(arena, &m, &h, .{});
+    try expectTexts(m, &.{ "https://api.example.com/v1/users/", "https://api.example.com/v1/orders" });
+    try testing.expectEqualStrings("users/", m.items[0].display);
+    try testing.expectEqual(Kind.folder, m.items[0].kind);
+    try testing.expectEqualStrings("orders", m.items[1].display);
+    try testing.expectEqual(Kind.file, m.items[1].kind);
+
+    // "http" alone can be a file, a branch or "httpd", so no URL yet.
+    try f.write("http-notes.txt", "");
+    m = try f.menu("cat http");
+    try testing.expectEqualStrings("", m.url);
+    try expectTexts(m, &.{"http-notes.txt"});
+    // With the ":" it is one.
+    m = try f.menu("cat https:");
+    try addUrls(arena, &m, &h, .{});
+    try expectTexts(m, &.{ "https://api.example.com/", "https://docs.example.com/" });
+
+    // Not a URL.
+    try testing.expectEqualStrings("", (try f.menu("cat ht")).url);
+    try testing.expectEqualStrings("", (try f.menu("cat httpd.conf")).url);
+    try testing.expectEqualStrings("", (try f.menu("https://")).url);
+}
+
 test "no rows from the history where the names come from the project" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -475,6 +531,13 @@ test "package.json scripts" {
     // "yarn build" runs a script too, but "yarn add" is yarn's own. We don't know all of those.
     const short = try f.menu("yarn ");
     try testing.expect(!short.exact and short.open);
+
+    // bun runs a file too, so the files stay.
+    try f.write("index.ts", "");
+    try expectTexts(try f.menu("bun in"), &.{ "install", "index.ts" });
+    const run = try f.menu("bun run ");
+    try testing.expect(!run.exact and run.open);
+    try expectTexts(try f.menu("bun run in"), &.{"index.ts"});
 }
 
 test "nothing for an empty line or an open quote" {

@@ -245,6 +245,8 @@ pub fn completeIn(list: []const Cmd, buffer: []const u8) Result {
         return result;
     }
 
+    // A sub-command comes first. After another word it's free text: "claude fix the lo".
+    if (ctx.args > 0) return result;
     for (cmd.subs) |*s| {
         if (!std.mem.startsWith(u8, s.name, partial)) continue;
         if (s.name.len == partial.len) {

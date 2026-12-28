@@ -13,6 +13,7 @@ const files = @import("menu/files.zig");
 const git = @import("menu/git.zig");
 const project = @import("menu/project.zig");
 const shell_words = @import("menu/shell_words.zig");
+const urls = @import("history/urls.zig");
 const platform = @import("platform.zig");
 
 /// What a path on the line can end with.
@@ -42,6 +43,8 @@ pub const Menu = struct {
     /// For "cd" to a folder in another place: the letters to look for in its name.
     /// Empty when that makes no sense here.
     jump: []const u8 = "",
+    /// The word under the cursor, when it can be the start of a URL. See addUrls.
+    url: []const u8 = "",
     /// The rows are everything that's valid here, like the branches of this repo.
     /// Any other word is wrong.
     exact: bool = false,
@@ -69,6 +72,9 @@ pub fn build(arena: Allocator, src: Sources, buffer: []const u8) Allocator.Error
     var open = false;
     var exact = false;
     var jump: []const u8 = "";
+    // After "https://" only a URL fits. The rows come later, from the history.
+    if (ctx.where != .command and std.mem.indexOf(u8, partial, "://") != null and urls.startsUrl(partial))
+        return .{ .token_len = partial.len, .url = partial };
 
     switch (ctx.where) {
         .nothing => return .{},
@@ -90,7 +96,7 @@ pub fn build(arena: Allocator, src: Sources, buffer: []const u8) Allocator.Error
             if (partial.len > 0 and partial[0] == '-') {
                 if (ctx.cmd) |cmd| try commands.addFlags(&list, cmd, partial);
                 // There's no spec for this tool, so we only know the flags you used before.
-                open = ctx.cmd == null;
+                open = ctx.cmd == null or src.learned;
             } else {
                 const root = ctx.root;
                 const leaf = if (ctx.cmd) |c| c.name else root;
@@ -107,6 +113,9 @@ pub fn build(arena: Allocator, src: Sources, buffer: []const u8) Allocator.Error
                 var no_files = false;
                 // The rows come from this project, so words from other places don't fit.
                 var closed = false;
+                // bun also runs a file: "bun main.ts", "bun run main.ts".
+                const runs_file = std.mem.eql(u8, root, "bun") and ctx.args == 0 and
+                    (std.mem.eql(u8, leaf, root) or std.mem.eql(u8, leaf, "run"));
                 if (std.mem.eql(u8, root, "git") and ctx.cmd != null) {
                     const before = list.items.items.len;
                     no_files = try git.addGit(&list, src, leaf, ctx.args, partial, &strong);
@@ -121,7 +130,7 @@ pub fn build(arena: Allocator, src: Sources, buffer: []const u8) Allocator.Error
                     try project.addScripts(&list, src, partial);
                     // After "run" only the scripts of this project fit.
                     // Without it the tool's own commands fit too, and we don't know them all.
-                    closed = std.mem.eql(u8, leaf, "run");
+                    closed = std.mem.eql(u8, leaf, "run") and !runs_file;
                     exact = closed and list.items.items.len > before;
                 } else if (std.mem.eql(u8, root, "ssh") and ctx.args == 0) {
                     try project.addSshHosts(&list, src, partial);
@@ -138,9 +147,9 @@ pub fn build(arena: Allocator, src: Sources, buffer: []const u8) Allocator.Error
                 // or when you started a name.
                 const show_files = if (looksLikePath(partial))
                     true
-                else if (no_files or has_subs)
+                else if (no_files or (has_subs and !runs_file and !src.learned))
                     false
-                else if (ctx.cmd != null)
+                else if (ctx.cmd != null and !src.learned)
                     partial.len > 0
                 else
                     partial.len > 0 or isFileTool(root);
@@ -154,6 +163,8 @@ pub fn build(arena: Allocator, src: Sources, buffer: []const u8) Allocator.Error
         .strong = strong and list.items.items.len > 0,
         .open = open,
         .jump = jump,
+        // Only with the ":". "http" alone can be a branch, a folder or "httpd".
+        .url = if (ctx.where != .command and urls.startsUrl(partial) and std.mem.indexOfScalar(u8, partial, ':') != null) partial else "",
         .exact = exact,
         .whole = list.whole,
     };
@@ -211,6 +222,40 @@ pub fn addJumps(arena: Allocator, m: *Menu, src: Sources, spots: []const history
             .desc = where,
         });
     }
+    m.items = out.items;
+}
+
+/// Max rows for a URL.
+const max_urls = 8;
+
+/// The next part of the URLs you used before: the host, then one folder at a time.
+/// These rows go first.
+pub fn addUrls(arena: Allocator, m: *Menu, hist: *History, q: history.Query) Allocator.Error!void {
+    var parts: [max_urls]history.UrlPart = undefined;
+    const n = hist.urlParts(m.url, q, &parts);
+    var out: std.ArrayList(Item) = .empty;
+    try out.ensureTotalCapacity(arena, n + m.items.len);
+    for (parts[0..n]) |part| {
+        const rest = part.text[m.url.len..];
+        if (shell_words.hasControl(rest)) continue;
+        // Keep what is typed as it is, so the shell still finds the row.
+        var text: std.ArrayList(u8) = .empty;
+        try text.appendSlice(arena, m.url);
+        try shell_words.escape(arena, &text, rest);
+        const is_folder = part.text[part.text.len - 1] == '/';
+        const path_at = (std.mem.indexOf(u8, part.text, "://") orelse 0) + 3;
+        const name_end = part.text.len - @intFromBool(is_folder);
+        const is_host = std.mem.indexOfScalarPos(u8, part.text[0..name_end], path_at, '/') == null;
+        const name_at = if (is_host) 0 else std.mem.lastIndexOfScalar(u8, part.text[0..name_end], '/').? + 1;
+        out.appendAssumeCapacity(.{
+            .kind = if (is_host) .host else if (is_folder) .folder else .file,
+            .text = text.items,
+            // Copy it, the history can change after we unlock it.
+            .display = try arena.dupe(u8, part.text[name_at..]),
+            .desc = "history",
+        });
+    }
+    out.appendSliceAssumeCapacity(m.items[0..@min(m.items.len, max_items - out.items.len)]);
     m.items = out.items;
 }
 

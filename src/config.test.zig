@@ -33,6 +33,7 @@ test "empty file gives defaults" {
     try std.testing.expectEqualStrings(config.default_provider, cfg.provider);
     try std.testing.expectEqual(@as(usize, 5), cfg.providers.len);
     try std.testing.expect(cfg.suggest_next);
+    try std.testing.expect(cfg.learn);
     try std.testing.expectEqual(.word, cfg.tab);
 }
 

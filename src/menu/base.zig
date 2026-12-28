@@ -46,6 +46,8 @@ pub const Sources = struct {
     /// Program names found in PATH, sorted. May be empty.
     commands: []const []const u8 = &.{},
     spec_list: []const specs.Cmd = specs.commands,
+    /// The spec comes from a help text, so it can miss things. See daemon/learn.zig.
+    learned: bool = false,
     /// Output of "git status --porcelain -z", when the daemon got it. See needsGitStatus.
     git_status: ?[]const u8 = null,
     /// Without a cache every call reads the disk.

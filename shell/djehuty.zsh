@@ -733,7 +733,18 @@ _dj_precmd() {
   local cwd cmd
   _dj_esc "$_DJ_CMD_PWD"; cwd=$REPLY
   _dj_esc "$_DJ_LAST_CMD"; cmd=$REPLY
-  _dj_send "x"$'\t'"$code"$'\t'"$cwd"$'\t'"$cmd"$'\t'"$$"
+  # After a help command, tell the daemon which program it was, so it can run the same line
+  # once more and read the flags. Not for an alias or a function, they run something else.
+  # A row taken from the menu leaves a space at the end, so cut the spaces around the line first.
+  local prog="" line=${_DJ_LAST_CMD%"${_DJ_LAST_CMD##*[^[:space:]]}"}
+  line=${line#"${line%%[^[:space:]]*}"}
+  local word=${line%% *}
+  # Only "--help", because "du -h" and "tee help" do something else.
+  if [[ ${line##* } == --help ]]; then
+    (( ${+aliases[$word]} + ${+functions[$word]} + ${+builtins[$word]} )) || prog=${commands[$word]:-}
+  fi
+  _dj_esc "$prog"; prog=$REPLY
+  _dj_send "x"$'\t'"$code"$'\t'"$cwd"$'\t'"$cmd"$'\t'"$$"$'\t'"$prog"
 }
 
 # Give the last command to "djehuty explain".

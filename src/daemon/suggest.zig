@@ -17,6 +17,7 @@ const ai = @import("ai.zig");
 const branch = @import("branch.zig");
 const tab = @import("tab.zig");
 const commit = @import("commit.zig");
+const learn = @import("learn.zig");
 const Checker = @import("check.zig").Checker;
 const Daemon = daemon.Daemon;
 const Conn = daemon.Conn;
@@ -106,6 +107,7 @@ pub fn onSuggest(
                     if (try d.history.reuse(arena, buffer, q)) |rest| ghost = .{ .text = try arena.dupe(u8, rest), .source = "reuse", .known = ghost.known };
                 }
                 if (hints) {
+                    if (list.url.len > 0) try menu.addUrls(arena, &list, &d.history, q);
                     // What the user ran before goes on top.
                     try menu.applyHistory(arena, &list, &d.history, buffer, q);
                     if (list.jump.len > 0) n_spots = d.history.jump(list.jump, &spots);
@@ -260,6 +262,11 @@ fn buildMenu(d: *Daemon, arena: Allocator, src_in: menu.Sources, expanded: []con
     } else if (expanded.len <= 8 and std.mem.startsWith(u8, expanded, "git ")) {
         // "git add " may come next, so start git now.
         d.git.warm(d.gpa, io, src.cwd);
+    }
+    // A tool without a spec can have one that we read from its help text.
+    if (try learn.specFor(arena, d, src, expanded)) |list| {
+        src.spec_list = list;
+        src.learned = true;
     }
     // Only the command name needs the PATH list.
     if (specs.context(expanded).where != .command) return menu.build(arena, src, expanded);

@@ -99,6 +99,8 @@ pub const Config = struct {
     hints: bool = true,
     /// On an empty line, show the command that usually comes after the last one.
     suggest_next: bool = true,
+    /// After the user runs the help of a tool, run it once more and read its flags.
+    learn: bool = true,
     tab: Tab = .word,
 
     /// Hide secrets in requests.
@@ -167,6 +169,9 @@ pub const default_text = std.fmt.comptimePrint(
     \\  hints: true
     \\  # On an empty line, show the command you usually run after the last one.
     \\  next: true
+    \\  # After you run the help of a tool, like "mytool --help", run it once more
+    \\  # and read its sub-commands and flags for the menu.
+    \\  learn: true
     \\  # Tab, when you picked no row with the arrow keys.
     \\  # word: complete the current word. suggest: take all of the grey text, or the first row.
     \\  # shell: the completion of your shell.
@@ -421,6 +426,8 @@ pub fn parse(arena: Allocator, text: []const u8, diag: *Diag) ParseError!Config 
                     cfg.hints = try wantBool(diag, line_no, value);
                 } else if (eql(u8, key, "next")) {
                     cfg.suggest_next = try wantBool(diag, line_no, value);
+                } else if (eql(u8, key, "learn")) {
+                    cfg.learn = try wantBool(diag, line_no, value);
                 } else if (eql(u8, key, "tab")) {
                     cfg.tab = std.meta.stringToEnum(Tab, try wantString(diag, line_no, value)) orelse
                         return fail(diag, line_no, "tab must be word, suggest or shell");

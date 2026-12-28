@@ -13,7 +13,7 @@ pub fn redact(gpa: Allocator, text: []const u8) Allocator.Error![]u8 {
     while (true) {
         const end = commandEnd(text, start);
         const command = std.mem.trimEnd(u8, text[start..end], "\r");
-        try out.appendSlice(gpa, if (hasSecret(command)) base.mask else command);
+        try out.appendSlice(gpa, if (hasSecret(command) or holdsPassword(text, command)) base.mask else command);
         try out.appendSlice(gpa, text[start + command.len .. end]);
         if (end == text.len) break;
         try out.append(gpa, '\n');
@@ -23,18 +23,74 @@ pub fn redact(gpa: Allocator, text: []const u8) Allocator.Error![]u8 {
 }
 
 /// A line that ends with a backtick or "|" goes on in the next one.
+/// A text block that starts with @' or @" goes on until '@ or "@.
 fn commandEnd(text: []const u8, start: usize) usize {
     var from = start;
     while (std.mem.indexOfScalarPos(u8, text, from, '\n')) |end| {
         const line = std.mem.trimEnd(u8, text[from..end], " \t\r");
+        if (opensBlock(line)) {
+            const close = std.mem.indexOfPos(u8, text, end, &.{ '\n', line[line.len - 1], '@' }) orelse return text.len;
+            from = close + 1;
+            continue;
+        }
         if (!std.mem.endsWith(u8, line, "`") and !std.mem.endsWith(u8, line, "|")) return end;
         from = end + 1;
     }
     return text.len;
 }
 
+fn opensBlock(line: []const u8) bool {
+    return std.mem.endsWith(u8, line, "@'") or std.mem.endsWith(u8, line, "@\"");
+}
+
+/// "$p = 'hunter2'", when another line gives $p to ConvertTo-SecureString.
+fn holdsPassword(text: []const u8, command: []const u8) bool {
+    const line = std.mem.trimStart(u8, command, " \t");
+    if (line.len < 2 or line[0] != '$') return false;
+    var end: usize = 1;
+    while (end < line.len and isNameChar(line[end])) end += 1;
+    if (!std.mem.startsWith(u8, std.mem.trimStart(u8, line[end..], " \t"), "=")) return false;
+    const name = line[0..end];
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |other| {
+        if (!has(other, "ConvertTo-SecureString")) continue;
+        var from: usize = 0;
+        while (std.ascii.findIgnoreCasePos(other, from, name)) |at| : (from = at + 1) {
+            const after = at + name.len;
+            if (after == other.len or !isNameChar(other[after])) return true;
+        }
+    }
+    return false;
+}
+
+fn isNameChar(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_';
+}
+
+/// True when a value starts with "(" or "@". The other filter can't tell where it ends.
+fn hasOddValue(command: []const u8) bool {
+    var i: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, command, i, '=')) |eq| : (i = eq + 1) {
+        // "==", "!=" and "<=" compare, they don't set a value.
+        if (eq > 0 and std.mem.indexOfScalar(u8, "=!<>", command[eq - 1]) != null) continue;
+        const value = std.mem.trimStart(u8, command[eq + 1 ..], " \t");
+        if (value.len > 0 and (value[0] == '(' or value[0] == '@')) return true;
+    }
+    return false;
+}
+
+/// "Server=db;User Id=sa;Pwd=hunter2"
+fn hasConnectionPassword(command: []const u8) bool {
+    var from: usize = 0;
+    while (std.ascii.findIgnoreCasePos(command, from, "pwd=")) |at| : (from = at + 1) {
+        if (at > 0 and std.mem.indexOfScalar(u8, ";\"' ", command[at - 1]) != null) return true;
+    }
+    return false;
+}
+
 fn hasSecret(command: []const u8) bool {
-    if (has(command, "ConvertTo-SecureString") or has(command, "/pass:")) return true;
+    if (has(command, "ConvertTo-SecureString") or has(command, "/pass:") or has(command, "/password:")) return true;
+    if (has(command, "NetworkCredential") or hasConnectionPassword(command)) return true;
     if (setsWithBraces(command) or givesNetPassword(command)) return true;
 
     var secret_name = false;
@@ -55,7 +111,10 @@ fn hasSecret(command: []const u8) bool {
         // The password of "schtasks /create".
         if (from > 0 and command[from - 1] == '/' and isAny(word, &.{"rp"})) return true;
     }
-    return secret_name and sets;
+    if (!secret_name) return false;
+    // The value is on the next line.
+    const more_lines = has(command, "`\n") or has(command, "`\r\n");
+    return sets or more_lines or hasOddValue(command);
 }
 
 /// ${env:API_TOKEN} = "..."

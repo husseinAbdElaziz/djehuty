@@ -52,6 +52,7 @@ When the daemon starts, it imports your zsh history file. If you use bash, it al
 | `~/.local/state/djehuty/history.tsv` | The commands Djehuty learned, each with its folder |
 | `~/.local/state/djehuty/zsh.histfile` and `bash.histfile` | Where your zsh and bash history files are |
 | `~/.local/state/djehuty/stats.tsv` | Usage counts, one line per day, without any commands |
+| `~/.local/state/djehuty/specs/` | Subcommands and flags read from the man page or the help of your tools, one file per tool |
 | `~/.local/state/djehuty/daemon.sock` | The socket between the shell and the daemon |
 | `~/.local/state/djehuty/plugin.zsh` | The zsh plugin |
 | `~/.local/state/djehuty/plugin.bash` | The bash plugin |
@@ -73,8 +74,11 @@ This is the same in zsh and bash. The few differences are listed under [bash](#b
 | `git add ` | The files git reports as changed |
 | `gco `, `gp ` or any other alias | The menu of the real command (`git checkout`, `git push`) |
 | `ssh `, `make ` | Hosts from `~/.ssh/config`, targets from the `Makefile` |
+| `curl https://api.` | The URLs you used before, one part at a time: the host, then each folder. It works after any tool, and stops before `?`. |
 | `cd dje` | Also folders in other places that you use a lot |
 | A tool without a spec, then a space | The words you typed there before |
+| The same, when the tool has a man page | Also its flags. See [Learning from the help of a tool](#learning-from-the-help-of-a-tool). |
+| The same, after you ran `mytool --help` once | Also its subcommands and flags |
 | Nothing, right after a command | The command you usually run next, when Djehuty is sure enough |
 | A line you ran before, with one word changed | The rest of that line. See [Reusing a line](#reusing-a-line). |
 | `git commit -m "` | A subject line for your staged changes. See [Commit messages](#commit-messages). |
@@ -83,11 +87,48 @@ This is the same in zsh and bash. The few differences are listed under [bash](#b
 
 ### Tool specs
 
-Subcommands and flags come from built-in specs for 27 tools:
+Subcommands and flags come from built-in specs for 35 tools:
 
-`git`, `docker`, `docker-compose`, `kubectl`, `npm`, `pnpm`, `yarn`, `brew`, `cargo`, `zig`, `gh`, `go`, `make`, `ssh`, `curl`, `tar`, `terraform`, `aws`, `python`, `python3`, `pip`, `pip3`, `node`, `launchctl`, `defaults`, `open`, `djehuty`.
+`git`, `docker`, `docker-compose`, `kubectl`, `npm`, `pnpm`, `yarn`, `brew`, `cargo`, `zig`, `gh`, `go`, `make`, `ssh`, `curl`, `tar`, `terraform`, `aws`, `python`, `python3`, `pip`, `pip3`, `node`, `launchctl`, `defaults`, `open`, `claude`, `bun`, `bunx`, `npx`, `grep`, `ng`, `vault`, `glab`, `djehuty`.
 
 For any other tool, Djehuty suggests files, folders, and the words you typed after it before.
+
+### Learning from the help of a tool
+
+For a tool without a built-in spec, Djehuty reads the flags from two places: the man page and the help text.
+
+**The man page.** It works by itself. The first time you type a space after a tool, the daemon runs `/usr/bin/man` for it in the background and reads the flags, so they are in the menu a moment later.
+
+- Only `man` runs, never the tool itself, and only for a program in your `PATH`, so a typo starts nothing.
+- It reads sections 1 and 8, the ones for programs.
+- A man page gives the flags, but no subcommands.
+- An alias counts as the real command: with `alias ll='ls -l'`, `ll ` gets the flags of `ls`.
+- It asks once per tool. A tool without a man page is asked again after the daemon restarts.
+- This works in zsh and bash.
+
+**The help text.** Run the help of a tool once, and Djehuty knows its subcommands and flags:
+
+```sh
+mytool --help          # the subcommands and flags of mytool
+mytool add --help      # the flags of "mytool add"
+```
+
+Only `--help` counts. `-h` and `help` start nothing, because `du -h` and `tee help` do something else.
+
+- After your help command ends, the daemon runs the same line once more in the background, in the same folder, and reads the output. It gets 3 seconds.
+- It does this once, and again only after the tool itself changed, like after an upgrade.
+- It runs nothing else. A program you only typed is never started, and neither is a line with `sudo`, a pipe, a path or quotes.
+- For an alias or a shell function it does nothing, because those can run another program than the name says.
+- Only zsh starts this for now, bash shows what zsh learned.
+- The help wins: its rows replace the ones from the man page.
+
+For both:
+
+- Help texts and man pages have no fixed form, so some flags can be missing. That is why these rows are only added: files and the words you typed before stay in the menu.
+- A tool with a built-in spec keeps that one.
+- What it found is in `~/.local/state/djehuty/specs/`, one small file per tool. Delete a file to forget a tool.
+- It doesn't work on Windows yet.
+- Turn it off with `djehuty config set suggest.learn false`.
 
 ### The menu
 
@@ -102,7 +143,7 @@ Each row has an icon:
 | `▸` | Folder |
 | `*` | Git branch |
 | `●` | Current git branch |
-| `@` | Git remote or SSH host |
+| `@` | Git remote, SSH host or the host of a URL |
 | `▶` | Script (`npm run`, `make`) |
 | `↺` | Line or word from your history |
 | `↗` | Folder in another place |
@@ -221,7 +262,7 @@ Then `djehuty cmd run the unit tests` can answer with the test command of your p
 | `djehuty init zsh` / `djehuty init bash` | Print the shell plugin. Used in the shell start file. |
 | `djehuty ask <question>` | Answer a question. Piped input becomes part of the question. |
 | `djehuty cmd <request>` | Turn plain English into a command. In the shell: Ctrl-G. |
-| `djehuty explain` | Explain why the last command failed. Pipe the output in for more detail: `make 2>&1 \| djehuty explain`. `--rerun` runs the command again to read its output. |
+| `djehuty explain` | Explain why the last command failed. In tmux and Rex it reads what the command printed from the screen. In other terminals pipe it in: `make 2>&1 \| djehuty explain`. `--rerun` runs the command again to read its output. |
 | `djehuty chat` | Chat in the terminal |
 | `djehuty config show \| get <key> \| set <key> <value> \| path` | Read and change the settings |
 | `djehuty key set <provider> \| delete <provider> \| status` | Manage API keys in the macOS Keychain. On Linux only `status` applies. |
@@ -250,6 +291,7 @@ djehuty config set suggest.next false    # change one
 | `suggest.min_chars` | `4` | Don't ask the model for shorter lines. |
 | `suggest.hints` | `true` | Show the menu. |
 | `suggest.next` | `true` | On an empty line, suggest the command you usually run next. |
+| `suggest.learn` | `true` | Read the flags of a tool from its man page, and its subcommands and flags from its help after you ran it once. See [Learning from the help of a tool](#learning-from-the-help-of-a-tool). |
 | `suggest.tab` | `word` | Tab with no selected row. `word`: complete the current word. `suggest`: take all of the inline suggestion, or the first row. `shell`: the completion of your shell. |
 | `privacy.redact` | `true` | Remove passwords, tokens and keys before a cloud request. |
 | `privacy.cloud_suggestions` | `false` | Allow inline suggestions to use a cloud provider. |
@@ -377,6 +419,7 @@ With the default settings nothing leaves your machine. There is no account and n
 - A cloud provider gets only what you send with Ctrl-G, `djehuty cmd`, `ask`, `explain` or `chat`. Everything else you type stays on your machine, unless you set `privacy.cloud_suggestions` to `true`. Then each suggestion also sends the folder path and your last 5 commands.
 - A cloud model never gets the git branch, your file names or your changes. With `djehuty cmd` and Ctrl-G it doesn't get the folder either.
 - With `privacy.project_notes` on, it also gets the text of your `AGENTS.md` or `CLAUDE.md`.
+- In tmux and Rex, `explain` also sends what the failed command printed, up to 6,000 bytes from the end. The rest of the screen is not sent. The top line of a two-line prompt is cut when it names the folder and is the same as before the command. If it changed, for example after a `cd`, it is sent with the output.
 - Before a request, passwords, tokens, keys and `user:password@` URLs are replaced with `[REDACTED]`. It can miss some, so don't paste secrets on purpose.
 - API keys are kept in the macOS Keychain and are never written to a file or passed as a command argument. On Linux Djehuty stores no key and reads it from an environment variable.
 - When you change the config file, the new settings apply within a second or two.
@@ -396,6 +439,7 @@ This is about folders you didn't create, like a clone or an unpacked archive.
 - Djehuty runs `git status`, `git diff` and `git log` while you type. Git settings in a repository can name programs to run. Djehuty disables those (`core.fsmonitor`, hooks, signature checks) and doesn't go into submodules.
 - A git filter can't be disabled from outside. In a repository whose own config has a `[filter ...]` or `[include ...]` section (git-lfs per repository, git-crypt), Djehuty doesn't run git at all, so you get no changed files in the menu and no commit message.
 - A `.git` folder that belongs to another user is ignored.
+- On Windows, Djehuty also doesn't run git when the config of the repository names a network share, like `//server/share`, because Windows would log in to that server by itself.
 - A name is never suggested in a way that changes the command: a file named `-rf` is suggested as `./-rf`, and a branch named `--hard` isn't suggested.
 - Text typed into `vared` or `read` is never sent to the daemon.
 
@@ -696,9 +740,9 @@ On Windows, stop the daemon, delete the Djehuty lines from `$PROFILE`, and close
 - Only zsh, [bash](#bash) 4.4 or newer and [PowerShell](#powershell) 7.4 or newer (on Windows) are supported.
 - The Apple on-device model needs macOS 26 or newer.
 - The shell draws the menu under the cursor line. It isn't a floating window.
-- Subcommands and flags come from 27 built-in tool specs. Other tools get files, folders, program names, and the words you typed there before.
+- Subcommands and flags come from 35 built-in tool specs. For another tool, Djehuty reads the flags from its man page, and the subcommands after you ran its help once in zsh. This doesn't work on Windows yet.
 - A commit message from the model is one subject line.
-- `explain` sees the output of a failed command only when you pipe it in, or with `explain --rerun`, which runs the command again.
+- `explain` reads the output of a failed command from the screen only in tmux and Rex. In other terminals pipe it in, or use `explain --rerun`, which runs the command again.
 
 ## Development
 
