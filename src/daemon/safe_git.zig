@@ -113,8 +113,38 @@ fn safeConfig(arena: Allocator, io: Io, repo: menu_git.Repo) Allocator.Error!boo
             else => return false,
         };
         if (namesProgram(text)) return false;
+        if (platform.is_windows and namesShare(text)) return false;
+    }
+    if (platform.is_windows) {
+        // More places for git to read objects from, one path per line.
+        const path = try std.fs.path.join(arena, &.{ repo.common, "objects", "info", "alternates" });
+        if (Io.Dir.cwd().statFile(io, path, .{})) |st| {
+            if (st.kind != .file) return false;
+            // Too big or not readable, so we can't tell. Don't run git.
+            const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20)) catch return false;
+            if (namesShare(text)) return false;
+        } else |err| if (err != error.FileNotFound) return false;
     }
     return true;
+}
+
+/// True when a line names a network share, like "excludesFile = //server/x".
+/// Windows logs in to that server by itself, so the server learns who you are.
+pub fn namesShare(text: []const u8) bool {
+    var lines = std.mem.tokenizeAny(u8, text, "\r\n");
+    while (lines.next()) |line| {
+        const value = if (std.mem.indexOfScalar(u8, line, '=')) |eq| line[eq + 1 ..] else line;
+        for ([_][]const u8{ line, value }) |part| {
+            const path = std.mem.trimStart(u8, part, " \t\"");
+            // Windows takes any two of them as the start of a share, also "/\\".
+            if (path.len >= 2 and isSlash(path[0]) and isSlash(path[1])) return true;
+        }
+    }
+    return false;
+}
+
+fn isSlash(c: u8) bool {
+    return c == '/' or c == '\\';
 }
 
 /// True when the config has something we can't turn off: a filter (a program git runs

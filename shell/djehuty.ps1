@@ -28,6 +28,8 @@ $global:_dj = @{
     # Made from helper/powershell/predictor.cs. Djehuty writes the file, and puts its name here.
     $dll = "$dir/@PREDICTOR@"
     try {
+        # Without it the folder would be at the top of the drive, where anyone can put a file.
+        if (-not $env:LOCALAPPDATA) { throw 'LOCALAPPDATA is not set' }
         if (-not (Test-Path -LiteralPath $dll)) { $null = & $global:_dj.Program init powershell }
         Add-Type -LiteralPath $dll
         $global:_dj.Predictor = [Djehuty.Predictor]::new($global:_dj.Program, [IO.Path]::GetFullPath("$dir/daemon.sock"),

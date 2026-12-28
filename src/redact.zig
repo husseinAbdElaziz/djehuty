@@ -452,6 +452,15 @@ fn looksLikeCode(s: []const u8, start: usize, end: usize) bool {
 
 /// Returns a copy of `input` with the secrets replaced. Caller frees.
 pub fn redact(gpa: Allocator, input: []const u8) Allocator.Error![]u8 {
+    if (!platform.is_windows) return redactPlain(gpa, input);
+    // PowerShell goes first, because it looks for words that the other filter would hide.
+    const text = try @import("redact_powershell.zig").redact(gpa, input);
+    defer gpa.free(text);
+    return redactPlain(gpa, text);
+}
+
+/// Without the PowerShell ways to write a secret.
+pub fn redactPlain(gpa: Allocator, input: []const u8) Allocator.Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     try out.ensureTotalCapacity(gpa, input.len + 16);
@@ -556,11 +565,6 @@ pub fn redact(gpa: Allocator, input: []const u8) Allocator.Error![]u8 {
         }
         try out.appendSlice(gpa, word);
         i = w;
-    }
-    if (platform.is_windows) {
-        const text = try out.toOwnedSlice(gpa);
-        defer gpa.free(text);
-        return @import("redact_powershell.zig").redact(gpa, text);
     }
     return out.toOwnedSlice(gpa);
 }
@@ -695,6 +699,9 @@ const short_flags = [_]ShortFlag{
     .{ .tool = "redis-cli", .flag = "-a", .form = .next },
     .{ .tool = "sqlcmd", .flag = "-P", .form = .both },
     .{ .tool = "bcp", .flag = "-P", .form = .both },
+    .{ .tool = "plink", .flag = "-pw", .form = .both },
+    .{ .tool = "pscp", .flag = "-pw", .form = .both },
+    .{ .tool = "psftp", .flag = "-pw", .form = .both },
     .{ .tool = "ldap", .flag = "-w", .form = .both, .whole = false },
     .{ .tool = "7z", .flag = "-p", .form = .attached, .whole = false },
     .{ .tool = "rar", .flag = "-p", .form = .attached },
@@ -709,8 +716,12 @@ fn toolBefore(s: []const u8, pos: usize, name: []const u8, whole: bool) bool {
     const region = s[commandStart(s, pos)..pos];
     var from: usize = 0;
     while (std.mem.indexOfPos(u8, region, from, name)) |at| : (from = at + 1) {
-        const ok_start = at == 0 or std.mem.indexOfScalar(u8, " \t\n/\"'`;|&([,=", region[at - 1]) != null;
-        const end = at + name.len;
+        const ok_start = at == 0 or std.mem.indexOfScalar(u8, " \t\n/\\\"'`;|&([,=", region[at - 1]) != null;
+        var end = at + name.len;
+        // On Windows the name can be "curl.exe".
+        for ([_][]const u8{ ".exe", ".cmd", ".bat" }) |ext| {
+            if (std.ascii.startsWithIgnoreCase(region[end..], ext)) end += ext.len;
+        }
         const ok_end = !whole or end == region.len or std.mem.indexOfScalar(u8, " \t\n\"'`,\\", region[end]) != null;
         if (ok_start and ok_end) return true;
     }

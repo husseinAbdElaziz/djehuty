@@ -145,6 +145,7 @@ fn privacy(ctx: *const Ctx, cfg: *const config.Config, provider: *const config.P
             try ctx.print("  ask, cmd, explain, chat: your text goes to {s}\n", .{provider.base_url});
         }
         try ctx.print("  The folder path isn't sent with it.\n", .{});
+        try ctx.print("  explain also sends what the failed command printed, when it can read the screen (tmux, Rex).\n", .{});
         try ctx.print("  Secrets in that text are hidden first: {s}\n", .{if (cfg.redact) "yes" else "NO (privacy.redact = false)"});
         try ctx.print("  What you type at the prompt: {s}\n", .{
             if (!cfg.suggest_ai or !cfg.suggest_enabled)

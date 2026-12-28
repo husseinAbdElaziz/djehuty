@@ -26,6 +26,7 @@ const commit = @import("daemon/commit.zig");
 const counts = @import("daemon/counts.zig");
 const GitCache = @import("daemon/git_status.zig").Cache;
 const Sessions = @import("daemon/sessions.zig").Sessions;
+const learn = @import("daemon/learn.zig");
 const store = @import("daemon/store.zig");
 const suggest = @import("daemon/suggest.zig");
 
@@ -72,6 +73,11 @@ pub const Daemon = struct {
     /// What the user accepted, per day. Only numbers.
     stats: Stats = .{},
     stats_mutex: Io.Mutex = .init,
+    /// One writer at a time for the files in `specs_dir`.
+    learn_mutex: Io.Mutex = .init,
+    /// The tools whose man page we already asked for. Guarded by `learn_mutex`.
+    man_asked: [256]u64 = undefined,
+    man_asked_n: usize = 0,
 
     group: Io.Group = .init,
     started: Io.Timestamp,
@@ -360,6 +366,7 @@ fn dispatch(conn: *Conn, line: []const u8) error{ Quit, OutOfMemory }!void {
         try suggest.onSuggest(conn, f.get(1), f.get(2), f.get(3), f.get(4), f.get(5), f.get(6));
     } else if (std.mem.eql(u8, op, "x")) {
         try store.onExecuted(d, f.get(1), f.get(2), f.get(3), f.get(4));
+        learn.onExecuted(d, f.get(2), f.get(3), f.get(5));
     } else if (std.mem.eql(u8, op, "k")) {
         try counts.onCounts(d, f.get(1), f.get(2));
     } else if (std.mem.eql(u8, op, "v")) {

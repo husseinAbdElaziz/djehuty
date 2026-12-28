@@ -38,7 +38,8 @@ Djehuty is the Egyptian name of Thoth, the god of writing and knowledge.
 ## Features
 
 - Completes the command while you type, from your own history. On one real history of 22,000 commands it saved about half of the key presses.
-- Shows a menu with subcommands, flags, files, git branches and scripts. The shell draws it, so it works in every terminal app.
+- Shows a menu with subcommands, flags, files, git branches, scripts and the URLs you used before. The shell draws it, so it works in every terminal app.
+- Knows the flags of most tools, because it reads their man page. For a tool without one, run `mytool --help` once.
 - Knows where you are. Suggestions change with the folder, the git project and the command you just ran, and a command that can't work here is skipped.
 - Turns plain English into a command with Ctrl-G. Djehuty never runs it. You read it and press Enter yourself.
 - Writes a commit message from your staged changes, and a name for a new branch.

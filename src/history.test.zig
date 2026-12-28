@@ -294,6 +294,7 @@ test "history stays bounded and keeps the newest" {
     defer h.deinit();
     var buf: [32]u8 = undefined;
     var prev: ?u32 = null;
+    _ = try run(&h, "curl https://old.example.com/a", "/tmp");
     for (0..max_entries + 10) |i| {
         prev = try h.record(.{ .cmd = try std.fmt.bufPrint(&buf, "cmd-{d} run", .{i}), .cwd = "/tmp", .prev = prev });
     }
@@ -315,6 +316,47 @@ test "history stays bounded and keeps the newest" {
         for (p.uses.items) |u| try testing.expect(u.id < h.entries.items.len);
     }
     _ = guess(&h, "cmd-", .{ .cwd = "/tmp", .prev = id });
+    // And so do the URLs.
+    _ = try run(&h, "curl https://new.example.com/b", "/tmp");
+    for (h.urls.list.items) |ref| try testing.expect(ref.id < h.entries.items.len);
+    var parts: [4]history.UrlPart = undefined;
+    try testing.expectEqual(@as(usize, 1), h.urlParts("https://", .{}, &parts));
+    try testing.expectEqualStrings("https://new.example.com/", parts[0].text);
+}
+
+test "URL parts: the host, then one folder at a time" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    _ = try run(&h, "curl -s https://api.example.com/v1/users/42 | jq .", "");
+    _ = try run(&h, "curl -X POST 'https://api.example.com/v1/orders?token=abc&x=1'", "");
+    _ = try run(&h, "http GET http://localhost:3000/health", "");
+    _ = try run(&h, "git clone https://github.com/ziglang/zig.git", "");
+    // A name or a token can be in front of the host, so this one is skipped.
+    _ = try run(&h, "git clone https://bob:pw@git.example.com/repo.git", "");
+    _ = try run(&h, "curl https://api.example.com/v1/users/42", "");
+
+    var out: [8]history.UrlPart = undefined;
+    // The host used most is first.
+    try testing.expectEqual(@as(usize, 2), h.urlParts("https://", .{}, &out));
+    try testing.expectEqualStrings("https://api.example.com/", out[0].text);
+    try testing.expectEqualStrings("https://github.com/", out[1].text);
+    try testing.expectEqual(@as(usize, 1), h.urlParts("http://", .{}, &out));
+    try testing.expectEqualStrings("http://localhost:3000/", out[0].text);
+
+    try testing.expectEqual(@as(usize, 1), h.urlParts("https://api.example.com/", .{}, &out));
+    try testing.expectEqualStrings("https://api.example.com/v1/", out[0].text);
+    // What comes after "?" is never a part.
+    try testing.expectEqual(@as(usize, 2), h.urlParts("https://api.example.com/v1/", .{}, &out));
+    try testing.expectEqualStrings("https://api.example.com/v1/users/", out[0].text);
+    try testing.expectEqualStrings("https://api.example.com/v1/orders", out[1].text);
+    try testing.expectEqual(@as(usize, 1), h.urlParts("https://api.example.com/v1/us", .{}, &out));
+    try testing.expectEqualStrings("https://api.example.com/v1/users/", out[0].text);
+    // Nothing more to add.
+    try testing.expectEqual(@as(usize, 0), h.urlParts("https://api.example.com/v1/users/42", .{}, &out));
+    try testing.expectEqual(@as(usize, 0), h.urlParts("https://nope", .{}, &out));
+    // Only the best ones fit.
+    try testing.expectEqual(@as(usize, 1), h.urlParts("http", .{}, out[0..1]));
+    try testing.expectEqualStrings("https://api.example.com/", out[0].text);
 }
 
 test "private and tiny commands are skipped" {

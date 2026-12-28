@@ -16,6 +16,8 @@ T=$(mktemp -d /tmp/dj-e2e.XXXXXX)
 export HOME=$T/home XDG_CONFIG_HOME=$T/cfg XDG_STATE_HOME=$T/st HISTFILE=$T/hist ZDOTDIR=$T/home
 export PATH=${DJ:h}:$PATH
 unset DJEHUTY_SOCKET ANTHROPIC_API_KEY OPENAI_API_KEY DJEHUTY_LAST_CMD DJEHUTY_LAST_EXIT DJEHUTY_SHELL
+# Else "explain" would read the real screen of who runs this.
+unset TMUX REX_BLOCK
 # The test user logs in with zsh. The login shell on CI is bash, and init would set that up.
 export SHELL=${commands[zsh]}
 mkdir -p $HOME
@@ -53,7 +55,8 @@ trap cleanup EXIT
 
 print -r -- ': 1700000000:0;git status
 : 1700000001:0;docker compose up -d
-: 1700000002:0;echo $((40+2))-from-history' > $HISTFILE
+: 1700000002:0;echo $((40+2))-from-history
+: 1700000003:0;curl -s https://api.example.com/v1/users/42' > $HISTFILE
 
 # ---------------------------------------------------------------- fake cloud
 PORT=$(( 20000 + RANDOM % 20000 ))
@@ -114,6 +117,7 @@ has "spec suggestion" "$($DJ suggest 'git che')" "ghost: ckout"
 has "menu lists sub-commands" "$($DJ suggest 'git st')" "menu: stash  |  "
 has "menu lists flags" "$($DJ suggest 'git commit --am')" "menu: --amend  |  "
 has "menu lists commands from PATH" "$($DJ suggest 'zs')" "menu: zsh"
+has "menu lists the next part of a URL" "$($DJ suggest 'wget https://api.example.com/')" "menu: https://api.example.com/v1/  |  history"
 mkdir -p $T/proj/src $T/proj/.git/refs/heads
 print "ref: refs/heads/main" > $T/proj/.git/HEAD
 : > $T/proj/.git/refs/heads/main; : > $T/proj/.git/refs/heads/feature-login
@@ -214,6 +218,13 @@ has "the secret is hidden, the rest is sent" "$(tail -1 $T/requests.log)" "DB_PA
 has "doctor says who can listen on a local port" "$($DJ doctor 2>&1)" "another user of this machine"
 has "request uses the new API version" "$(tail -1 $T/requests.log)" '"anthropic-version": "2026-10-21"'
 hasnt "request has no temperature" "$(tail -1 $T/requests.log)" "temperature"
+# Nothing piped in, so explain reads the screen. Here a fake tmux prints it.
+mkdir -p $T/fake
+print -r -- '#!/bin/sh
+printf "%s\n" "$ make" "boom-from-screen" "$ djehuty explain"' > $T/fake/tmux
+chmod +x $T/fake/tmux
+PATH=$T/fake:$PATH TMUX=x DJEHUTY_LAST_CMD=make DJEHUTY_LAST_EXIT=2 $DJ explain >/dev/null 2>&1 </dev/null
+has "explain reads the screen in tmux" "$(tail -1 $T/requests.log)" "boom-from-screen"
 # --rerun uses the new exit code and not the old one.
 has "explain --rerun sees that the command works now" "$(DJEHUTY_LAST_CMD=true DJEHUTY_LAST_EXIT=1 $DJ explain --rerun 2>&1 </dev/null)" "The last command worked"
 out=$(DJEHUTY_LAST_CMD=false DJEHUTY_LAST_EXIT=0 $DJ explain --rerun 2>&1 </dev/null)
@@ -630,6 +641,68 @@ PTY_OUT=""
 send 'git st'
 wait_for "Show the working tree status" 4 && ok "a new shell loads djehuty from .zshrc" || bad "a new shell loads djehuty from .zshrc" $PTY_OUT
 send $'\x15exit\n'
+zpty -d sh
+
+# After a help command, the daemon runs it once more and reads the flags. Not for an alias.
+mkdir -p $T/tools
+print -r -- '#!/bin/sh
+echo run >> '$T'/boxtool.runs
+printf "%s\n" "Commands:" "  add    Add a box" "" "Flags:" "      --dry-run   Change nothing"' > $T/tools/boxtool
+print -r -- '#!/bin/sh
+echo run >> '$T'/shadow.runs' > $T/tools/shadow
+chmod +x $T/tools/boxtool $T/tools/shadow
+PTY_OUT=""
+zpty -b sh "TERM=xterm-256color zsh -f -i"
+send "path=($T/tools \$path); "$'PS1="P> "; eval "$(djehuty init zsh)"; alias shadow=true; print loaded-$((2+2))\n'
+wait_for "loaded-4" 5
+send $'shadow --help\n'
+send $'boxtool --help\n'
+# A row taken from the menu leaves a space at the end.
+send $'boxtool add --help \n'
+send $'print learn-$((3+3))\n'
+wait_for "learn-6" 5
+for i in {1..40}; do grep -q $'^f\tadd\t' $XDG_STATE_HOME/djehuty/specs/boxtool 2>/dev/null && break; sleep 0.1; done
+has "the help of a tool is read once more" "$(wc -l < $T/boxtool.runs | tr -d ' ')" "4"
+has "a help command with a space at the end counts too" "$($DJ suggest 'boxtool add --d')" "menu: --dry-run  |  Change nothing"
+# We know this help already, and "-h" and "help" don't count, so only the user's own runs are there.
+send $'boxtool --help\n'
+send $'boxtool -h\n'
+send $'boxtool help\n'
+send $'print again-$((4+4))\n'
+wait_for "again-8" 5
+sleep 0.5
+has "a help we know, -h and help are not run again" "$(wc -l < $T/boxtool.runs | tr -d ' ')" "7"
+has "its sub-commands are in the menu" "$($DJ suggest 'boxtool ')" "menu: add  |  Add a box"
+has "its flags are in the menu" "$($DJ suggest 'boxtool --d')" "menu: --dry-run  |  Change nothing"
+[[ ! -e $T/shadow.runs ]] && ok "the program behind an alias is not run" || bad "the program behind an alias is not run"
+send $'\x15exit\n'
+zpty -d sh
+
+# A man page gives the flags too. `man` reads it, so the tool itself never runs.
+if [[ -x /usr/bin/man ]]; then
+  mkdir -p $T/man/man1
+  print -r -- '#!/bin/sh
+echo run >> '$T'/boxman.runs' > $T/tools/boxman
+  chmod +x $T/tools/boxman
+  print -r -- '.TH BOXMAN 1
+.SH NAME
+boxman \- keeps boxes
+.SH OPTIONS
+.TP
+.BR \-k ", " \-\-keep
+Keep the old box.
+.TP
+.BI \-\-size " number"
+How big the box is.' > $T/man/man1/boxman.1
+  $DJ daemon stop >/dev/null 2>&1
+  PATH=$T/tools:$PATH MANPATH=$T/man $DJ daemon start >/dev/null
+  $DJ suggest 'boxman ' >/dev/null
+  for i in {1..40}; do [[ -s $XDG_STATE_HOME/djehuty/specs/boxman ]] && break; sleep 0.1; done
+  has "the man page of a tool gives its flags" "$($DJ suggest 'boxman --k')" "menu: --keep  |  Keep the old box."
+  [[ ! -e $T/boxman.runs ]] && ok "the tool is not run for its man page" || bad "the tool is not run for its man page"
+  $DJ daemon stop >/dev/null 2>&1
+  $DJ daemon start >/dev/null
+fi
 
 # A socket peer must not be able to run code in the shell.
 cat > $T/inject.zsh <<'EOS'

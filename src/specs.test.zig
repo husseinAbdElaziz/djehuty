@@ -180,3 +180,10 @@ fn fuzzOne(_: void, smith: *std.testing.Smith) !void {
     _ = completeIn(&test_cmds, buf[0..n]);
     _ = contextIn(&test_cmds, buf[0..n]);
 }
+
+test "a sub-command only comes first" {
+    // After another word it's free text, like "claude fix the lo".
+    const r = completeIn(&test_cmds, "git notaword st");
+    try testing.expectEqualStrings("", r.ghost);
+    try testing.expectEqual(@as(usize, 0), r.hint_count);
+}

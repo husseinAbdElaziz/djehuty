@@ -13,6 +13,7 @@ const platform = @import("platform.zig");
 const redact = @import("redact.zig");
 const places_mod = @import("history/places.zig");
 const shape = @import("history/shape.zig");
+const urls_mod = @import("history/urls.zig");
 const Places = places_mod.Places;
 const fade = places_mod.fade;
 const gone = places_mod.gone;
@@ -108,6 +109,12 @@ pub const Word = struct {
     w: f32,
     /// How many times it was typed at this place.
     uses: u32,
+};
+
+/// The next part of a URL you used before, with what is typed in front. See History.urlParts.
+pub const UrlPart = struct {
+    text: []const u8,
+    w: f32,
 };
 
 /// The words that came next in past commands, with their weight. See History.words.
@@ -226,6 +233,7 @@ pub const History = struct {
     sorted: bool = true,
     /// What ran right after each command.
     follows: std.AutoHashMapUnmanaged(u32, Followers) = .empty,
+    urls: urls_mod.Urls = .{},
     places: Places,
     seq: u64 = 0,
     /// Goes up when the entry numbers change. Older numbers are wrong after that.
@@ -242,6 +250,7 @@ pub const History = struct {
         var all = self.follows.valueIterator();
         while (all.next()) |f| f.list.deinit(self.gpa);
         self.follows.deinit(self.gpa);
+        self.urls.deinit(self.gpa);
         self.places.deinit();
         self.usual.head.deinit(self.gpa);
         self.order.deinit(self.gpa);
@@ -300,6 +309,8 @@ pub const History = struct {
         } else {
             try self.order.append(self.gpa, id);
         }
+        // Without memory we only lose a URL row in the menu.
+        self.urls.add(self.gpa, self.entries.items, id, self.sorted) catch {};
         return id;
     }
 
@@ -337,6 +348,7 @@ pub const History = struct {
                 return std.mem.order(u8, h.entries.items[a].cmd, h.entries.items[b].cmd) == .lt;
             }
         }.lessThan);
+        self.urls.sort(self.entries.items);
         self.sorted = true;
     }
 
@@ -413,6 +425,7 @@ pub const History = struct {
         self.follows.deinit(gpa);
         self.follows = follows;
         self.places.remap(new_ids);
+        self.urls.remap(new_ids);
 
         self.index.deinit(gpa);
         self.index = index;
@@ -672,6 +685,36 @@ pub const History = struct {
         const r = self.range(line);
         self.prime(q);
         return .{ .h = self, .i = r.lo, .hi = r.hi, .at = @min(word_at, line.len), .line_len = line.len };
+    }
+
+    /// The next parts of the URLs that start with `typed`: the host, then one folder at a time.
+    /// The most used first. Returns how many are in `out`.
+    pub fn urlParts(self: *History, typed: []const u8, q: Query, out: []UrlPart) usize {
+        std.debug.assert(self.sorted);
+        const refs = self.urls.list.items;
+        const r = self.urls.range(self.entries.items, typed);
+        self.prime(q);
+        var n: usize = 0;
+        var i = r.lo;
+        while (i < r.hi) {
+            const url = urls_mod.text(self.entries.items, refs[i]);
+            const part = url[0..urls_mod.partEnd(url, typed.len)];
+            var w: f32 = 0;
+            // The list is sorted, so URLs with the same part are next to each other.
+            while (i < r.hi) : (i += 1) {
+                const other = urls_mod.text(self.entries.items, refs[i]);
+                if (!std.mem.eql(u8, other[0..urls_mod.partEnd(other, typed.len)], part)) break;
+                w += self.weight(&self.entries.items[refs[i].id]);
+            }
+            // Nothing new to add.
+            if (part.len == typed.len) continue;
+            if (n == out.len and w <= out[n - 1].w) continue;
+            var at: usize = @min(n, out.len - 1);
+            while (at > 0 and out[at - 1].w < w) : (at -= 1) out[at] = out[at - 1];
+            out[at] = .{ .text = part, .w = w };
+            if (n < out.len) n += 1;
+        }
+        return n;
     }
 
     /// See Places.jump.
