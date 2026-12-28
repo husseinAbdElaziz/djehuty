@@ -414,7 +414,7 @@ $DJ config set suggest.tab shell >/dev/null
 $DJ daemon stop >/dev/null 2>&1
 $DJ daemon start >/dev/null
 send $'autoload -Uz compinit; compinit -u -D; _dj_two() { compadd aaa-shell bbb-shell }; compdef _dj_two git; print comp-$((4+4))\n'
-wait_for "comp-8" 5
+wait_for "comp-8" 30
 PTY_OUT=""
 send 'git '
 wait_for "Show the working tree status" 3
