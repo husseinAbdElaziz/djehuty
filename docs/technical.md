@@ -516,7 +516,7 @@ Install it from any PowerShell window:
 irm https://raw.githubusercontent.com/husseinAbdElaziz/djehuty/main/scripts/install.ps1 | iex
 ```
 
-The PowerShell that comes with Windows is 5.1, and it can't show suggestions from a plugin. If you don't have PowerShell 7, the script asks to install it next to the old one, with `winget`. Then use Djehuty in a PowerShell 7 window.
+Windows comes with PowerShell 5.1, which can't show suggestions from a plugin. The script checks this first. If you don't have 7.4 or newer, it asks to install it with `winget`. The old one stays. To open the new one, type `pwsh`.
 
 This puts `djehuty.exe` in `%LOCALAPPDATA%\Programs\djehuty` and adds that folder to your `PATH`. `djehuty init` adds a line to your `$PROFILE`. To set it up by hand, add this at the end of that file:
 

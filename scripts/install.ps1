@@ -14,6 +14,19 @@ param([string] $Program)
     $ProgressPreference = 'SilentlyContinue'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
+    # Windows comes with PowerShell 5.1, and djehuty needs a newer one.
+    $ready = (Get-Command pwsh -ErrorAction Ignore) -and (pwsh -NoLogo -NoProfile -Command '$PSVersionTable.PSVersion -ge [version]::new(7, 4)') -eq 'True'
+    if (-not $ready) {
+        if (-not (Get-Command winget -ErrorAction Ignore)) {
+            Write-Host 'Djehuty needs PowerShell 7.4 or newer. Get it from https://aka.ms/powershell and run this again.'
+            return
+        }
+        if ((Read-Host 'Djehuty needs PowerShell 7.4 or newer. Install it now? [Y/n]') -match '^n') { return }
+        winget install --id Microsoft.PowerShell --source winget
+        # This window still has the old PATH, so the setup can't find pwsh without this.
+        $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    }
+
     $tmp = Join-Path ([IO.Path]::GetTempPath()) "djehuty-$([Guid]::NewGuid())"
     $dir = "$env:LOCALAPPDATA\Programs\djehuty"
     $exe = Join-Path $dir 'djehuty.exe'
@@ -69,25 +82,20 @@ param([string] $Program)
         [Environment]::SetEnvironmentVariable('DJEHUTY_NONE', [NullString]::Value, 'User')
     }
 
-    # Windows comes with PowerShell 5.1, and djehuty needs the new one.
-    if (-not (Get-Command pwsh -ErrorAction Ignore) -and (Get-Command winget -ErrorAction Ignore)) {
-        if ((Read-Host 'Djehuty needs PowerShell 7. Install it now? [Y/n]') -notmatch '^n') {
-            winget install --id Microsoft.PowerShell --source winget
-            # This window still has the old PATH, so the setup can't find pwsh without this.
-            $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
-        }
-    }
     if ((Get-Command pwsh -ErrorAction Ignore) -and ((& $exe doctor) -match '^shell +loaded')) {
         # Already set up, so this was an update. This writes the new plugin.
         $null = & $exe init powershell
+        Write-Host ''
+        if ($PSVersionTable.PSVersion.Major -lt 7) {
+            Write-Host "This window is PowerShell $($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor). To use djehuty, type: pwsh"
+        } else {
+            Write-Host 'Open a new window to use it.'
+        }
     } else {
         Write-Host ''
         & $exe init
         if ($LASTEXITCODE -ne 0) {
             Write-Host "It's installed, but not set up yet. Open a new terminal and run: djehuty init"
-            return
         }
     }
-    Write-Host ''
-    Write-Host 'Djehuty works only in PowerShell 7, not in the old 5.1. To open it, type: pwsh'
 }
