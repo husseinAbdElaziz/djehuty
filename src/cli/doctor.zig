@@ -134,7 +134,7 @@ fn privacy(ctx: *const Ctx, cfg: *const config.Config, provider: *const config.P
             try ctx.print("  This is private only while your own server holds that port. When it isn't running,\n", .{});
             try ctx.print("  another user of this machine can listen there and get the text.\n", .{});
             try ctx.print("  The server is told: the line you type, the folder path, file names in it, the git branch, your last 5 commands.\n", .{});
-            try ctx.print("  While you write a commit message, it is also told the changes that git is about to commit.\n", .{});
+            try ctx.print("  While you write a commit message or name a new branch, it is also told the changes that git is about to commit.\n", .{});
             try ctx.print("  Secrets in that text are hidden first: {s}\n", .{if (cfg.redact) "yes" else "NO (privacy.redact = false)"});
         }
     } else {
@@ -154,6 +154,9 @@ fn privacy(ctx: *const Ctx, cfg: *const config.Config, provider: *const config.P
             else
                 "never sent (suggestions use history only)",
         });
+    }
+    if (cfg.project_notes and provider.kind != .none and provider.kind != .apple) {
+        try ctx.print("  The AGENTS.md or CLAUDE.md of the project goes along too (privacy.project_notes = true)\n", .{});
     }
     try ctx.print("  No telemetry. No account.\n", .{});
 }

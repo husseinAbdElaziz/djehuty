@@ -75,6 +75,16 @@ pub const default_provider = if (platform.is_mac) "apple" else "none";
 /// Safe mode skips the user's CLAUDE.md, hooks and plugins, and starts faster.
 pub const claude_command = "claude -p --tools \"\" --no-session-persistence --model haiku --safe-mode";
 
+/// What Tab does when no row of the menu is picked.
+pub const Tab = enum {
+    /// Complete the current word.
+    word,
+    /// Take all of the grey text, or else the first row.
+    suggest,
+    /// The shell completes, as always.
+    shell,
+};
+
 pub const Config = struct {
     provider: []const u8 = default_provider,
 
@@ -89,12 +99,16 @@ pub const Config = struct {
     hints: bool = true,
     /// On an empty line, show the command that usually comes after the last one.
     suggest_next: bool = true,
+    tab: Tab = .word,
 
     /// Hide secrets in requests.
     redact: bool = true,
     /// Let inline suggestions use a cloud provider.
     /// Off by default, because it sends your command line away while you type.
     cloud_suggestions: bool = false,
+    /// Give the model the AGENTS.md or CLAUDE.md of the project.
+    /// Off by default, because a cloud provider gets that text too.
+    project_notes: bool = false,
 
     providers: []Provider = &.{},
 
@@ -153,6 +167,10 @@ pub const default_text = std.fmt.comptimePrint(
     \\  hints: true
     \\  # On an empty line, show the command you usually run after the last one.
     \\  next: true
+    \\  # Tab, when you picked no row with the arrow keys.
+    \\  # word: complete the current word. suggest: take all of the grey text, or the first row.
+    \\  # shell: the completion of your shell.
+    \\  tab: word
     \\
     \\privacy:
     \\  # Hide passwords, tokens and keys before a request to a cloud or a local server.
@@ -160,6 +178,9 @@ pub const default_text = std.fmt.comptimePrint(
     \\  # Let inline suggestions use a cloud provider.
     \\  # Off: only a local model sees what you type.
     \\  cloud_suggestions: false
+    \\  # Give the model the AGENTS.md or CLAUDE.md of your project.
+    \\  # With a cloud provider, that text goes to the cloud too.
+    \\  project_notes: false
     \\
     \\# providers:
     \\#   anthropic:
@@ -400,6 +421,9 @@ pub fn parse(arena: Allocator, text: []const u8, diag: *Diag) ParseError!Config 
                     cfg.hints = try wantBool(diag, line_no, value);
                 } else if (eql(u8, key, "next")) {
                     cfg.suggest_next = try wantBool(diag, line_no, value);
+                } else if (eql(u8, key, "tab")) {
+                    cfg.tab = std.meta.stringToEnum(Tab, try wantString(diag, line_no, value)) orelse
+                        return fail(diag, line_no, "tab must be word, suggest or shell");
                 } else if (eql(u8, key, "debounce_ms")) {
                     cfg.debounce_ms = try wantInt(diag, line_no, value, 0, 10_000);
                 } else if (eql(u8, key, "min_chars")) {
@@ -411,6 +435,8 @@ pub fn parse(arena: Allocator, text: []const u8, diag: *Diag) ParseError!Config 
                     cfg.redact = try wantBool(diag, line_no, value);
                 } else if (eql(u8, key, "cloud_suggestions")) {
                     cfg.cloud_suggestions = try wantBool(diag, line_no, value);
+                } else if (eql(u8, key, "project_notes")) {
+                    cfg.project_notes = try wantBool(diag, line_no, value);
                 } else return fail(diag, line_no, "unknown key");
             },
             .providers => return fail(diag, line_no, "expected a provider name, with its keys on the next lines"),

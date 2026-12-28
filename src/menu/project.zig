@@ -21,7 +21,7 @@ pub fn addSshHosts(list: *List, src: Sources, partial: []const u8) Allocator.Err
         while (words.next()) |host| {
             // Skip patterns like "*.corp".
             if (!isSafe(host)) continue;
-            if (extends(host, partial)) try list.add(.{ .kind = .host, .text = host, .desc = "ssh host" });
+            if (list.fits(host, partial)) try list.add(.{ .kind = .host, .text = host, .desc = "ssh host" });
         }
     }
 }
@@ -39,7 +39,7 @@ pub fn addMakeTargets(list: *List, src: Sources, partial: []const u8) Allocator.
         if (colon + 1 < line.len and line[colon + 1] == '=') continue;
         const name = line[0..colon];
         if (!isSafe(name) or std.mem.indexOfAny(u8, name, "%=") != null) continue;
-        if (extends(name, partial)) try list.add(.{ .kind = .script, .text = name, .desc = "make target" });
+        if (list.fits(name, partial)) try list.add(.{ .kind = .script, .text = name, .desc = "make target" });
     }
 }
 
@@ -54,7 +54,7 @@ pub fn addScripts(list: *List, src: Sources, partial: []const u8) Allocator.Erro
     var it = scripts.object.iterator();
     while (it.next()) |kv| {
         const name = kv.key_ptr.*;
-        if (!extends(name, partial)) continue;
+        if (!list.fits(name, partial)) continue;
         if (!isSafe(name)) continue;
         const body = if (kv.value_ptr.* == .string) kv.value_ptr.string else "";
         try list.add(.{ .kind = .script, .text = name, .desc = sanitize.cut(body, 60) });

@@ -84,6 +84,45 @@ test "taking a row replaces the word, and a folder gets no space" {
     try testing.expect(!s.takeRow().?.space);
 }
 
+test "Tab only takes a picked row, unless the setting says more" {
+    const s = try testing.allocator.create(State);
+    defer testing.allocator.destroy(s);
+    s.* = .{};
+    const rows = "\tpt\t3\th\x02claude init\x02\x02history\tc\x02claude\x02\x02";
+    s.typed("cla");
+    try testing.expect(try answer(s, "ude\thistory\tp\t3\th\x02claude init\x02\x02history"));
+    try testing.expectEqual(null, s.takeTab());
+    s.down();
+    try testing.expectEqualStrings("claude init", s.takeTab().?.text);
+
+    s.typed("clau");
+    s.typed("cla");
+    // The second row says the same as the grey text, so it adds the space.
+    try testing.expect(try answer(s, "ude\thistory" ++ rows));
+    const same = s.takeTab().?;
+    try testing.expectEqualStrings("claude", same.text);
+    try testing.expect(same.space);
+
+    s.typed("clau");
+    s.typed("cla");
+    try testing.expect(try answer(s, "ng -v\thistory" ++ rows));
+    const grey = s.takeTab().?;
+    try testing.expectEqualStrings("ng -v", grey.text);
+    try testing.expectEqual(0, grey.drop);
+    s.down();
+    try testing.expectEqualStrings("claude init", s.takeTab().?.text);
+    // After Esc, Tab is for bash.
+    s.hidden = true;
+    s.clearList();
+    try testing.expectEqual(null, s.takeTab());
+    s.hidden = false;
+
+    s.typed("clau");
+    s.typed("cla");
+    try testing.expect(try answer(s, "\t" ++ rows));
+    try testing.expectEqualStrings("claude init", s.takeTab().?.text);
+}
+
 test "a word of the grey text" {
     const s = try testing.allocator.create(State);
     defer testing.allocator.destroy(s);
@@ -237,4 +276,31 @@ test "our keys, and all others go to bash" {
     try testing.expectEqual(keys.Found.more, keys.find("[4"));
     try testing.expectEqual(keys.Found.other, keys.find("[2"));
     try testing.expectEqual(keys.Found.other, keys.find("b"));
+}
+
+test "Tab completes the current word" {
+    const s = try testing.allocator.create(State);
+    defer testing.allocator.destroy(s);
+    s.* = .{};
+    s.typed("cl");
+    try testing.expect(try answer(s, "aude init\thistory\tpwaude \t2\tc\x02clang\x02\x02"));
+    // Typing along keeps the rest of the word.
+    s.typed("cla");
+    try testing.expectEqualStrings("ude ", s.takeTab().?.text);
+    s.typed("clx");
+    try testing.expectEqual(null, s.takeTab());
+
+    // No word yet: go to the first row, and then take it.
+    s.typed("git ");
+    try testing.expect(try answer(s, "\t\tpw\t0\ts\x02status\x02\x02"));
+    try testing.expect(s.tabPicks());
+    s.down();
+    try testing.expect(!s.tabPicks());
+    try testing.expectEqualStrings("status", s.takeTab().?.text);
+
+    // After Esc, Tab is for bash.
+    s.typed("cla");
+    try testing.expect(try answer(s, "ude\thistory\tpwude "));
+    s.hidden = true;
+    try testing.expectEqual(null, s.takeTab());
 }

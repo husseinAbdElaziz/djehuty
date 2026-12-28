@@ -30,6 +30,8 @@ pub const Edit = struct { drop: usize, text: []const u8, space: bool = false };
 
 pub const State = struct {
     menu_on: bool = true,
+    /// suggest.tab in the config, comes with each answer.
+    tab: enum { word, suggest, shell } = .shell,
 
     /// The line the answers below are for.
     line_buf: [max_line]u8 = undefined,
@@ -43,6 +45,10 @@ pub const State = struct {
     ghost_from: usize = 0,
     ghost_to: usize = 0,
     source: Source = .history,
+    /// What Tab adds: the rest of the word, from the daemon.
+    next_buf: [4096]u8 = undefined,
+    next_from: usize = 0,
+    next_to: usize = 0,
 
     rows: [max_rows]Row = undefined,
     n_rows: usize = 0,
@@ -76,6 +82,10 @@ pub const State = struct {
         return self.ghost_buf[self.ghost_from..self.ghost_to];
     }
 
+    pub fn next(self: *const State) []const u8 {
+        return self.next_buf[self.next_from..self.next_to];
+    }
+
     pub fn list(self: *const State) []const Row {
         return self.rows[0..self.n_rows];
     }
@@ -100,6 +110,7 @@ pub const State = struct {
         self.clearList();
         self.ghost_from = 0;
         self.ghost_to = 0;
+        self.next_to = self.next_from;
     }
 
     /// For a new command line, or when the cursor leaves the end of this one.
@@ -146,6 +157,9 @@ pub const State = struct {
             // The user types what the grey text says.
             self.ghost_from += more.?.len;
         } else self.ghost_to = self.ghost_from;
+        if (more != null and self.ghost().len > 0 and std.mem.startsWith(u8, self.next(), more.?)) {
+            self.next_from += more.?.len;
+        } else self.next_to = self.next_from;
 
         @memcpy(self.line_buf[0..now.len], now);
         self.line_len = now.len;
@@ -182,6 +196,7 @@ pub const State = struct {
             // A late model answer must not replace text that's already there.
             if (self.ghost().len > 0) return false;
             self.setGhost(new_ghost, .ai);
+            self.setNext(fields.next() orelse "");
             return self.ghost().len > 0;
         }
         if (!std.mem.eql(u8, op, "s")) return false;
@@ -190,8 +205,11 @@ pub const State = struct {
         // No new grey text, so keep the one the user is typing along with.
         if (new_ghost.len > 0) self.setGhost(new_ghost, source);
         self.clearList();
+        const format = fields.next() orelse "";
+        self.tab = if (std.mem.startsWith(u8, format, "pw")) .word else if (std.mem.eql(u8, format, "pt")) .suggest else .shell;
+        if (new_ghost.len > 0 or self.ghost().len == 0) self.setNext(if (self.tab == .word) format[2..] else "");
         // We only read the format with one field per row.
-        if (!std.mem.eql(u8, fields.next() orelse "", "p") or !self.menu_on or self.hidden) return true;
+        if (!std.mem.startsWith(u8, format, "p") or !self.menu_on or self.hidden) return true;
         const tok = std.fmt.parseInt(usize, fields.next() orelse return true, 10) catch return true;
         if (tok > self.line_len) return true;
         self.tok = tok;
@@ -231,6 +249,15 @@ pub const State = struct {
         if (text.len > 0) self.shown[@backingInt(source)] = 1;
     }
 
+    fn setNext(self: *State, field: []const u8) void {
+        var fba: std.heap.FixedBufferAllocator = .init(&self.next_buf);
+        const text = clean(fba.allocator(), field) orelse "";
+        self.next_from = 0;
+        self.next_to = text.len;
+        // `text` can be a part of this buffer.
+        std.mem.copyForwards(u8, self.next_buf[0..text.len], text);
+    }
+
     pub fn down(self: *State) void {
         if (self.n_rows > 0) self.sel = self.sel % self.n_rows + 1;
     }
@@ -250,6 +277,37 @@ pub const State = struct {
         if (text.len > drop) self.count(.list, text[drop..]);
         // No space after a folder or "--flag=", because more text comes right after it.
         return .{ .drop = drop, .text = text, .space = !std.mem.endsWith(u8, text, "/") and !std.mem.endsWith(u8, text, "=") };
+    }
+
+    /// For Tab: the picked row. Null when the key is for bash.
+    /// The setting can also give it the current word, or the grey text or first row.
+    pub fn takeTab(self: *State) ?Edit {
+        if (self.sel == 0) switch (self.tab) {
+            .shell => return null,
+            .word => {
+                if (self.hidden) return null;
+                if (self.next().len == 0) return self.takeWord();
+                self.count(if (self.ghost().len > 0) self.source else .list, std.mem.trimEnd(u8, self.next(), " "));
+                return .{ .drop = 0, .text = self.next() };
+            },
+            .suggest => {},
+        };
+        // After Esc, Tab is for bash.
+        if (self.sel > 0 or self.ghost().len == 0 or self.hidden) return self.takeRow();
+        // When a row says the same, take the row: it also adds the space.
+        for (self.list(), 1..) |row, i| {
+            const typed_part = self.word();
+            if (row.text.len != typed_part.len + self.ghost().len) continue;
+            if (!std.mem.startsWith(u8, row.text, typed_part) or !std.mem.endsWith(u8, row.text, self.ghost())) continue;
+            self.sel = i;
+            return self.takeRow();
+        }
+        return self.takeGhost();
+    }
+
+    /// No word yet, so Tab goes to the first row. The next Tab takes it.
+    pub fn tabPicks(self: *const State) bool {
+        return self.tab == .word and !self.hidden and self.sel == 0 and self.n_rows > 0 and self.ghost().len == 0 and self.next().len == 0;
     }
 
     pub fn takeGhost(self: *State) ?Edit {

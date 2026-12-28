@@ -136,7 +136,7 @@ fn addRemotes(list: *List, src: Sources, common: []const u8, partial: []const u8
         if (std.mem.eql(u8, name, "origin")) try names.insert(arena, 0, name) else try names.append(arena, name);
     }
     for (names.items) |name| {
-        if (extends(name, partial)) try list.add(.{ .kind = .remote, .text = name, .desc = "remote" });
+        if (list.fits(name, partial)) try list.add(.{ .kind = .remote, .text = name, .desc = "remote" });
     }
 }
 
@@ -161,7 +161,7 @@ fn addChanged(list: *List, src: Sources, root: []const u8, sub: []const u8, part
         var text: std.ArrayList(u8) = .empty;
         // "git diff --output=x" must not come from a file with that name.
         try words.escapeHere(arena, &text, rel);
-        if (!extends(text.items, partial)) continue;
+        if (!list.fits(text.items, partial)) continue;
         const desc: []const u8 = if (x == '?')
             "new file"
         else if (y == 'D' or (y == ' ' and x == 'D'))
@@ -203,7 +203,23 @@ pub fn isSafeRef(name: []const u8) bool {
 fn addBranches(list: *List, src: Sources, dirs: Repo, partial: []const u8, place: CurrentPlace) Allocator.Error!void {
     const arena = list.arena;
     const current = try currentBranch(arena, src, dirs);
+    const names = try branchNames(arena, src, dirs);
 
+    const fits_current = extends(current, partial) and isSafeRef(current);
+    // A new branch without commits has no file in refs/ yet.
+    if (place == .first and fits_current) try list.add(branchItem(current, true));
+    for (names) |name| {
+        if (!list.fits(name, partial)) continue;
+        if (!isSafeRef(name)) continue;
+        const is_current = std.mem.eql(u8, name, current);
+        if (is_current and place != .keep) continue;
+        try list.add(branchItem(name, is_current));
+    }
+    if (place == .last and fits_current) try list.add(branchItem(current, true));
+}
+
+/// The local branches, sorted by name. Anyone can write these names, so check them.
+pub fn branchNames(arena: Allocator, src: Sources, dirs: Repo) Allocator.Error![]const []const u8 {
     var names: std.ArrayList([]const u8) = .empty;
     try collectRefs(arena, src, try std.fs.path.join(arena, &.{ dirs.common, "refs", "heads" }), "", 0, &names);
     if (src.read(arena, try std.fs.path.join(arena, &.{ dirs.common, "packed-refs" }))) |text| {
@@ -219,18 +235,7 @@ fn addBranches(list: *List, src: Sources, dirs: Repo, partial: []const u8, place
             return std.ascii.lessThanIgnoreCase(a, b);
         }
     }.lt);
-
-    const fits_current = extends(current, partial) and isSafeRef(current);
-    // A new branch without commits has no file in refs/ yet.
-    if (place == .first and fits_current) try list.add(branchItem(current, true));
-    for (names.items) |name| {
-        if (!extends(name, partial)) continue;
-        if (!isSafeRef(name)) continue;
-        const is_current = std.mem.eql(u8, name, current);
-        if (is_current and place != .keep) continue;
-        try list.add(branchItem(name, is_current));
-    }
-    if (place == .last and fits_current) try list.add(branchItem(current, true));
+    return names.items;
 }
 
 fn branchItem(name: []const u8, is_current: bool) base.Item {

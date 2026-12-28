@@ -105,7 +105,7 @@ namespace Djehuty
                 id = ++seq;
                 // Waited too long for the lock, so nobody reads this answer.
                 if (token.IsCancellationRequested) return null;
-                string[] f = Ask(id, "s\t" + id + "\t" + Escape(Folder) + "\t" + Escape(input) + "\t\t" + Environment.ProcessId + "\tp");
+                string[] f = Ask(id, "s\t" + id + "\t" + Escape(Folder) + "\t" + Escape(input) + "\t\t" + Environment.ProcessId + "\tpt");
                 if (f != null) rows = new Rows(input, f);
                 return f;
             }
@@ -134,17 +134,30 @@ namespace Djehuty
             lock (counts) return shownLine.Length > input.Length && shownLine.StartsWith(input, StringComparison.Ordinal) ? shownLine.Substring(input.Length) : "";
         }
 
+        /// Where that text came from.
+        internal string Source()
+        {
+            lock (counts) return shownSource;
+        }
+
         /// The menu of one answer.
         internal sealed class Rows
         {
             /// The line, and its part before the word that a row replaces.
             public readonly string Input, Head;
+            /// suggest.tab in the config is "suggest", or "word".
+            public readonly bool TabSuggests, TabWord;
+            /// What Tab adds with "word": the rest of the word.
+            public readonly string Next = "";
             /// Kind, text, label and description of each row.
             public readonly List<string[]> List = new List<string[]>();
 
             public Rows(string input, string[] f)
             {
                 Input = Head = input;
+                TabSuggests = f.Length > 4 && f[4] == "pt";
+                TabWord = f.Length > 4 && f[4].StartsWith("pw", StringComparison.Ordinal);
+                if (TabWord) Next = Unescape(f[4].Substring(2));
                 if (f.Length < 7) return;
                 // The daemon counts bytes.
                 byte[] bytes = Utf8.GetBytes(input);
@@ -446,8 +459,8 @@ namespace Djehuty
             if (plain && drawn > 0)
             {
                 int i = Array.IndexOf(Keys, k.Key);
-                // Enter only picks a row after you moved to one. Up on the first row goes back to typing.
-                if (i >= 0 && (picked > 0 || (k.Key != ConsoleKey.Enter && k.Key != ConsoleKey.UpArrow)))
+                // Enter and Tab only pick a row after you moved to one. Up on the first row goes back to typing.
+                if (i >= 0 && (picked > 0 || !NeedsPick(k.Key)))
                     return new ConsoleKeyInfo('\0', ConsoleKey.F20 + i, true, true, true);
             }
             // AltGr is Ctrl and Alt together, and it types letters like "@".
@@ -465,22 +478,53 @@ namespace Djehuty
             return k;
         }
 
+        /// True for a key that does its usual job until you moved to a row.
+        bool NeedsPick(ConsoleKey k) => k == ConsoleKey.Enter || k == ConsoleKey.UpArrow || k == ConsoleKey.Tab && rows?.TabSuggests != true && rows?.TabWord != true;
+
         /// Runs a key of the open menu.
         void Press(ConsoleKeyInfo? key, object arg)
         {
             int i = key.HasValue ? key.Value.Key - ConsoleKey.F20 : -1;
             if (i < 0 || i >= Keys.Length) return;
             ConsoleKey k = Keys[i];
-            if (drawn == 0 || picked == 0 && (k == ConsoleKey.Enter || k == ConsoleKey.UpArrow))
+            if (drawn == 0 || picked == 0 && NeedsPick(k))
             {
                 // You typed fast, and the menu closed before this key had its turn.
                 if (Usual[i] != null) readLine.GetMethod(Usual[i]).Invoke(null, new object[] { null, null });
                 return;
             }
+            if (k == ConsoleKey.Tab && picked == 0 && rows.TabWord)
+            {
+                if (rows.Next.Length > 0)
+                {
+                    predictor.Count(predictor.Ghost(rows.Input).Length > 0 ? predictor.Source() : "list", rows.Next.TrimEnd().Length);
+                    replace.Invoke(null, new object[] { rows.Input.Length, 0, rows.Next, null, null });
+                    return;
+                }
+                // No word yet, so go to the first row. The next Tab takes it.
+                picked = 1;
+                Safely(Paint);
+                return;
+            }
             if (k == ConsoleKey.Tab || k == ConsoleKey.Enter)
             {
-                string text = rows.List[Math.Max(picked, 1) - 1][1];
                 int word = rows.Input.Length - rows.Head.Length;
+                int row = Math.Max(picked, 1) - 1;
+                string ghost = predictor.Ghost(rows.Input);
+                if (picked == 0 && ghost.Length > 0)
+                {
+                    // Take the grey text.
+                    // When a row says the same, take the row: it also adds the space.
+                    string whole = rows.Input.Substring(rows.Head.Length) + ghost;
+                    row = rows.List.FindIndex(r => r[1] == whole);
+                    if (row < 0)
+                    {
+                        predictor.Count(predictor.Source(), ghost.Length);
+                        replace.Invoke(null, new object[] { rows.Input.Length, 0, ghost, null, null });
+                        return;
+                    }
+                }
+                string text = rows.List[row][1];
                 predictor.Count("list", text.Length - word);
                 // No space after a folder or "--flag=", because more text comes right after it.
                 if (!text.EndsWith('/') && !text.EndsWith('\\') && !text.EndsWith('=')) text += " ";

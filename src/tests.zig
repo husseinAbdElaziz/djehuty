@@ -6,12 +6,14 @@ comptime {
     _ = @import("llm/apple.test.zig");
     _ = @import("cli/setup.test.zig");
     _ = @import("config.test.zig");
+    _ = @import("daemon/branch.test.zig");
     _ = @import("daemon/check.test.zig");
     _ = @import("daemon/commit.test.zig");
     _ = @import("daemon/git_status.test.zig");
     _ = @import("daemon/sessions.test.zig");
     _ = @import("daemon/store.test.zig");
     _ = @import("daemon/suggest.test.zig");
+    _ = @import("daemon/tab.test.zig");
     _ = @import("fscache.test.zig");
     _ = @import("history.test.zig");
     _ = @import("keychain.test.zig");
@@ -21,6 +23,7 @@ comptime {
     _ = @import("menu.test.zig");
     _ = @import("llm/http.test.zig");
     _ = @import("llm/openai.test.zig");
+    _ = @import("notes.test.zig");
     _ = @import("paths.test.zig");
     _ = @import("prompt.test.zig");
     _ = @import("redact.test.zig");

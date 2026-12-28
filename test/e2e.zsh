@@ -388,6 +388,51 @@ PTY_OUT=""
 send $'print -r -- tab-$((6*7))-works; : zzzz-none\t\n'
 wait_for "tab-42-works" 3 && ok "Tab falls back when there is no list" || bad "Tab falls back when there is no list" $PTY_OUT
 
+# Tab completes the current word, and doesn't open the list of zsh.
+PTY_OUT=""
+send 'print -r -- got; git() { print -r -- "git[$1]" }'
+send $'\n'
+wait_for "got" 3
+send 'git sta'
+wait_for "tus" 3
+send $'\t\n'
+wait_for "git[status]" 3 && ok "Tab completes the current word" || bad "Tab completes the current word" ${(V)PTY_OUT}
+send $'unfunction git\n'
+# Never used here, so there are rows but no grey text.
+# 236 is the color of the box, 61 the color of the picked row.
+PTY_OUT=""
+send 'cargo '
+wait_for "48;5;236m" 3
+PTY_OUT=""
+send $'\t'
+wait_for "48;5;61m" 3 && ok "Tab with no word goes to the first row" || bad "Tab with no word goes to the first row" ${(V)PTY_OUT}
+send $'\x15'
+
+# With "suggest.tab: shell", Tab opens the list of zsh.
+# When our menu comes back, that list must go away first.
+$DJ config set suggest.tab shell >/dev/null
+$DJ daemon stop >/dev/null 2>&1
+$DJ daemon start >/dev/null
+send $'autoload -Uz compinit; compinit -u -D; _dj_two() { compadd aaa-shell bbb-shell }; compdef _dj_two git; print comp-$((4+4))\n'
+wait_for "comp-8" 5
+PTY_OUT=""
+send 'git '
+wait_for "Show the working tree status" 3
+PTY_OUT=""
+send $'\t'
+wait_for "bbb-shell" 3 && ok "Tab with no picked row opens the list of zsh" || bad "Tab with no picked row opens the list of zsh" $PTY_OUT
+send $'\x7f'
+sleep 0.4
+PTY_OUT=""
+send ' '
+wait_for "Show the working tree status" 3
+# ESC[J clears everything below the line.
+[[ $PTY_OUT == *$'\e[J'*"Show the working tree status"* ]] && ok "the list of zsh is cleared before our menu" || bad "the list of zsh is cleared before our menu" ${(V)PTY_OUT}
+send $'\x15'
+$DJ config set suggest.tab word >/dev/null
+$DJ daemon stop >/dev/null 2>&1
+$DJ daemon start >/dev/null
+
 PTY_OUT=""
 send 'zzcmd arg'
 wait_for "--from-mock" 5 && ok "model suggestion appears after a pause" || bad "model suggestion appears after a pause" $PTY_OUT
@@ -684,10 +729,10 @@ has "an answer with one field for each row is read" "$out" $'rows:[atus][2][s|st
 has "typing on narrows the list at once" "$out" "kept:[1][status]"
 has "a folder somewhere else stays in the list by its name" "$out" "jump:[work-here/,~/far/Work-a/]"
 has "odd letters do not confuse the list" "$out" "odd1:[1]"$'\n'"odd2:[1]"
-has "the plugin asks for the list in the new format" "$out" "asks:[p]"
-has "the plugin says when cd can go anywhere" "$out" "asks:[pc]"
-has "the plugin says when it is not the first line of a command" "$out" "asks:[pn]"
-has "the plugin sends nothing from vared" "$out" "asks:[pn]"$'\n'"vared-done"
+has "the plugin asks for the list in the new format" "$out" "asks:[pt]"
+has "the plugin says when cd can go anywhere" "$out" "asks:[ptc]"
+has "the plugin says when it is not the first line of a command" "$out" "asks:[ptn]"
+has "the plugin sends nothing from vared" "$out" "asks:[ptn]"$'\n'"vared-done"
 has "half an answer does not block the shell" "$out" "part1:[]"
 has "the rest of the answer completes it" "$out" "part2:[ -la]"
 has "a late answer does not show after Ctrl-G" "$out" "late:[ls -la][]"
@@ -877,9 +922,15 @@ else
   PTY_OUT=""
   send 'git statu'
   wait_for "Show the working tree status" 3 && ok "bash: the list shows while typing" || bad "bash: the list shows while typing" $PTY_OUT
-  send $'\t'
+  send $'\e[B\t'
   send $'--short\n'
-  wait_for "not a git repository" 3 && ok "bash: Tab takes the first row" || bad "bash: Tab takes the first row" $PTY_OUT
+  wait_for "not a git repository" 3 && ok "bash: Down and Tab take the first row" || bad "bash: Down and Tab take the first row" $PTY_OUT
+  PTY_OUT=""
+  send 'git statu'
+  wait_for "Show the working tree status" 3
+  send $'\t'
+  send $'--long\n'
+  wait_for "not a git repository" 3 && ok "bash: Tab completes the current word" || bad "bash: Tab completes the current word" $PTY_OUT
   PTY_OUT=""
   send 'mybash-never-typed'
   wait_for " --from-mock" 5 && ok "bash: a late answer of the model shows up" || bad "bash: a late answer of the model shows up" $PTY_OUT

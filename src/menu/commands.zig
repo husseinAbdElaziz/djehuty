@@ -29,7 +29,7 @@ fn windowsName(arena: Allocator, file: []const u8) Allocator.Error!?[]const u8 {
 pub fn addCommands(list: *List, src: Sources, partial: []const u8) Allocator.Error!void {
     // Tools with a spec go first, because they have a description.
     for (src.spec_list) |*c| {
-        if (extends(c.name, partial))
+        if (list.fits(c.name, partial))
             try list.add(.{ .kind = .command, .text = c.name, .desc = c.desc });
     }
     // The names are sorted, so start at the first match and stop at the first miss.
@@ -39,6 +39,7 @@ pub fn addCommands(list: *List, src: Sources, partial: []const u8) Allocator.Err
         const mid = lo + (hi - lo) / 2;
         if (std.mem.order(u8, src.commands[mid], partial) == .lt) lo = mid + 1 else hi = mid;
     }
+    if (lo < src.commands.len and std.mem.eql(u8, src.commands[lo], partial)) list.whole = true;
     for (src.commands[lo..]) |name| {
         if (list.full()) break;
         if (!std.mem.startsWith(u8, name, partial)) break;

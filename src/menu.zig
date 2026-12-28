@@ -26,7 +26,7 @@ pub const CommandIndex = commands.CommandIndex;
 pub const projectRoot = git.projectRoot;
 pub const isSafeRef = git.isSafeRef;
 const List = base.List;
-const inList = base.inList;
+pub const inList = base.inList;
 const extends = base.extends;
 
 pub const Menu = struct {
@@ -45,6 +45,8 @@ pub const Menu = struct {
     /// The rows are everything that's valid here, like the branches of this repo.
     /// Any other word is wrong.
     exact: bool = false,
+    /// The typed word is already a full name, like "git" next to "git-shell".
+    whole: bool = false,
 };
 
 /// Max rows from words you typed before.
@@ -96,7 +98,7 @@ pub fn build(arena: Allocator, src: Sources, buffer: []const u8) Allocator.Error
                 if (ctx.cmd) |cmd| {
                     if (ctx.args == 0) {
                         for (cmd.subs) |*s| {
-                            if (extends(s.name, partial))
+                            if (list.fits(s.name, partial))
                                 try list.add(.{ .kind = .sub, .text = s.name, .desc = s.desc });
                         }
                     }
@@ -153,7 +155,14 @@ pub fn build(arena: Allocator, src: Sources, buffer: []const u8) Allocator.Error
         .open = open,
         .jump = jump,
         .exact = exact,
+        .whole = list.whole,
     };
+}
+
+/// The local branches. Empty outside a repo.
+pub fn branchNames(arena: Allocator, src: Sources) Allocator.Error![]const []const u8 {
+    const repo = try git.findRepo(arena, src, src.cwd) orelse return &.{};
+    return git.branchNames(arena, src, repo);
 }
 
 /// Empty outside a repo.

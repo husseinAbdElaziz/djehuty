@@ -3,7 +3,7 @@
 #   Right arrow  accept the grey text
 #   Alt-F        accept one word of it
 #   Down / Up    move in the menu
-#   Tab          insert the picked row, or the first one
+#   Tab          insert the picked row, or complete the current word
 #   Esc          close the menu for this command line
 #   Ctrl-G       turn what you typed into a command
 #

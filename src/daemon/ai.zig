@@ -9,10 +9,14 @@ const Allocator = std.mem.Allocator;
 const config = @import("../config.zig");
 const daemon = @import("../daemon.zig");
 const llm = @import("../llm.zig");
+const menu = @import("../menu.zig");
+const notes = @import("../notes.zig");
 const prompt = @import("../prompt.zig");
 const platform = @import("../platform.zig");
 const Shell = @import("../shell.zig").Shell;
 const wire = @import("../wire.zig");
+const branch = @import("branch.zig");
+const tab = @import("tab.zig");
 const commit = @import("commit.zig");
 const Conn = daemon.Conn;
 const Daemon = daemon.Daemon;
@@ -28,6 +32,8 @@ pub const Job = struct {
     around: []u8,
     /// Set when the line is a commit message. The model then reads the changes.
     commit: ?commit.Spot = null,
+    /// Set when the line is the name of a new branch. It comes from the changes too.
+    branch: ?branch.Spot = null,
     shell: Shell = if (platform.is_windows) .powershell else .zsh,
     /// The answer is ready or on its way, so don't wait for a pause.
     now: bool = false,
@@ -174,11 +180,17 @@ fn run(job: *Job) void {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    const suffix = (if (job.commit) |spot| commitRest(job, arena, spot) else lineRest(job, arena)) orelse return;
+    const suffix = (if (job.commit) |spot|
+        commitRest(job, arena, spot)
+    else if (job.branch) |spot|
+        branchRest(job, arena, spot)
+    else
+        lineRest(job, arena)) orelse return;
     conn.ai.remember(conn, job.buffer, suffix);
     var out: std.ArrayList(u8) = .empty;
     out.print(arena, "a\t{d}", .{job.seq}) catch return;
     wire.field(arena, &out, suffix) catch return;
+    if (conn.d.cfg.tab == .word) wire.field(arena, &out, tab.text(arena, "", suffix, false, .{}) catch return) catch return;
     conn.sendLine(out.items);
 }
 
@@ -196,7 +208,9 @@ fn lineRest(job: *Job, arena: Allocator) ?[]const u8 {
     };
 
     const user = prompt.userSuggest(arena, job.buffer, job.cwd, recent[0..n], job.around) catch return null;
-    const answer = ask(d, job.provider, arena, prompt.systemSuggest(job.shell), user) orelse return null;
+    const about = if (d.cfg.project_notes) notes.read(arena, io, job.cwd, llm.hidesSecrets(d.cfg, job.provider)) catch return null else "";
+    const text = prompt.withNotes(arena, about, user) catch return null;
+    const answer = ask(d, job.provider, arena, prompt.systemSuggest(job.shell), text) orelse return null;
     return prompt.suffixFor(job.buffer, answer);
 }
 
@@ -204,6 +218,16 @@ fn commitRest(job: *Job, arena: Allocator, spot: commit.Spot) ?[]const u8 {
     const typed = job.buffer[job.buffer.len - spot.typed_len ..];
     const answer = subjectFor(job.conn.d, job.provider, arena, job.cwd, spot.all, typed, false) orelse return null;
     return commit.suffix(arena, typed, spot.quote, answer) catch null;
+}
+
+fn branchRest(job: *Job, arena: Allocator, spot: branch.Spot) ?[]const u8 {
+    const d = job.conn.d;
+    const typed = job.buffer[job.buffer.len - spot.typed_len ..];
+    const start = branch.subjectStart(arena, typed) catch return null;
+    // The new branch takes all changes along, staged or not.
+    const answer = subjectFor(d, job.provider, arena, job.cwd, true, start, false) orelse return null;
+    const taken = menu.branchNames(arena, .{ .io = d.io, .cwd = job.cwd, .home = d.paths.home }) catch return null;
+    return branch.suffix(arena, typed, answer, taken) catch null;
 }
 
 /// Runs as its own task, see `Ai.prepare`. Owns `cwd`.
@@ -242,7 +266,16 @@ fn subjectFor(
 
     const with_type = commit.projectUsesTypes(d.gpa, io, cwd) catch return null;
     const rule = if (with_type) prompt.commit_with_type else prompt.commit_with_verb;
-    const system = std.mem.concat(arena, u8, &.{ prompt.system_commit, "\n", rule, "\n", prompt.commit_order }) catch return null;
+    const own = if (d.cfg.project_notes) notes.commitRules(arena, io, cwd, llm.hidesSecrets(d.cfg, provider)) catch return null else "";
+    const own_rules = if (own.len > 0) std.fmt.allocPrint(arena, "{s}\n{s}\n", .{ prompt.commit_rules, own }) catch return null else "";
+    const system = std.mem.concat(arena, u8, &.{
+        prompt.system_commit,
+        "\n",
+        rule,
+        "\n",
+        own_rules,
+        prompt.commit_order,
+    }) catch return null;
     const user = prompt.userCommit(arena, changes, typed) catch return null;
     const answer = ask(d, provider, arena, system, user) orelse return null;
     // Only cache a full subject that we can show.
