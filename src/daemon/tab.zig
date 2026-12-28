@@ -30,8 +30,8 @@ pub fn text(arena: std.mem.Allocator, buffer: []const u8, ghost: []const u8, fro
 fn word(arena: std.mem.Allocator, all: []const u8) error{OutOfMemory}![]const u8 {
     var i: usize = 0;
     while (i < all.len) : (i += 1) {
-        // "my\ file" is one word.
-        if (all[i] == '\\' and !platform.is_windows) {
+        // "my\ file" is one word. PowerShell writes it with a backtick.
+        if (all[i] == platform.escape) {
             i += 1;
         } else if (std.mem.indexOfScalar(u8, spaces, all[i]) != null) return all[0 .. i + 1];
     }

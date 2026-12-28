@@ -2,6 +2,7 @@ const std = @import("std");
 const testing = std.testing;
 const menu = @import("../menu.zig");
 const tab = @import("tab.zig");
+const platform = @import("../platform.zig");
 
 fn expect(want: []const u8, buffer: []const u8, ghost: []const u8, from_rows: bool, list: menu.Menu) !void {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
@@ -16,7 +17,8 @@ test "Tab takes one word of the grey text" {
     try expect(" ", "git", " status", false, .{});
     try expect("status ", "git ", "status", false, .{});
     try expect("c/", "cd sr", "c/", false, .{});
-    try expect("y\\ file ", "cat m", "y\\ file x", false, .{});
+    const name = "y" ++ [_]u8{platform.escape} ++ " file ";
+    try expect(name, "cat m", name ++ "x", false, .{});
 }
 
 test "Tab finishes the word with the first row that fits" {
