@@ -96,6 +96,8 @@ try {
     'suggestions'
     Check 'your own prompt still works' ((prompt) -eq 'mine True> ') (prompt)
     Check 'the prompt sees a failed command' (($shown = Ran 'git nope' -Fails) -eq 'mine False> ') $shown
+    # The first answer of a new daemon can be slow.
+    for ($i = 0; $i -lt 30 -and (Ask 'git che') -notcontains 'git checkout'; $i++) { Start-Sleep -Milliseconds 100 }
     Check 'a sub-command' ((Ask 'git che') -contains 'git checkout') (Ask 'git che')
     if ($IsWindows) {
         Check 'the history of PowerShell' ((Ask 'docker co') -contains 'docker compose up -d') (Ask 'docker co')
