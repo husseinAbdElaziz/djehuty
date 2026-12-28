@@ -37,7 +37,9 @@ const keys_text = if (platform.is_windows)
     \\In PowerShell:
     \\  Right arrow          accept the grey suggestion
     \\  Alt-F                accept one word
-    \\  F2                   show the suggestions as a list
+    \\  Down / Up            move in the menu
+    \\  Tab                  insert the picked row, or the first one
+    \\  Esc                  close the menu for this command line
     \\  Ctrl-G               turn the line you typed into a command
     \\
 else

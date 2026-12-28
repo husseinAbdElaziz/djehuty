@@ -2,10 +2,12 @@
 #
 #   Right arrow  accept the grey text
 #   Alt-F        accept one word of it
-#   F2           show the suggestions as a list
+#   Down / Up    move in the menu
+#   Tab          insert the picked row, or the first one
+#   Esc          close the menu for this command line
 #   Ctrl-G       turn what you typed into a command
 #
-# PSReadLine draws the text. It asks the class below for it on every key press.
+# PSReadLine draws the grey text. It asks the class below for it. The menu is ours.
 if (-not $global:_dj -and $PSVersionTable.PSVersion -ge [version]'7.4' -and (Get-Module PSReadLine) -and
     $ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage' -and
     (Get-Command djehuty -CommandType Application -ErrorAction Ignore)) {
@@ -17,6 +19,7 @@ $global:_dj = @{
     Last    = ''                          # its text and exit code, for "djehuty explain"
     Exit    = 0
     Folder  = ''                          # the folder the next command runs in
+    Error   = ''                          # why there are no suggestions
 }
 
 & {
@@ -33,8 +36,12 @@ $global:_dj = @{
             [System.Management.Automation.Subsystem.SubsystemKind]::CommandPredictor, $global:_dj.Predictor)
         # Only "Plugin", because our history already has the lines of PSReadLine.
         # A program that reads the output of PowerShell has no terminal, so there's nothing to draw.
-        if (-not [Console]::IsOutputRedirected) { Set-PSReadLineOption -PredictionSource Plugin }
+        if (-not [Console]::IsOutputRedirected) {
+            Set-PSReadLineOption -PredictionSource Plugin
+            if ($env:DJEHUTY_MENU -ne '0') { $global:_dj.Menu = [Djehuty.Menu]::Open($global:_dj.Predictor, [Microsoft.PowerShell.PSConsoleReadLine]) }
+        }
     } catch {
+        $global:_dj.Error = "$_"
         Write-Warning "djehuty: no suggestions in this window: $_"
     }
 }
@@ -61,9 +68,22 @@ function global:prompt {
     $here = $ExecutionContext.SessionState.Path.CurrentLocation
     $dj.Folder = if ($here.Provider.Name -eq 'FileSystem') { $here.ProviderPath.Replace('\', '/') } else { '' }
     if ($dj.Predictor) { $dj.Predictor.Folder = $dj.Folder }
+    if ($dj.Menu) { $dj.Menu.NewLine() }
     # Your own prompt can look at $?, so set it back.
     if (-not $ok) { Write-Error 'failed' -ErrorAction Ignore }
     & $dj.Prompt
+}
+
+# Why this window has no suggestions or no menu, for "djehuty doctor".
+$global:_dj.Check = {
+    $source = (Get-PSReadLineOption).PredictionSource
+    if ($global:_dj.Error) { return $global:_dj.Error }
+    if ("$source" -notlike '*Plugin') { return "PredictionSource is '$source'. Remove that line from your `$PROFILE, or put it before the djehuty line." }
+    $why = $global:_dj.Predictor.Check()
+    if ($why) { return $why }
+    if ($env:DJEHUTY_MENU -eq '0') { return }
+    if (-not $global:_dj.Menu) { return "No menu, because this PSReadLine is too different: $((Get-Module PSReadLine).Version). F2 still shows a list." }
+    if ($global:_dj.Menu.Error) { "The menu stopped: $($global:_dj.Menu.Error)" }
 }
 
 # Tells djehuty the last command.
@@ -71,10 +91,11 @@ function global:djehuty {
     $env:DJEHUTY_LAST_CMD = $global:_dj.Last
     $env:DJEHUTY_LAST_EXIT = $global:_dj.Exit
     $env:DJEHUTY_PWSH = [Environment]::ProcessPath
+    if ($args[0] -eq 'doctor') { $env:DJEHUTY_PWSH_ERROR = & $global:_dj.Check }
     try {
         if ($MyInvocation.ExpectingInput) { $input | & $global:_dj.Program @args } else { & $global:_dj.Program @args }
     } finally {
-        Remove-Item Env:DJEHUTY_LAST_CMD, Env:DJEHUTY_LAST_EXIT, Env:DJEHUTY_PWSH -ErrorAction Ignore
+        Remove-Item Env:DJEHUTY_LAST_CMD, Env:DJEHUTY_LAST_EXIT, Env:DJEHUTY_PWSH, Env:DJEHUTY_PWSH_ERROR -ErrorAction Ignore
     }
 }
 

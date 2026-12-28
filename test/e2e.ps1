@@ -114,6 +114,10 @@ try {
     Check 'a file name with a space' ((Ask 'cat my') -contains "cat my$tick notes.md") (Ask 'cat my')
     Check 'a file in a folder' ((Ask "cat src${slash}m") -contains "cat src${slash}main.zig") (Ask "cat src${slash}m")
 
+    # Fails when a new PSReadLine is too different inside.
+    Check 'the menu finds its place in PSReadLine' ($null -ne [Djehuty.Menu]::Open($p, [Microsoft.PowerShell.PSConsoleReadLine])) (Get-Module PSReadLine).Version
+    Check 'the plugin gets answers' ($p.Check() -eq '') $p.Check()
+
     # Windows refuses this when the output isn't a terminal.
     try { Set-PSReadLineOption -PredictionViewStyle ListView } catch { }
     if ((Get-PSReadLineOption).PredictionViewStyle -eq 'ListView') {
