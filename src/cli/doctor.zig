@@ -63,6 +63,8 @@ pub fn run(ctx: *const Ctx) !void {
     if (!loaded) {
         problems += 1;
         try ctx.print("shell      NOT SET UP. Run: djehuty init\n", .{});
+    } else if (platform.is_windows) {
+        problems += try checkWindow(ctx);
     }
 
     try privacy(ctx, cfg, provider);
@@ -72,6 +74,20 @@ pub fn run(ctx: *const Ctx) !void {
         return error.Reported;
     }
     try ctx.print("\nAll good.\n", .{});
+}
+
+/// Does this PowerShell window show suggestions? Only the plugin knows, and it tells us in the environment.
+/// Returns the number of problems found.
+fn checkWindow(ctx: *const Ctx) !usize {
+    if (ctx.env.get("DJEHUTY_PWSH") == null) {
+        try ctx.print("window     NO SUGGESTIONS. Djehuty isn't loaded in this window. It needs PowerShell 7.4 or newer, so type: pwsh\n", .{});
+    } else if (ctx.env.get("DJEHUTY_PWSH_ERROR")) |why| {
+        try ctx.print("window     NOT WORKING. {s}\n", .{why});
+    } else {
+        try ctx.print("window     shows suggestions\n", .{});
+        return 0;
+    }
+    return 1;
 }
 
 /// Returns the number of problems found.

@@ -85,7 +85,7 @@ Djehuty works in zsh and in bash 4.4 or newer, with the same features and one sh
 | Linux (x86_64 and aarch64) | none, until you pick one | environment variable |
 | Windows 10 and 11, PowerShell 7.4 or newer | none, until you pick one | environment variable |
 
-Windows support is new. The keys and the menu are a bit different there, see [Windows](docs/technical.md#windows).
+Windows support is new, see [Windows](docs/technical.md#windows).
 
 ## Installation
 
@@ -162,7 +162,7 @@ Start typing and the suggestions show up.
 | Esc | Close the menu for this command line |
 | Ctrl-G | Turn the text you typed into a command |
 
-In bash, Alt-G also inserts the best suggestion. In PowerShell the menu opens with F2, and the [keys](docs/technical.md#powershell) are a bit different.
+In bash, Alt-G also inserts the best suggestion.
 
 You can change the Ctrl-G and Alt-G keys with [environment variables](docs/technical.md#environment-variables).
 

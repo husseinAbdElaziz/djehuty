@@ -532,32 +532,30 @@ $env:ANTHROPIC_API_KEY = '<your key>'
 
 ### PowerShell
 
-PowerShell draws the suggestions itself, with its own line editor PSReadLine. That's why the keys are not the same as in zsh and bash:
-
-| Key | Action |
-| --- | --- |
-| Right arrow | Accept the inline suggestion |
-| Alt-F | Accept one word of it |
-| F2 | Switch between the inline suggestion and the menu |
-| Down / Up | Move in the menu |
-| Ctrl-G | Turn the text you typed into a command |
-
-Set `DJEHUTY_TRANSLATE_KEY` before the Djehuty line to use another key than Ctrl-G. It takes the names of PSReadLine, like `Ctrl+k`. The other variables of zsh and bash do nothing here.
-
-To always start with the menu, or to change the color of the inline suggestion:
+The inline suggestion, the menu and the [keys](../README.md#key-bindings) are the same as in zsh. The `DJEHUTY_MENU` variables [work here too](#environment-variables). Set them before the Djehuty line:
 
 ```powershell
-Set-PSReadLineOption -PredictionViewStyle ListView
+$env:DJEHUTY_MENU_ROWS = 5
+```
+
+Set `DJEHUTY_TRANSLATE_KEY` to use another key than Ctrl-G. It takes the names of PSReadLine, like `Ctrl+k`.
+
+PSReadLine, the line editor of PowerShell, draws the inline suggestion. To change its color:
+
+```powershell
 Set-PSReadLineOption -Colors @{ InlinePrediction = '#8a8a8a' }
 ```
+
+F2 switches to PSReadLine's own list and back. To always use that list, add `Set-PSReadLineOption -PredictionViewStyle ListView`.
+
+PSReadLine has no place for a menu like ours, so Djehuty hooks into a private part of it. If a new PSReadLine changes that part, the menu is gone until we fix it, and the inline suggestion and F2 still work. `djehuty doctor` tells you.
 
 PSReadLine can also suggest lines from its own history. Djehuty turns that off, because it imports the same history.
 
 A few things work differently from zsh:
 
-- PSReadLine asks for suggestions only when you press a key. An answer from the model comes later, so you see it at the next key press.
+- Suggestions change only when you press a key. An answer from the model comes later, so you see it at the next key press.
 - There's no suggestion on an empty line.
-- The menu has at most 10 rows, and PSReadLine picks its look.
 - cmd and Git Bash aren't supported.
 
 The files are in other folders too:
@@ -617,6 +615,7 @@ Run `djehuty doctor` first. It checks the setup and tells you what is wrong.
 | --- | --- |
 | No suggestions | `djehuty doctor`, then `djehuty daemon restart` |
 | Nothing happens in bash | `bash --version` must report 4.4 or newer. See [bash](#bash). |
+| Nothing happens in PowerShell | Run `djehuty doctor` in that window. The `window` line tells you why. In the old PowerShell 5.1, type `pwsh` first. |
 | bash: Alt-G works, but nothing shows while you type | Your home folder may not allow programs (`noexec`). Or an old try failed: `rm ~/.local/state/djehuty/live.tries`, then open a new terminal. |
 | bash: a problem with live suggestions | `export DJEHUTY_LIVE=0` before the Djehuty line |
 | "the model isn't available" | Turn on Apple Intelligence in System Settings, or pick another provider |
