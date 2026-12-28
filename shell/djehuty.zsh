@@ -45,6 +45,7 @@ typeset -gi _DJ_SEL=0           # picked row, 0 means none
 typeset -gi _DJ_TOP=1           # first row on screen
 typeset -gi _DJ_HIDE=0          # 1 after Esc, until the next command line
 typeset -gi _DJ_NAV=0           # 1 right after a move in the shell history
+typeset -gi _DJ_BUSY=0          # 1 while the shell's own Tab completion runs
 typeset -gi _DJ_PROMPT_W=0      # width of the prompt, to put the menu under the cursor
 typeset -gi _DJ_PW_FRESH=0      # 1 when the width was measured for this command line
 typeset -gA _DJ_ORIG=()         # what our keys did before we took them
@@ -333,7 +334,15 @@ _dj_menu_tab() {
   if (( $#_DJ_LIST )); then
     _dj_insert $(( _DJ_SEL ? _DJ_SEL : 1 ))
   else
-    _dj_orig tab expand-or-complete
+    # The shell can show its own list now, so ours must stay away.
+    # The new id drops an answer that is still on its way.
+    _dj_clear_all
+    (( _DJ_SEQ++ ))
+    _DJ_BUSY=1
+    { _dj_orig tab expand-or-complete } always { _DJ_BUSY=0 }
+    # More than one match: that list is still open. Wait for the next key.
+    (( ${_lastcomp[nmatches]:-0} > 1 )) && _DJ_SEEN=$BUFFER
+    return 0
   fi
 }
 
@@ -489,6 +498,7 @@ _dj_on_redraw() {
 _dj_redraw() {
   # Only for a command line. The text of "vared" or "read" can be a password.
   [[ $CONTEXT == (start|cont) ]] || return
+  (( _DJ_BUSY )) && return
   [[ $BUFFER == "$_DJ_SEEN" ]] && (( CURSOR == $#BUFFER )) && return
   # No menu while you walk through the shell history.
   if (( _DJ_NAV )); then
