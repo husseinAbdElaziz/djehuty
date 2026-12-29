@@ -323,7 +323,7 @@ For zsh:
 | `DJEHUTY_MENU_SELECTED_BG` | `61` | Background of the selected row. |
 | `DJEHUTY_MENU_SELECTED_FG` | `255` | Text of the selected row. |
 
-Colors are numbers from the 256-color table.
+Colors are numbers from the 256-color table. If your terminal has fewer colors, zsh uses simple ones for the numbers it can't show.
 
 For bash:
 
