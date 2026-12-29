@@ -1,7 +1,14 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
-    const target = b.standardTargetOptions(.{});
+    var target = b.standardTargetOptions(.{});
+    // Built from a Mac or Linux, Zig aims at the first Windows 10, which has no unix sockets.
+    // They came in version 1803.
+    if (target.result.os.tag == .windows and target.result.os.version_range.windows.isAtLeast(.win10_rs4) != true) {
+        var query = target.query;
+        query.os_version_min = .{ .windows = .win10_rs4 };
+        target = b.resolveTargetQuery(query);
+    }
     const optimize = b.standardOptimizeOption(.{});
 
     const version = b.option([]const u8, "version", "Version shown by `djehuty version`") orelse "0.1.0";
