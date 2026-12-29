@@ -9,6 +9,12 @@ const EnvMap = std.process.Environ.Map;
 const Handle = *anyopaque;
 const Sid = *anyopaque;
 
+comptime {
+    // Zig turns unix sockets off for an older Windows. Then the daemon can't start. See build.zig.
+    if (@import("builtin").os.tag == .windows and !Io.net.has_unix_sockets)
+        @compileError("build for Windows 10 version 1803 or newer");
+}
+
 extern "kernel32" fn Sleep(ms: u32) callconv(.winapi) void;
 extern "kernel32" fn LocalFree(mem: ?*anyopaque) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn GetCurrentProcess() callconv(.winapi) Handle;
