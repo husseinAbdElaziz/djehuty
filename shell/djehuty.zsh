@@ -35,6 +35,7 @@ typeset -g _DJ_CMD=""           # command that is running now
 typeset -g _DJ_CMD_PWD=""       # folder it was typed in
 typeset -g _DJ_LAST_CMD=""      # last finished command
 typeset -gi _DJ_LAST_EXIT=0
+typeset -g _DJ_AUTOSUGGEST_OFF="" # 1 when we turned zsh-autosuggestions off
 typeset -g _DJ_STYLE="${DJEHUTY_GHOST_STYLE:-fg=8}"
 
 # The menu under the cursor.
@@ -548,9 +549,25 @@ _dj_on_data() {
   done
 }
 
+# zsh-autosuggestions uses the place after the cursor too, and some systems turn it on by default.
+# Its Right arrow puts our whole menu on the line, and then Enter runs it. So we turn it off.
+_dj_stop_autosuggest() {
+  add-zsh-hook -d precmd _zsh_autosuggest_start
+  unfunction _zsh_autosuggest_start
+  _DJ_AUTOSUGGEST_OFF=1
+  # It may have the keys already. Now each key does what it did before.
+  local name
+  for name in clear modify accept partial_accept execute fetch enable disable toggle; do
+    functions[_zsh_autosuggest_widget_$name]='_zsh_autosuggest_invoke_original_widget "$@"'
+  done
+  functions[_zsh_autosuggest_widget_suggest]=:
+}
+
 # Runs before each redraw. Asks the daemon when the line changed.
 # Always returns 0. A hook that fails stops the hooks of other plugins.
 _dj_on_redraw() {
+  # It can load after us, so look each time.
+  (( ${+functions[_zsh_autosuggest_start]} )) && _dj_stop_autosuggest
   _dj_redraw
   return 0
 }
@@ -747,9 +764,10 @@ _dj_precmd() {
   _dj_send "x"$'\t'"$code"$'\t'"$cwd"$'\t'"$cmd"$'\t'"$$"$'\t'"$prog"
 }
 
-# Give the last command to "djehuty explain".
+# Give the last command to "djehuty explain", and tell "djehuty doctor" about zsh-autosuggestions.
 djehuty() {
-  DJEHUTY_LAST_CMD=$_DJ_LAST_CMD DJEHUTY_LAST_EXIT=$_DJ_LAST_EXIT command djehuty "$@"
+  DJEHUTY_LAST_CMD=$_DJ_LAST_CMD DJEHUTY_LAST_EXIT=$_DJ_LAST_EXIT \
+    DJEHUTY_AUTOSUGGEST_OFF=$_DJ_AUTOSUGGEST_OFF command djehuty "$@"
 }
 
 # Ctrl-C leaves the line without calling the hooks, so clear our text first.
@@ -823,6 +841,8 @@ if [[ $_DJ_MENU_ON == 1 ]]; then
     [[ $_dj_binds[keymap] == emacs ]] && _dj_take_key escape _dj_menu_escape '^['
   }
 fi
+
+(( ${+functions[_zsh_autosuggest_start]} )) && _dj_stop_autosuggest
 
 # Wake the daemon now, so it's ready before the first key press.
 [[ -S $_DJ_SOCK ]] || _dj_start_daemon

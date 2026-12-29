@@ -37,7 +37,7 @@ Djehuty is the Egyptian name of Thoth, the god of writing and knowledge.
 
 ## Features
 
-- Completes the command while you type, from your own history. On one real history of 22,000 commands it saved about half of the key presses.
+- Completes the command while you type, from your own history. In one test on a long history it saved about half of the key presses.
 - Shows a menu with subcommands, flags, files, git branches, scripts and the URLs you used before. The shell draws it, so it works in every terminal app.
 - Knows the flags of most tools, because it reads their man page. For a tool without one, run `mytool --help` once.
 - Knows where you are. Suggestions change with the folder, the git project and the command you just ran, and a command that can't work here is skipped.
@@ -229,7 +229,7 @@ An AI model is much slower, so Djehuty asks it only when your history has no ans
 | No suggestions | Run `djehuty doctor`, then `djehuty daemon restart` |
 | Nothing happens in bash | `bash --version` must report 4.4 or newer |
 | "the model isn't available" | Turn on Apple Intelligence in System Settings, or pick another provider |
-| Conflict with zsh-autosuggestions | Use one of the two. Both draw text after the cursor. |
+| `↺: command not found`, or zsh-autosuggestions stopped working | See [zsh-autosuggestions](docs/technical.md#zsh-autosuggestions) |
 
 There are more fixes in the [reference](docs/technical.md#troubleshooting).
 

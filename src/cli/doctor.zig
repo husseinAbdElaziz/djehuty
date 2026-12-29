@@ -55,6 +55,12 @@ pub fn run(ctx: *const Ctx) !void {
         if (!setup.rcLoadsUs(ctx, rc, shell)) continue;
         loaded = true;
         try ctx.print("shell      loaded from {s}\n", .{rc});
+        // Only the plugin knows this. Djehuty works, so it doesn't count as a problem.
+        const autosuggest_off = ctx.env.get("DJEHUTY_AUTOSUGGEST_OFF") orelse "";
+        if (shell == .zsh and autosuggest_off.len > 0) {
+            try ctx.print("           Warning: zsh-autosuggestions is loaded too. Djehuty turned it off, because both write after the cursor.\n", .{});
+            try ctx.print("           You can remove it from your .zshrc.\n", .{});
+        }
         if (!platform.is_windows and shell == .bash) if (try setup.oldBash(ctx)) |v| {
             problems += 1;
             try ctx.print("           NOT WORKING. Your bash is {s}, and djehuty needs bash 4.4 or newer.\n", .{v});
