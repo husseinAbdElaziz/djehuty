@@ -607,9 +607,85 @@ send 'docker co'
 wait_for "mpose up -d" 3 && ok "suggestions work again" || bad "suggestions work again" $PTY_OUT
 send $'\x15exit\n'
 
+# zsh-autosuggestions puts all text after the cursor on the line, so our menu too.
+# This small copy does the same. It can load before us or after us.
+print -r -- 'autoload -Uz add-zsh-hook
+_zsh_autosuggest_invoke_original_widget() { (( $# )) && zle $1 }
+_zsh_autosuggest_widget_accept() { BUFFER+=$POSTDISPLAY; POSTDISPLAY=; CURSOR=$#BUFFER }
+_bound_forward() { _zsh_autosuggest_widget_accept orig-forward }
+_zsh_autosuggest_start() {
+  [[ $widgets[forward-char] == user:_bound_forward ]] && return
+  zle -A forward-char orig-forward
+  zle -N forward-char _bound_forward
+}
+add-zsh-hook precmd _zsh_autosuggest_start' > $T/zsh-autosuggestions.zsh
+print -r -- "save_line() { print -r -- \"\$BUFFER\" > $T/line }
+zle -N save_line; bindkey '^X^B' save_line" > $T/save_line.zsh
+dj_line='eval "$(djehuty init zsh)"'
+for order in before after; do
+  zpty -d sh
+  rm -f $T/line
+  zpty -b sh "TERM=xterm-256color zsh -f -i"
+  if [[ $order == before ]]; then
+    send "PS1='P> '; . $T/save_line.zsh; . $T/zsh-autosuggestions.zsh; $dj_line; print loaded-\$((1+1))"$'\n'
+  else
+    send "PS1='P> '; . $T/save_line.zsh; $dj_line; . $T/zsh-autosuggestions.zsh; print loaded-\$((1+1))"$'\n'
+  fi
+  PTY_OUT=""
+  wait_for "loaded-2" 5
+  PTY_OUT=""
+  send 'git st'
+  # No menu means no file, and then the test fails.
+  wait_for "Show the working tree status" 3 && send $'\e[C\x18\x02'
+  line=""
+  for i in {1..20}; do [[ -s $T/line ]] && { line=$(<$T/line); break }; sleep 0.1; done
+  [[ $line == "git st"* && $line != *$'\n'* ]] && ok "the menu stays off the line, zsh-autosuggestions loaded $order us" || bad "the menu stays off the line, zsh-autosuggestions loaded $order us" $line
+  send $'\x15exit\n'
+done
+
+# Ctrl-C must clear the grey text and the menu, also when something else has a trap for it.
+# "theme" sets its trap again on every prompt, like some prompt themes do.
+print -r -- "save_post() { print -r -- \"\$POSTDISPLAY\" > $T/post }
+zle -N save_post; bindkey '^X^P' save_post
+on_int() { print handler-ran }
+theme_precmd() { trap 'on_int; return 130' INT }" > $T/int.zsh
+for kind in none theme code; do
+  case $kind in
+    none) set_trap=: ;;
+    theme) set_trap='add-zsh-hook precmd theme_precmd' ;;
+    code) set_trap="trap 'print handler-ran; return 130' INT" ;;
+  esac
+  zpty -d sh
+  rm -f $T/post
+  zpty -b sh "TERM=xterm-256color zsh -f -i"
+  PTY_OUT=""
+  send "PS1='P> '; . $T/int.zsh; $dj_line; $set_trap; print loaded-\$((1+1))"$'\n'
+  wait_for "loaded-2" 5
+  PTY_OUT=""
+  send 'git st'
+  wait_for "Show the working tree status" 3 && send $'\x18\x10'
+  sleep 0.3
+  shown="" left=""
+  [[ -s $T/post ]] && shown=$(<$T/post)
+  rm -f $T/post
+  PTY_OUT=""
+  send $'\x03'
+  # A Mac shell waits until its output is read. Then give the daemon time to answer.
+  wait_for "P> " 2
+  sleep 0.5
+  send $'\x18\x10'
+  sleep 0.3
+  [[ -s $T/post ]] && left=$(<$T/post)
+  # The new line can have its own grey text, but not the old one.
+  [[ $shown == *$'\n'* && -s $T/post && $left != "${shown%%$'\n'*}"* ]] && ok "Ctrl-C clears the menu, other trap: $kind" || bad "Ctrl-C clears the menu, other trap: $kind" "before: $shown after: $left"
+  [[ $kind == none ]] || has "the other Ctrl-C trap still runs: $kind" $PTY_OUT "handler-ran"
+  send $'\x15exit\n'
+done
+
 # ---------------------------------------------------------------- setup wizard
 print "setup wizard"
 zpty -d sh
+print -r -- ". $T/zsh-autosuggestions.zsh" >> $ZDOTDIR/.zshrc
 PTY_OUT=""
 zpty -b sh "TERM=xterm-256color $DJ init"
 wait_for "Choice [1]" 5 && ok "wizard asks for the model" || bad "wizard asks for the model" $PTY_OUT
@@ -619,6 +695,7 @@ wait_for "Model name" 3; send $'wizard-model\n'
 wait_for "Add djehuty to" 5 && ok "wizard asks before it edits .zshrc" || bad "wizard asks before it edits .zshrc" $PTY_OUT
 send $'y\n'
 wait_for "Done." 5 && ok "wizard finishes" || bad "wizard finishes" $PTY_OUT
+has "wizard warns about zsh-autosuggestions" $PTY_OUT "loads zsh-autosuggestions too"
 zpty -d sh
 has "wizard saved the provider" "$($DJ config get provider)" "local"
 has "wizard saved the model" "$($DJ config get providers.local.model)" "wizard-model"
@@ -637,6 +714,10 @@ wait_for "ready-10" 5
 # The setup stopped the daemon, and the plugin starts it again with the shell.
 for i in {1..30}; do $DJ daemon status >/dev/null 2>&1 && break; sleep 0.1; done
 has "a new shell wakes the daemon" "$($DJ daemon status 2>&1)" "Running"
+PTY_OUT=""
+send $'djehuty doctor\n'
+wait_for "All good." 5
+has "doctor warns about zsh-autosuggestions" $PTY_OUT "zsh-autosuggestions is loaded too"
 PTY_OUT=""
 send 'git st'
 wait_for "Show the working tree status" 4 && ok "a new shell loads djehuty from .zshrc" || bad "a new shell loads djehuty from .zshrc" $PTY_OUT

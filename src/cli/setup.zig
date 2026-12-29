@@ -140,6 +140,15 @@ pub fn run(ctx: *const Ctx) !void {
 
     try askRc(ctx, shell);
 
+    // Some systems load it by default, so the user may not know about it.
+    const rc = try rcPath(ctx, shell);
+    if (shell == .zsh and rcHas(ctx, rc, "zsh-autosuggestions")) try ctx.print(
+        \\
+        \\Warning: {s} loads zsh-autosuggestions too.
+        \\Djehuty turns it off, because both write after the cursor. You can remove it from the file.
+        \\
+    , .{rc});
+
     try ctx.print(
         \\
         \\Done. Config: {s}

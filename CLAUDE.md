@@ -15,12 +15,15 @@ Djehuty is a shell assistant for zsh and bash, on macOS and Linux. zsh gets ever
 
 ## Done means
 
-A code change is done when both pass:
+A code change is done when all three pass:
 
 ```sh
 zig fmt --check build.zig src
 zig build test --summary all
+zig build -Dtarget=x86_64-windows --prefix zig-out/windows
 ```
+
+The last one is needed because the unit tests don't compile all the Windows code.
 
 Run e2e, bench or the Linux tests only when asked, or use `/linux-test`.
 

@@ -470,7 +470,7 @@ A commit message takes the on-device model about 0.5 to 1.5 seconds. It starts e
 
 `zig build replay -- ~/.zsh_history` replays your own history. It types your last commands letter by letter, accepts the inline suggestion when it is right, and counts the key presses. It prints only numbers, so your commands stay private.
 
-On one real history of about 22,000 commands: 48% fewer key presses with Right arrow only, 53% with Alt-F too.
+In one test on a long history: 48% fewer key presses with Right arrow only, 53% with Alt-F too.
 
 `djehuty stats` shows how it went in your own shell. The numbers here are an example:
 
@@ -715,13 +715,21 @@ Run `djehuty doctor` first. It checks the setup and tells you what is wrong.
 | bash: Alt-G works, but nothing shows while you type | Your home folder may not allow programs (`noexec`). Or an old try failed: `rm ~/.local/state/djehuty/live.tries`, then open a new terminal. |
 | bash: a problem with live suggestions | `export DJEHUTY_LIVE=0` before the Djehuty line |
 | "the model isn't available" | Turn on Apple Intelligence in System Settings, or pick another provider |
-| Conflict with zsh-autosuggestions | Use one of the two. Both draw text after the cursor. |
+| `↺: command not found`, or zsh-autosuggestions stopped working | See [zsh-autosuggestions](#zsh-autosuggestions) |
 | Ctrl-G is already in use | `export DJEHUTY_TRANSLATE_KEY='^X^G'` before the Djehuty line |
 | Tab or the arrow keys misbehave with another plugin (fzf-tab, ...) | Put the Djehuty line last in `~/.zshrc` |
 | You don't want the menu | `export DJEHUTY_MENU=0` before the Djehuty line, or `djehuty config set suggest.hints false` |
 | You don't want a suggestion on an empty line | `djehuty config set suggest.next false` |
 | The inline suggestion is hard to see | `export DJEHUTY_GHOST_STYLE='fg=244'` |
 | Menu colors | See [Environment variables](#environment-variables) |
+
+### zsh-autosuggestions
+
+Both tools write after the cursor, so only one can run. Djehuty turns zsh-autosuggestions off in your shell and doesn't change your `.zshrc`. `djehuty init` and `djehuty doctor` warn you when they find it. Some Linux systems load it by default.
+
+Djehuty 0.7.1 and older don't turn it off. The Right arrow then puts the whole menu on the line, and Enter gives errors like `↺: command not found`. To fix it, [update Djehuty](../README.md#updating-and-uninstalling), run `djehuty daemon restart` and open a new terminal.
+
+You can also remove zsh-autosuggestions from `~/.zshrc`. Delete the lines that load it, or take its name out of your plugin list.
 
 ## Uninstall
 
