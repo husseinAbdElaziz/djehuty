@@ -36,6 +36,7 @@ typeset -g _DJ_CMD_PWD=""       # folder it was typed in
 typeset -g _DJ_LAST_CMD=""      # last finished command
 typeset -gi _DJ_LAST_EXIT=0
 typeset -g _DJ_AUTOSUGGEST_OFF="" # 1 when we turned zsh-autosuggestions off
+typeset -g _DJ_INT_FN=""        # someone else's Ctrl-C function that has our part in it
 typeset -g _DJ_STYLE="${DJEHUTY_GHOST_STYLE:-fg=8}"
 
 # The menu under the cursor.
@@ -457,6 +458,7 @@ _dj_on_init() {
   # "n": not the first line of a command. We don't send the lines before it, so the
   # daemon can't tell if this line is inside a quote. No AI text then.
   [[ $CONTEXT == start ]] || _DJ_FLAGS+=n
+  _dj_keep_trapint
   [[ -n $BUFFER ]] || _dj_ask_empty
   # Always return 0. A hook that fails stops the hooks of other plugins.
   return 0
@@ -779,16 +781,45 @@ _dj_abort() {
   zle -R
 }
 zle -N _dj_abort
+_dj_set_trapint() {
+  TRAPINT() {
+    zle && zle _dj_abort
+    if (( ${+functions[_dj_user_trapint]} )); then
+      _dj_user_trapint "$@"
+      return
+    fi
+    # Then do what Ctrl-C normally does.
+    return $(( 128 + $1 ))
+  }
+}
 # Keep a Ctrl-C handler that was there before us.
 (( ${+functions[TRAPINT]} )) && functions[_dj_user_trapint]=$functions[TRAPINT]
-TRAPINT() {
-  zle && zle _dj_abort
-  if (( ${+functions[_dj_user_trapint]} )); then
-    _dj_user_trapint "$@"
-    return
+_dj_set_trapint
+
+# "trap ... INT" deletes our TRAPINT, and some prompt themes run it on every prompt.
+# So we add our part to the function it calls. If it calls none, we put our TRAPINT back.
+_dj_keep_trapint() {
+  (( ${+functions[TRAPINT]} )) && return
+  [[ -n $_DJ_INT_FN && $functions[$_DJ_INT_FN] == *_dj_abort* ]] && return
+  local out code fn
+  # A pipe, because $(trap) is always empty.
+  trap | IFS= read -rd '' out
+  # Each one looks like this: trap -- 'code' INT
+  local -a words=("${(@Q)${(@z)out}}")
+  local -i at=${words[(I)INT]}
+  if (( at )); then
+    code=$words[at-1]
+    # Empty means Ctrl-C is turned off, so the line stays.
+    [[ -n $code ]] || return
+    fn=${code%%[[:space:]]*}
+    if (( ${+functions[$fn]} )); then
+      functions[$fn]="zle && zle _dj_abort"$'\n'"$functions[$fn]"
+      _DJ_INT_FN=$fn
+      return
+    fi
+    functions[_dj_user_trapint]=$code
   fi
-  # Then do what Ctrl-C normally does.
-  return $(( 128 + $1 ))
+  _dj_set_trapint
 }
 
 zle -N _dj_on_data
