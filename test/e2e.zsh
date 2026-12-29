@@ -682,6 +682,68 @@ for kind in none theme code; do
   send $'\x15exit\n'
 done
 
+# Ctrl-R and Alt-N write the same line again, and then zsh loses the colors of our text.
+# "look" saves what's after the cursor: nothing, plain text or text with colors.
+print -r -- "look() {
+  local -a last=(\${=region_highlight[-1]})
+  if [[ -z \$POSTDISPLAY ]]; then print nothing; elif (( last[2] > \$#BUFFER )); then print colors; else print plain; fi > $T/look
+}
+zle -N look; bindkey '^X^P' look" > $T/look.zsh
+# looks: press the key of "look" and wait for its file.
+looks() {
+  rm -f $T/look
+  send $'\x18\x10'
+  REPLY=""
+  for i in {1..20}; do [[ -s $T/look ]] && { REPLY=$(<$T/look); break }; sleep 0.1; done
+}
+zpty -d sh
+zpty -b sh "TERM=xterm-256color zsh -f -i"
+PTY_OUT=""
+send "PS1='P> '; . $T/look.zsh; $dj_line; print loaded-\$((1+1))"$'\n'
+wait_for "loaded-2" 5
+PTY_OUT=""
+send 'git st'
+wait_for "Show the working tree status" 3
+looks; [[ $REPLY == colors ]] && ok "the menu has colors" || bad "the menu has colors" $REPLY
+send $'\x1bn'
+wait_for "nothing-to-wait-for" 0.5
+looks; [[ $REPLY == colors ]] && ok "the menu keeps its colors after Alt-N" || bad "the menu keeps its colors after Alt-N" $REPLY
+PTY_OUT=""
+send $'\x12'
+wait_for "bck-i-search" 2
+# This key also ends the search.
+looks; [[ $REPLY == nothing ]] && ok "no menu while Ctrl-R is open" || bad "no menu while Ctrl-R is open" $REPLY
+wait_for "Show the working tree status" 3
+looks; [[ $REPLY == colors ]] && ok "the menu is back after Ctrl-R" || bad "the menu is back after Ctrl-R" $REPLY
+# Ctrl-G cancels the search: the old line is back, and no model is asked.
+PTY_OUT=""
+send $'\x12loaded'
+wait_for "bck-i-search: loaded" 2
+PTY_OUT=""
+send $'\x07'
+wait_for "Show the working tree status" 3
+hasnt "Ctrl-G in a search does not ask the model" $PTY_OUT "djehuty: "
+looks; [[ $REPLY == colors ]] && ok "Ctrl-G in a search brings the line back" || bad "Ctrl-G in a search brings the line back" $REPLY
+PTY_OUT=""
+send $'\x07'
+wait_for "djehuty: " 3 && ok "Ctrl-G still asks the model outside a search" || bad "Ctrl-G still asks the model outside a search" $PTY_OUT
+send $'\x15exit\n'
+
+# A terminal with only 8 colors gets a menu with colors too. Your own small numbers stay.
+for own in "" 2; do
+  zpty -d sh
+  zpty -b sh "TERM=screen DJEHUTY_MENU_BG=$own zsh -f -i"
+  PTY_OUT=""
+  send "PS1='P> '; $dj_line; print loaded-\$((1+1))"$'\n'
+  wait_for "loaded-2" 5
+  PTY_OUT=""
+  send 'git st'
+  wait_for "Show the working tree status" 3
+  has "a terminal with 8 colors shows the menu color ${own:-4}" $PTY_OUT $'\e[4'${own:-4}m
+  [[ -n $own ]] || has "a terminal with 8 colors shows the color of the grey text" $PTY_OUT $'\e[36m'
+  send $'\x15exit\n'
+done
+
 # ---------------------------------------------------------------- setup wizard
 print "setup wizard"
 zpty -d sh

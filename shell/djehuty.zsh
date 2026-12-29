@@ -77,6 +77,22 @@ typeset -g _DJ_C_SEL_FG="${DJEHUTY_MENU_SELECTED_FG:-255}"
 typeset -gA _DJ_ICON=(c '$' s '›' f '-' F '·' d '▸' b '*' B '●' r '@' x '▶' o '@' h '↺' w '↺' j '↗')
 typeset -gA _DJ_ICON_C=(c 81 s 141 f 179 F 250 d 75 b 114 B 114 r 209 x 150 o 209 h 245 w 245 j 75)
 
+# Some terminals have only 8 colors, like TERM=xterm or screen.
+# zsh shows no color at all for a bigger number, so change those to small ones.
+zmodload zsh/terminfo 2>/dev/null
+() {
+  local -i n=${terminfo[colors]:-0}
+  (( n >= 8 && n < 256 )) || return 0
+  local big="<$n->" name small
+  [[ $_DJ_STYLE == *=${~big}* ]] && _DJ_STYLE=fg=6
+  for name small in BG 4 FG 7 DIM 6 MATCH 3 SEL_BG 5 SEL_FG 7; do
+    name=_DJ_C_$name
+    [[ ${(P)name} == ${~big} ]] && typeset -g $name=$small
+  done
+  # The icons get the color of the text.
+  _DJ_ICON_C=()
+}
+
 # Escape tabs, newlines and backslashes, so one message is one line.
 _dj_esc() {
   REPLY=${1//\\/\\\\}
@@ -578,7 +594,13 @@ _dj_redraw() {
   # Only for a command line. The text of "vared" or "read" can be a password.
   [[ $CONTEXT == (start|cont) ]] || return
   (( _DJ_BUSY )) && return
-  [[ $BUFFER == "$_DJ_SEEN" ]] && (( CURSOR == $#BUFFER )) && return
+  # Ctrl-R is open, see _dj_on_search.
+  [[ $LASTWIDGET == zle-isearch-update ]] && return
+  if [[ $BUFFER == "$_DJ_SEEN" ]] && (( CURSOR == $#BUFFER )); then
+    # Some widgets write the same line again, and then zsh loses our colors. So draw again.
+    [[ -n $_DJ_GHOST ]] || (( $#_DJ_LIST )) && _dj_render
+    return
+  fi
   # No menu while you walk through the shell history.
   if (( _DJ_NAV )); then
     _DJ_NAV=0
@@ -647,6 +669,15 @@ _dj_redraw() {
   local flags=$_DJ_FLAGS
   (( ${+aliases[$BUFFER]} || ${+functions[$BUFFER]} || ${+builtins[$BUFFER]} )) && flags+=k
   _dj_send "s"$'\t'"$_DJ_SEQ"$'\t'"$cwd"$'\t'"$buf"$'\t'"$exp"$'\t'"$$"$'\t'"$flags" && _DJ_ASKED=$_DJ_SEQ
+}
+
+# Runs on each step of a search in the history (Ctrl-R).
+# Nothing of ours is on screen until it's over. Then the empty _DJ_SEEN makes us ask again.
+_dj_on_search() {
+  [[ -n $_DJ_GHOST ]] || (( $#_DJ_LIST )) && _dj_clear_all
+  _DJ_SEEN=""
+  (( _DJ_SEQ++ ))
+  return 0
 }
 
 _dj_on_finish() {
@@ -833,10 +864,13 @@ zle -N forward-word _dj_forward_word
 add-zle-hook-widget line-init _dj_on_init
 add-zle-hook-widget line-pre-redraw _dj_on_redraw
 add-zle-hook-widget line-finish _dj_on_finish
+add-zle-hook-widget isearch-update _dj_on_search
 add-zsh-hook preexec _dj_preexec
 add-zsh-hook precmd _dj_precmd
 
 bindkey "${DJEHUTY_TRANSLATE_KEY:-^G}" _dj_translate
+# In a search (Ctrl-R), Ctrl-G only cancels it, like it always did.
+bindkey -M isearch '^G' send-break
 
 # The keys for the menu. Each one falls back to what it did before.
 # We read all bindings at once, because one process per key would slow down the shell start.
