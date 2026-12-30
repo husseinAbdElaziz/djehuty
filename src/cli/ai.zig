@@ -14,7 +14,6 @@ const config_file = @import("config_file.zig");
 const screen = @import("screen.zig");
 const Ctx = @import("ctx.zig").Ctx;
 
-/// Prints the answer as it arrives.
 const StreamSink = struct {
     out: *Io.Writer,
     filter: sanitize.Filter = .{},

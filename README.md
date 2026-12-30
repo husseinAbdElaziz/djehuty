@@ -149,8 +149,6 @@ It also lists what leaves your machine with your current settings.
 
 ## Usage
 
-Start typing and the suggestions show up.
-
 ### Key bindings
 
 | Key | Action |
@@ -209,18 +207,18 @@ Djehuty has no account and no telemetry. With the default settings it doesn't us
 
 If you pick a cloud model:
 
-- What you type at the prompt stays on your machine. Only what you send with Ctrl-G, `ask`, `explain` or `chat` goes to the cloud, unless you also turn on cloud suggestions.
+- What you type at the prompt stays on your machine. Only what you send with Ctrl-G, `ask`, `explain` or `chat` goes to the cloud, unless you also turn on cloud suggestions. Your code changes stay too, unless you turn on `privacy.cloud_changes`.
 - Staged changes are never sent. Only a model on your machine reads them.
-- Passwords, tokens and keys are removed from a request before it's sent. This catches most secrets, but don't count on it for all of them.
+- Passwords, tokens and keys are removed from a request before it's sent. It can miss some, so don't paste secrets on purpose.
 - Your API key is kept in the macOS Keychain. On Linux and Windows it's read from an environment variable. Djehuty never writes it to a file.
 
 More in [privacy and security](docs/technical.md#privacy-and-security).
 
 ## Performance
 
-With 20,000 commands in your history, finding a suggestion takes about 0.08 ms. Drawing it with a 40-row menu takes about 0.6 ms, and loading the plugin adds about 4 ms to a new shell. These numbers are from an Apple Silicon Mac.
+With 20,000 commands in your history, finding a suggestion takes about 0.08 ms. Drawing it with a 40-row menu takes about 0.6 ms, and loading the plugin adds about 4 ms to a new shell. Measured on an Apple Silicon Mac.
 
-An AI model is much slower, so Djehuty asks it only when your history has no answer and you stopped typing. You can keep typing while it works. See [performance](docs/technical.md#performance) for how this is measured.
+An AI model is much slower, so Djehuty asks it only when your history has no answer and you stopped typing. More in [performance](docs/technical.md#performance).
 
 ## Troubleshooting
 
@@ -246,7 +244,12 @@ This keeps your settings, history and keys. To delete those too, see [uninstall]
 
 ## Documentation
 
-The [reference](docs/technical.md) has every [setting](docs/technical.md#configuration), [how it works](docs/technical.md#how-it-works), how it [picks a suggestion](docs/technical.md#ranking), and what it [can't do](docs/technical.md#limitations).
+The [reference](docs/technical.md) has the rest:
+
+- [All settings](docs/technical.md#configuration)
+- [How it works](docs/technical.md#how-it-works)
+- [How it picks a suggestion](docs/technical.md#ranking)
+- [Limitations](docs/technical.md#limitations)
 
 ## Contributing
 

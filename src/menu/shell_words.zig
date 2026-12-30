@@ -1,6 +1,7 @@
 //! Shell words: what we have to escape, and what is safe to insert.
 
 const std = @import("std");
+const testing = std.testing;
 const Allocator = std.mem.Allocator;
 const platform = @import("../platform.zig");
 
@@ -76,4 +77,24 @@ fn isOddForPowerShell(name: []const u8) bool {
         }
     }
     return false;
+}
+
+test "words are escaped the PowerShell way" {
+    if (!platform.is_windows) return error.SkipZigTest;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var out: std.ArrayList(u8) = .empty;
+    try escape(arena, &out, "my $(notes);.md");
+    try testing.expectEqualStrings("my` `$`(notes`)`;.md", out.items);
+    try testing.expectEqualStrings("my $(notes);.md", try unescape(arena, out.items));
+    try testing.expectEqualStrings("src\\a b", try unescape(arena, "src\\a` b"));
+
+    try testing.expect(isSafe("feature/login"));
+    try testing.expect(isSafe("größe"));
+    // PowerShell reads a long dash as "-" and a curly quote as a quote, and "[1]" is a pattern.
+    for ([_][]const u8{ "–Recurse", "a”b", "a[1].txt", "a\u{a0}b", "a,b", "@x", "a;b", "*.corp" }) |name| {
+        try testing.expect(!isSafe(name));
+    }
+    for ([_][]const u8{ "–Recurse", "a”b", "a[1].txt", "a\u{a0}b" }) |name| try testing.expect(hasControl(name));
 }

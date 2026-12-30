@@ -6,14 +6,16 @@
 //! The result goes to one file per tool.
 
 const std = @import("std");
+const testing = std.testing;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-
 const EnvMap = std.process.Environ.Map;
 
 const Daemon = @import("../daemon.zig").Daemon;
+const help_text = @import("learn/help_text.zig");
+const isName = help_text.isName;
+const spec_file = @import("learn/spec_file.zig");
 const menu = @import("../menu.zig");
-const shell_words = @import("../menu/shell_words.zig");
 const platform = @import("../platform.zig");
 const plugin = @import("../plugin.zig");
 const specs = @import("../specs.zig");
@@ -24,9 +26,6 @@ const max_output = 256 * 1024;
 const max_man = 2 * 1024 * 1024;
 const man_program = "/usr/bin/man";
 const max_file = 64 * 1024;
-/// Max sub-commands, and max flags, from one help text.
-const max_rows = 300;
-const max_desc = 80;
 const max_subs = 2;
 const give_up: Io.Duration = .fromSeconds(3);
 
@@ -53,21 +52,6 @@ pub fn helpCmd(cmd: []const u8) ?HelpCmd {
         out.n_subs += 1;
     }
     return null;
-}
-
-/// A plain word: no path, no flag, nothing the shell reads in a special way.
-fn isName(word: []const u8) bool {
-    if (word.len == 0 or word.len > 40 or !std.ascii.isAlphanumeric(word[0])) return false;
-    for (word) |c| {
-        if (!std.ascii.isAlphanumeric(c) and std.mem.indexOfScalar(u8, "._:+-", c) == null) return false;
-    }
-    return true;
-}
-
-fn isFlag(word: []const u8) bool {
-    if (word.len < 2 or word.len > 40 or word[0] != '-') return false;
-    const name = std.mem.trimStart(u8, word, "-");
-    return word.len - name.len <= 2 and (name.len == 1 or isName(name));
 }
 
 /// `prog_esc` is the program behind the first word of the command.
@@ -195,7 +179,7 @@ fn run(d: *Daemon, job: *Job) void {
     }) catch return;
     // Some tools print their help as an error.
     const text = if (std.mem.trim(u8, res.stdout, " \t\r\n").len > 0) res.stdout else res.stderr;
-    var help = parseHelp(arena, job.tool, text) catch return;
+    var help = help_text.parseHelp(arena, job.tool, text) catch return;
     // A man page is full of sentences, so a "command" there can be any word.
     if (job.man) help.subs = &.{};
     // One line that looks like a flag can be anything.
@@ -206,37 +190,22 @@ fn run(d: *Daemon, job: *Job) void {
     const old = Io.Dir.cwd().readFileAlloc(io, file, arena, .limited(max_file)) catch "";
     // The help of the tool came first, and it is better than the man page.
     if (job.man and old.len > 0) return;
-    var new = merge(arena, old, job.path, help) catch return;
-    if (job.man) new = std.mem.concat(arena, u8, &.{ new, from_man ++ "\n" }) catch return;
+    var new = spec_file.merge(arena, old, job.path, help) catch return;
+    if (job.man) new = std.mem.concat(arena, u8, &.{ new, spec_file.from_man ++ "\n" }) catch return;
     if (new.len > max_file) return;
     Io.Dir.cwd().createDirPath(io, d.paths.specs_dir) catch {};
     plugin.writeOne(io, file, new, d.gpa) catch {};
 }
 
-/// A row that says: the top rows of this file come from the man page.
-/// The help of the tool replaces them, and takes this row away.
-const from_man = "m";
-
 /// True when we already read this help, and the program didn't change since.
 /// So a help command you run often is not repeated every time.
-pub fn upToDate(arena: Allocator, io: Io, file: []const u8, prog: []const u8, path: []const u8) bool {
+fn upToDate(arena: Allocator, io: Io, file: []const u8, prog: []const u8, path: []const u8) bool {
     const ours = Io.Dir.cwd().statFile(io, file, .{}) catch return false;
     const theirs = Io.Dir.cwd().statFile(io, prog, .{}) catch return false;
     // An upgrade can bring a program with an old date, so look at both times.
     if (@max(theirs.mtime.nanoseconds, theirs.ctime.nanoseconds) > ours.mtime.nanoseconds) return false;
     const text = Io.Dir.cwd().readFileAlloc(io, file, arena, .limited(max_file)) catch return false;
-    return hasRows(text, path);
-}
-
-pub fn hasRows(text: []const u8, path: []const u8) bool {
-    var found = false;
-    var lines = std.mem.tokenizeScalar(u8, text, '\n');
-    while (lines.next()) |line| {
-        if (path.len == 0 and std.mem.eql(u8, line, from_man)) return false;
-        const f = wire.split(line);
-        if (f.get(0).len == 1 and std.mem.eql(u8, f.get(1), path)) found = true;
-    }
-    return found;
+    return spec_file.hasRows(text, path);
 }
 
 /// The spec we learned for the tool on this line, as a list of one.
@@ -251,328 +220,41 @@ pub fn specFor(arena: Allocator, d: *Daemon, src: menu.Sources, line: []const u8
         return null;
     };
     const list = try arena.alloc(specs.Cmd, 1);
-    list[0] = try load(arena, ctx.root, text) orelse return null;
+    list[0] = try spec_file.load(arena, ctx.root, text) orelse return null;
     return list;
 }
 
-pub const Sub = struct { name: []const u8, desc: []const u8 = "" };
-pub const Flag = struct { names: []const []const u8, takes_arg: bool = false, desc: []const u8 = "" };
-pub const Help = struct { subs: []const Sub = &.{}, flags: []const Flag = &.{} };
+test "only a plain help command is repeated" {
+    const top = helpCmd("mytool --help").?;
+    try testing.expectEqualStrings("mytool", top.tool);
+    try testing.expectEqual(@as(usize, 0), top.n_subs);
 
-/// Reads sub-commands and flags from a help text. Help texts have no fixed form,
-/// so this only takes the lines it is sure about.
-pub fn parseHelp(arena: Allocator, tool: []const u8, raw: []const u8) Allocator.Error!Help {
-    const text = try plain(arena, raw);
-    var subs: std.ArrayList(Sub) = .empty;
-    var flags: std.ArrayList(Flag) = .empty;
-    // Some tools group their sub-commands under their own headings, like "Set up" and "Every day".
-    // We only guess there when no heading says "Commands".
-    const guess = !hasCommandsHeading(text);
-    var block: Block = if (guess) .guess else .none;
-    // Where the sub-commands of this block start in `subs`.
-    var block_at: usize = 0;
-    // The indent of the sub-commands in this block, a line further right is the rest of a description.
-    var sub_indent: ?usize = null;
-    // The indent of the line above, when that line is plain text.
-    var text_above: ?usize = null;
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |full| {
-        const line = std.mem.trim(u8, full, " \t\r");
-        const above = text_above;
-        text_above = null;
-        if (line.len == 0) continue;
-        const indented = full[0] == ' ' or full[0] == '\t';
-        if (!indented) {
-            dropWeakGuess(&subs, block, block_at);
-            block = if (isCommandsHeading(line)) .commands else if (guess and !noCommandsUnder(line)) .guess else .none;
-            block_at = subs.items.len;
-            sub_indent = null;
-            continue;
-        }
-        const indent = std.mem.indexOfNone(u8, full, " \t").?;
-        if (line[0] == '-') {
-            // The rest of a sentence, like "-l) is given." in a man page.
-            if (above == indent) {
-                text_above = indent;
-                continue;
-            }
-            if (flags.items.len == max_rows) continue;
-            var flag = try flagLine(arena, line) orelse continue;
-            if (flag.desc.len == 0) flag.desc = try clean(arena, nextLineText(lines.rest(), indent));
-            if (!hasFlag(flags.items, flag.names[0])) try flags.append(arena, flag);
-            continue;
-        }
-        text_above = indent;
-        if (block != .none and subs.items.len < max_rows and (sub_indent orelse indent) == indent) {
-            const sub = try subLine(arena, tool, line) orelse continue;
-            // A guess needs more: a description, and a name that starts with a letter.
-            if (block == .guess and (sub.desc.len == 0 or !std.ascii.isLower(sub.name[0]))) continue;
-            sub_indent = indent;
-            for (subs.items) |s| {
-                if (std.mem.eql(u8, s.name, sub.name)) break;
-            } else try subs.append(arena, sub);
-        }
-    }
-    dropWeakGuess(&subs, block, block_at);
-    return .{ .subs = subs.items, .flags = flags.items };
-}
+    const sub = helpCmd("mytool remote add --help").?;
+    try testing.expectEqual(@as(usize, 2), sub.n_subs);
+    try testing.expectEqualStrings("add", sub.subs[1]);
+    // A row taken from the menu leaves a space at the end.
+    try testing.expect(helpCmd(" mytool --help ") != null);
 
-/// What the lines under a heading can be.
-const Block = enum {
-    /// Under "Commands:". Every line that looks like one counts.
-    commands,
-    /// Under another heading. Maybe sub-commands.
-    guess,
-    none,
-};
-
-/// One line that looks like a sub-command is not enough for a guess.
-fn dropWeakGuess(subs: *std.ArrayList(Sub), block: Block, block_at: usize) void {
-    if (block == .guess and subs.items.len - block_at < 2) subs.shrinkRetainingCapacity(block_at);
-}
-
-fn isCommandsHeading(line: []const u8) bool {
-    return isHeading(line) and std.ascii.findIgnoreCase(line, "command") != null;
-}
-
-fn hasCommandsHeading(text: []const u8) bool {
-    var lines = std.mem.tokenizeScalar(u8, text, '\n');
-    while (lines.next()) |full| {
-        if (full[0] != ' ' and full[0] != '\t' and isCommandsHeading(std.mem.trim(u8, full, " \t\r"))) return true;
-    }
-    return false;
-}
-
-/// Headings like "Options:" and "Examples:". What is under them has names too, but no sub-commands.
-fn noCommandsUnder(heading: []const u8) bool {
-    for ([_][]const u8{ "option", "flag", "argument", "example", "environment", "variable", "usage", "topic", "format", "exit", "note", "see also" }) |word| {
-        if (std.ascii.findIgnoreCase(heading, word) != null) return true;
-    }
-    return false;
-}
-
-fn hasFlag(flags: []const Flag, name: []const u8) bool {
-    for (flags) |f| {
-        if (menu.inList(f.names, name)) return true;
-    }
-    return false;
-}
-
-/// "Commands:", "Available Commands:", "COMMANDS"
-fn isHeading(line: []const u8) bool {
-    if (line[line.len - 1] == ':') return true;
-    for (line) |c| {
-        if (std.ascii.isLower(c)) return false;
-    }
-    return true;
-}
-
-/// The text of the next line, when it is not a flag itself. Some tools put the description there.
-/// After an empty line it must start further right than the flag, which starts at `indent`.
-fn nextLineText(rest: []const u8, indent: usize) []const u8 {
-    var full = std.mem.sliceTo(rest, '\n');
-    var min: usize = 1;
-    if (std.mem.trim(u8, full, " \t\r").len == 0 and full.len < rest.len) {
-        full = std.mem.sliceTo(rest[full.len + 1 ..], '\n');
-        min = indent + 1;
-    }
-    const line = std.mem.trim(u8, full, " \t\r");
-    const at = std.mem.indexOfNone(u8, full, " \t") orelse return "";
-    return if (line.len > 0 and line[0] != '-' and at >= min) line else "";
-}
-
-/// A flag name ends here. The ":" is for "--raw-output / -r:".
-const name_end = " \t,=<[|:";
-
-/// "-f, --file <path>   Read from a file" and the other common forms.
-fn flagLine(arena: Allocator, line: []const u8) Allocator.Error!?Flag {
-    var names: std.ArrayList([]const u8) = .empty;
-    var takes_arg = false;
-    var i: usize = 0;
-    while (i < line.len and line[i] == '-') {
-        const from = i;
-        while (i < line.len and std.mem.indexOfScalar(u8, name_end, line[i]) == null) i += 1;
-        var name = line[from..i];
-        // "--[no-]color" is written as one flag.
-        if (std.mem.startsWith(u8, line[from..], "--[no-]")) {
-            i = from + "--[no-]".len;
-            while (i < line.len and std.mem.indexOfScalar(u8, name_end, line[i]) == null) i += 1;
-            name = try std.fmt.allocPrint(arena, "--{s}", .{line[from + "--[no-]".len .. i]});
-        }
-        if (!isFlag(name)) return null;
-        if (names.items.len < 3) try names.append(arena, name);
-
-        // The value: "=FILE", " <file>", " FILE" or " string". "[=WHEN]" can be left out.
-        if (i < line.len and (line[i] == '=' or line[i] == '<')) takes_arg = true;
-        if (i < line.len and line[i] != ' ' and line[i] != ',' and line[i] != '|') i = wordEnd(line, i);
-        if (isValue(line, i)) {
-            takes_arg = takes_arg or line[i + 1] != '[';
-            i = wordEnd(line, i + 1);
-        }
-        // More names: ", --file", " | --file", " / --file", " --file".
-        const next = std.mem.trimStart(u8, line[i..], ", |/");
-        if (next.len == 0 or next[0] != '-' or std.mem.startsWith(u8, line[i..], "  ") or line[i] == '\t') break;
-        i = line.len - next.len;
-    }
-    if (names.items.len == 0) return null;
-    return .{ .names = names.items, .takes_arg = takes_arg, .desc = try clean(arena, line[i..]) };
-}
-
-/// True when the word after the space at `i` is the value of the flag,
-/// and not the start of the description.
-fn isValue(line: []const u8, i: usize) bool {
-    if (i + 1 >= line.len or line[i] != ' ' or line[i + 1] == ' ' or line[i + 1] == '\t' or line[i + 1] == '-') return false;
-    const end = wordEnd(line, i + 1);
-    return end == line.len or line[end] == ',' or line[end] == '\t' or std.mem.startsWith(u8, line[end..], "  ");
-}
-
-fn wordEnd(line: []const u8, from: usize) usize {
-    var i = from;
-    while (i < line.len and line[i] != ' ' and line[i] != '\t' and line[i] != ',') i += 1;
-    return i;
-}
-
-/// "build, b    Compile the project" and "mytool add <name>   Add one".
-fn subLine(arena: Allocator, tool: []const u8, line: []const u8) Allocator.Error!?Sub {
-    var rest = line;
-    if (std.mem.startsWith(u8, rest, tool) and rest.len > tool.len and rest[tool.len] == ' ') rest = rest[tool.len + 1 ..];
-    const end = wordEnd(rest, 0);
-    const name = rest[0..end];
-    if (!isName(name) or std.ascii.isUpper(name[0])) return null;
-    // After the name: other names, "<what it takes>", then the description after 2 spaces.
-    var i = end;
-    var plain_words: usize = 0;
-    while (i < rest.len and !std.mem.startsWith(u8, rest[i..], "  ") and rest[i] != '\t') {
-        const all = std.mem.trimStart(u8, rest[i..], ", |");
-        if (all.len == 0) break;
-        const word = all[0..wordEnd(all, 0)];
-        const known = all[0] == '<' or all[0] == '[' or (rest[i] != ' ' and isName(word));
-        if (!known) {
-            // "install claude     Connect your agent": a word or two that the command takes.
-            // More of them is a sentence.
-            if (plain_words == 2 or !isName(word) or !std.ascii.isAlphanumeric(word[word.len - 1])) return null;
-            plain_words += 1;
-        }
-        i = rest.len - all.len + word.len;
-    }
-    // And so are plain words with no description after them.
-    if (plain_words > 0 and std.mem.trim(u8, rest[i..], " \t").len == 0) return null;
-    return .{ .name = name, .desc = try clean(arena, rest[i..]) };
-}
-
-/// Without colors and without the bold of man pages.
-fn plain(arena: Allocator, raw: []const u8) Allocator.Error![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    try out.ensureTotalCapacity(arena, raw.len);
-    var i: usize = 0;
-    while (i < raw.len) : (i += 1) {
-        const c = raw[i];
-        if (c == 0x1b and i + 1 < raw.len and raw[i + 1] == '[') {
-            i += 2;
-            while (i < raw.len and (raw[i] < '@' or raw[i] > '~')) i += 1;
-        } else if (c == 0x08) {
-            // Bold is a letter, a backspace and the letter again. A letter can be many bytes.
-            while (out.pop()) |gone| {
-                if (gone & 0xC0 != 0x80) break;
-            }
-        } else if (c == '\n' or c == '\t' or c >= ' ') {
-            out.appendAssumeCapacity(c);
-        }
-    }
-    return out.items;
-}
-
-/// One short line that is safe to store and to show.
-fn clean(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
-    const body = std.mem.trim(u8, text, " \t\r");
-    var end = @min(body.len, max_desc);
-    // Don't cut a letter in two.
-    while (end > 0 and end < body.len and (body[end] & 0xC0) == 0x80) end -= 1;
-    if (!std.unicode.utf8ValidateSlice(body[0..end])) return "";
-    const out = try arena.dupe(u8, body[0..end]);
-    for (out) |*c| {
-        if (c.* < ' ' or c.* == 0x7f) c.* = ' ';
-    }
-    return out;
-}
-
-/// The file text with the rows of `path` replaced by `help`.
-/// Rows: "s", path, name, description. And: "f", path, "1" if it takes a value, names, description.
-pub fn merge(arena: Allocator, old: []const u8, path: []const u8, help: Help) Allocator.Error![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    var lines = std.mem.tokenizeScalar(u8, old, '\n');
-    while (lines.next()) |line| {
-        const f = wire.split(line);
-        if (std.mem.eql(u8, f.get(1), path)) continue;
-        try out.appendSlice(arena, line);
-        try out.append(arena, '\n');
-    }
-    for (help.subs) |s| {
-        try out.print(arena, "s\t{s}\t{s}\t{s}\n", .{ path, s.name, s.desc });
-    }
-    for (help.flags) |f| {
-        try out.print(arena, "f\t{s}\t{d}\t", .{ path, @intFromBool(f.takes_arg) });
-        for (f.names, 0..) |name, i| {
-            if (i > 0) try out.append(arena, ' ');
-            try out.appendSlice(arena, name);
-        }
-        try out.print(arena, "\t{s}\n", .{f.desc});
-    }
-    return out.items;
-}
-
-const Node = struct {
-    name: []const u8,
-    desc: []const u8 = "",
-    subs: std.ArrayList(*Node) = .empty,
-    opts: std.ArrayList(specs.Opt) = .empty,
-
-    fn child(self: *Node, arena: Allocator, name: []const u8) Allocator.Error!*Node {
-        for (self.subs.items) |sub| {
-            if (std.mem.eql(u8, sub.name, name)) return sub;
-        }
-        const new = try arena.create(Node);
-        new.* = .{ .name = name };
-        try self.subs.append(arena, new);
-        return new;
-    }
-
-    fn cmd(self: *const Node, arena: Allocator) Allocator.Error!specs.Cmd {
-        const subs = try arena.alloc(specs.Cmd, self.subs.items.len);
-        for (self.subs.items, subs) |sub, *out| out.* = try sub.cmd(arena);
-        return .{ .name = self.name, .desc = self.desc, .subs = subs, .opts = self.opts.items };
-    }
-};
-
-/// Builds the spec from the file text. Null when it has nothing we can use.
-/// Every name is checked again, because it goes on the command line.
-pub fn load(arena: Allocator, tool: []const u8, text: []const u8) Allocator.Error!?specs.Cmd {
-    var root: Node = .{ .name = tool };
-    var rows: usize = 0;
-    var lines = std.mem.tokenizeScalar(u8, text, '\n');
-    row: while (lines.next()) |line| {
-        const f = wire.split(line);
-        var node = &root;
-        var path = std.mem.tokenizeScalar(u8, f.get(1), ' ');
-        while (path.next()) |name| {
-            if (!isName(name)) continue :row;
-            node = try node.child(arena, name);
-        }
-        if (std.mem.eql(u8, f.get(0), "s")) {
-            if (!isName(f.get(2))) continue;
-            const sub = try node.child(arena, f.get(2));
-            if (f.get(3).len > 0) sub.desc = try clean(arena, f.get(3));
-        } else if (std.mem.eql(u8, f.get(0), "f")) {
-            var names: std.ArrayList([]const u8) = .empty;
-            var all = std.mem.tokenizeScalar(u8, f.get(3), ' ');
-            while (all.next()) |name| {
-                if (isFlag(name) and shell_words.isSafe(name)) try names.append(arena, name);
-            }
-            if (names.items.len == 0) continue;
-            try node.opts.append(arena, .{ .names = names.items, .desc = try clean(arena, f.get(4)), .takes_arg = std.mem.eql(u8, f.get(2), "1") });
-        } else continue;
-        rows += 1;
-    }
-    if (rows == 0) return null;
-    return try root.cmd(arena);
+    for ([_][]const u8{
+        "mytool",
+        "mytool --help --all",
+        "mytool run",
+        "mytool --force --help",
+        "mytool a b c --help",
+        "./mytool --help",
+        "/usr/bin/mytool --help",
+        "mytool --help | less",
+        "mytool $(id) --help",
+        "mytool 'a b' --help",
+        "FOO=1 mytool --help",
+        // These don't ask for help: "du -h" shows sizes, "tee help" writes a file.
+        "du -h",
+        "mytool remote -h",
+        "tee help",
+        "mytool help",
+        // These would run another program.
+        "sudo mytool --help",
+        "env mytool --help",
+        "xargs --help",
+    }) |cmd| try testing.expect(helpCmd(cmd) == null);
 }

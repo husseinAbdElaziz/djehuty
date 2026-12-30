@@ -1,6 +1,7 @@
 //! Answers one key press: the grey text, the menu, and the model when it's allowed.
 
 const std = @import("std");
+const testing = std.testing;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -132,18 +133,22 @@ pub fn onSuggest(
 
     if (std.mem.indexOfScalar(u8, flags, 'k') != null) list.whole = true;
 
-    // The history can't know a new commit message, so a local model writes it.
-    const commit_spot = if (wantsModel(d, buffer, flags)) commitSpot(d, buffer, expanded) else null;
-    const branch_spot = if (wantsModel(d, buffer, flags)) branchSpot(d, buffer, expanded) else null;
+    // The changes are the user's code, so a cloud only gets them if you turned that on.
+    const reader = if (d.aiAllowed()) |p| (if (d.cfg.seesChanges(p)) p else null) else null;
+    // The history can't know a new commit message, so the model writes it.
+    const asks = reader != null and wantsModel(d, buffer, flags);
+    const commit_spot = if (asks) commit.spotFor(buffer, expanded) else null;
+    const branch_spot = if (asks) branch.spotFor(buffer, expanded) else null;
     if (commit_spot != null or branch_spot != null) {
         ghost = .{};
-    } else if (d.aiAllowed()) |p| {
+    } else if (reader) |p| {
         // The history has an old message here, so stop the grey text before it.
-        const ahead = try commit.cutOldMessage(p, arena, expanded, ghost.text);
-        ghost.text = try branch.cutOldName(p, arena, expanded, ahead.ghost);
+        const ahead = try commit.cutOldMessage(arena, expanded, ghost.text);
+        ghost.text = try branch.cutOldName(arena, expanded, ahead.ghost);
         // A commit message comes next, so write it now.
         // Not with "b", because Alt-G never asks for it.
-        if (ahead.all) |all| if (std.mem.indexOfScalar(u8, flags, 'b') == null) conn.ai.prepare(conn, p, cwd, all);
+        // And not with a cloud: it gets the changes only when you're at the message.
+        if (ahead.all) |all| if (p.isLocal() and std.mem.indexOfScalar(u8, flags, 'b') == null) conn.ai.prepare(conn, p, cwd, all);
     }
 
     // Nothing from the history or the menu, so try the model. Check its last answer first.
@@ -182,18 +187,6 @@ pub fn onSuggest(
         }
     }
     conn.ai.set(conn, job);
-}
-
-/// Null when the model may not read the changes.
-fn commitSpot(d: *const Daemon, buffer: []const u8, expanded: []const u8) ?commit.Spot {
-    const provider = d.aiAllowed() orelse return null;
-    return commit.spotFor(provider, buffer, expanded);
-}
-
-/// Null when the model may not read the changes.
-fn branchSpot(d: *const Daemon, buffer: []const u8, expanded: []const u8) ?branch.Spot {
-    const provider = d.aiAllowed() orelse return null;
-    return branch.spotFor(provider, buffer, expanded);
 }
 
 fn wantsModel(d: *const Daemon, buffer: []const u8, flags: []const u8) bool {
@@ -277,8 +270,8 @@ fn buildMenu(d: *Daemon, arena: Allocator, src_in: menu.Sources, expanded: []con
 }
 
 /// The git branch and the file names, as lines for the model.
-/// They can come from anyone, like the author of a clone, and could try to talk to the model.
-/// So we only pass plain names, without spaces, quotes or shell characters.
+/// Anyone can write these names, for example in a clone, and they could try to talk to the
+/// model. So we only pass plain ones, without spaces, quotes or shell characters.
 fn aroundText(arena: Allocator, src: menu.Sources) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     const current = try menu.currentBranch(arena, src);
@@ -296,4 +289,35 @@ fn aroundText(arena: Allocator, src: menu.Sources) Allocator.Error![]const u8 {
     }
     if (told > 0) try out.append(arena, '\n');
     return out.items;
+}
+
+test "the answer line, for a plugin of today and one from before" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var items = [_]menu.Item{
+        .{ .kind = .file, .text = "my\\ file", .display = "my file" },
+        // A control character in a name must not split the row.
+        .{ .kind = .folder, .text = "src/", .desc = "fol\x02der" },
+    };
+    const list: menu.Menu = .{ .items = &items, .token_len = 2 };
+    const ghost: Ghost = .{ .text = " file", .source = "menu" };
+
+    // The old format: four fields per row.
+    try testing.expectEqualStrings(
+        "s\t7\t file\tmenu\t\t2\tF\tmy\\\\ file\tmy file\t\td\tsrc/\t\tfolder",
+        try reply(arena, 7, ghost, list, .old),
+    );
+    // The new format: one field per row.
+    try testing.expectEqualStrings(
+        "s\t7\t file\tmenu\tp\t2\tF\x02my\\\\ file\x02my file\x02\td\x02src/\x02\x02folder",
+        try reply(arena, 7, ghost, list, .rows),
+    );
+    // Tab takes a suggestion. An answer without rows says it too.
+    try testing.expectEqualStrings("s\t7\t file\tmenu\tpt", try reply(arena, 7, ghost, .{}, .rows_tab));
+    // What Tab adds comes right after the letters.
+    try testing.expectEqualStrings("s\t7\t file\tmenu\tpw ", try reply(arena, 7, ghost, .{}, .{ .rows_word = " " }));
+    // No rows: the line ends after the format.
+    try testing.expectEqualStrings("s\t7\t file\tmenu\tp", try reply(arena, 7, ghost, .{}, .rows));
+    try testing.expectEqualStrings("s\t7\t\t\t", try reply(arena, 7, .{}, .{}, .old));
 }

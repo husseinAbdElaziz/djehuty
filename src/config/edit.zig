@@ -1,8 +1,11 @@
 //! Changes one key in the config text and keeps the rest as it was, comments too.
 
 const std = @import("std");
+const testing = std.testing;
 const Allocator = std.mem.Allocator;
 const config = @import("../config.zig");
+const line_mod = @import("line.zig");
+const Line = line_mod.Line;
 
 /// True when the value is safe to write without quotes.
 fn isPlain(value: []const u8) bool {
@@ -49,7 +52,7 @@ fn keyLine(gpa: Allocator, indent: usize, key: []const u8, value: ?[]const u8) A
 const Doc = struct {
     lines: std.ArrayList([]const u8) = .empty,
     /// Same length as `lines`. Null for empty lines, comments and lines we can't read.
-    parsed: std.ArrayList(?config.Line) = .empty,
+    parsed: std.ArrayList(?Line) = .empty,
     parts: std.ArrayList([]const u8) = .empty,
 
     fn init(arena: Allocator, text: []const u8, dotted: []const u8) Allocator.Error!Doc {
@@ -57,7 +60,7 @@ const Doc = struct {
         var lines = std.mem.splitScalar(u8, text, '\n');
         while (lines.next()) |line| {
             try doc.lines.append(arena, line);
-            try doc.parsed.append(arena, config.splitLine(line) catch null);
+            try doc.parsed.append(arena, line_mod.splitLine(line) catch null);
         }
         var parts = std.mem.splitScalar(u8, dotted, '.');
         while (parts.next()) |part| try doc.parts.append(arena, part);
@@ -76,7 +79,7 @@ const Found = struct {
 };
 
 /// Walks down the file, one part of the key at a time.
-fn locate(lines: []const ?config.Line, parts: []const []const u8) Found {
+fn locate(lines: []const ?Line, parts: []const []const u8) Found {
     var lo: usize = 0;
     var hi: usize = lines.len;
     var indent: usize = 0;
@@ -122,14 +125,13 @@ pub fn getValue(arena: Allocator, text: []const u8, dotted: []const u8) Allocato
     if (found.matched != doc.parts.items.len) return null;
     const raw = doc.parsed.items[found.at].?.value;
     if (raw.len == 0) return null;
-    const value = config.parseScalar(arena, raw) catch |err| switch (err) {
+    const value = line_mod.parseScalar(arena, raw) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.BadValue => return raw,
     };
     return value.text;
 }
 
-/// Returns the new text. Comments and order stay the same.
 pub fn setValue(gpa: Allocator, text: []const u8, dotted: []const u8, value: []const u8) Allocator.Error![]u8 {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
@@ -186,4 +188,67 @@ pub fn setValue(gpa: Allocator, text: []const u8, dotted: []const u8, value: []c
     }
     if (out.items.len == 0 or out.items[out.items.len - 1] != '\n') try out.append(gpa, '\n');
     return out.toOwnedSlice(gpa);
+}
+
+test "setValue replaces, inserts and appends" {
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // Replace a top level key. The comment above it stays.
+    const a = try setValue(gpa, config.default_text, "provider", "anthropic");
+    defer gpa.free(a);
+    try testing.expect(std.mem.indexOf(u8, a, "provider: anthropic\n") != null);
+    try testing.expect(std.mem.indexOf(u8, a, "provider: apple") == null);
+    try testing.expect(std.mem.indexOf(u8, a, "# Which provider answers") != null);
+
+    // Replace inside a section, without adding quotes.
+    const b = try setValue(gpa, a, "suggest.debounce_ms", "200");
+    defer gpa.free(b);
+    try testing.expectEqualStrings("200", (try getValue(arena, b, "suggest.debounce_ms")).?);
+
+    // A comment after the value stays too.
+    const noted = try setValue(gpa, "provider: apple  # my laptop\nsuggest:\n  ai: \"yes # no\" # why\n", "provider", "openai");
+    defer gpa.free(noted);
+    try testing.expectEqualStrings("provider: openai  # my laptop\nsuggest:\n  ai: \"yes # no\" # why\n", noted);
+    const noted2 = try setValue(gpa, noted, "suggest.ai", "false");
+    defer gpa.free(noted2);
+    try testing.expectEqualStrings("provider: openai  # my laptop\nsuggest:\n  ai: false # why\n", noted2);
+
+    // A comment that touches the old value must not end up inside the new one.
+    const glued = try setValue(gpa, "provider: # todo\nsuggest:\n  ai: \"yes\"#x\n", "provider", "openai");
+    defer gpa.free(glued);
+    const glued2 = try setValue(gpa, glued, "suggest.ai", "false");
+    defer gpa.free(glued2);
+    try testing.expectEqualStrings("provider: openai # todo\nsuggest:\n  ai: false #x\n", glued2);
+    try testing.expectEqualStrings("openai", (try getValue(arena, glued2, "provider")).?);
+
+    const c = try setValue(gpa, b, "providers.anthropic.model", "claude-haiku-5-5");
+    defer gpa.free(c);
+    try testing.expectEqualStrings("claude-haiku-5-5", (try getValue(arena, c, "providers.anthropic.model")).?);
+
+    const d = try setValue(gpa, c, "providers.anthropic.effort", "medium");
+    defer gpa.free(d);
+
+    var diag: config.Diag = .{};
+    const cfg = try config.parse(arena, d, &diag);
+    try testing.expectEqualStrings("anthropic", cfg.provider);
+    try testing.expectEqual(@as(u32, 200), cfg.debounce_ms);
+    try testing.expectEqualStrings("claude-haiku-5-5", cfg.active().?.model);
+    try testing.expectEqualStrings("medium", cfg.active().?.effort);
+}
+
+test "setValue on an empty file" {
+    const gpa = testing.allocator;
+    const a = try setValue(gpa, "", "provider", "openai");
+    defer gpa.free(a);
+    try testing.expectEqualStrings("provider: openai\n", a);
+    const b = try setValue(gpa, "suggest:\n  ai: true\n", "provider", "openai");
+    defer gpa.free(b);
+    try testing.expectEqualStrings("provider: openai\nsuggest:\n  ai: true\n", b);
+    // A new provider goes under the existing "providers", with the same indent.
+    const c = try setValue(gpa, "providers:\n    a:\n        model: m\n# end\n", "providers.b.model", "it's \"x\"");
+    defer gpa.free(c);
+    try testing.expectEqualStrings("providers:\n    a:\n        model: m\n    b:\n      model: \"it's \\\"x\\\"\"\n# end\n", c);
 }

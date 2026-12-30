@@ -1,5 +1,5 @@
 //! Draws the grey text after the cursor and the menu under it.
-//! Looks the same as `_dj_render` in shell/djehuty.zsh.
+//! Looks the same as `_dj_render` in shell/zsh/menu.zsh.
 //!
 //! One row:   ▌▸ src/        folder ▐
 //!            | |  |           |     +- scroll bar
@@ -8,8 +8,10 @@
 //!            mark of the picked row
 
 const std = @import("std");
+const testing = std.testing;
 const Writer = std.Io.Writer;
-const State = @import("state.zig").State;
+const state = @import("state.zig");
+const State = state.State;
 
 /// bash uses this function too, so we agree on how wide a letter is.
 extern fn wcwidth(c_int) c_int;
@@ -258,7 +260,6 @@ fn drawRow(w: *Writer, s: *const State, theme: *const Theme, box: Box, i: usize)
     try w.writeAll(pic);
     try w.writeAll(" ");
 
-    // The part you typed has its own color.
     const mark = @min(typedPart(s, row.kind, row.label), row.label.len);
     if (mark > 0) {
         try w.writeAll("\x1b[1m");
@@ -283,4 +284,118 @@ fn typedPart(s: *const State, kind: u8, label: []const u8) usize {
     if (tail.len > 0 and std.ascii.startsWithIgnoreCase(label, tail)) return tail.len;
     if (kind == 'h' and std.mem.startsWith(u8, label, s.line())) return s.line_len;
     return 0;
+}
+
+test "nothing from the socket can drive the terminal" {
+    const s = try testing.allocator.create(State);
+    defer testing.allocator.destroy(s);
+    s.* = .{};
+    s.typed("x");
+    try testing.expect(try state.testAnswer(s, "\x1b[31mred\\n\x07two\thistory\tp\t0\tF\x02a\x1bb\x02l\x1b]0;x\x07\x02d\x9b1"));
+    var buf: [4096]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try draw(&w, s, &.{}, .{ .cols = 80, .lines = 24, .col = 3, .used = 1 });
+    const out = w.buffered();
+    try testing.expect(std.mem.indexOf(u8, out, "\x1b[31m") == null);
+    try testing.expect(std.mem.indexOfAny(u8, out, "\x07\x9b") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "\x1b]") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "red↵two") != null);
+}
+
+test "any bytes from the socket, any line and any screen are safe" {
+    const s = try testing.allocator.create(State);
+    defer testing.allocator.destroy(s);
+    s.* = .{};
+    var random_state: std.Random.DefaultPrng = .init(7);
+    const random = random_state.random();
+    const parts = [_][]const u8{ "\t", "\x02", "\\", "\\t", "\\n", "s", "a", "p", "j", "2", "99999999999999999999", "é", "日本", "\xe6", "\xff", "/", " ", "ch", "git ", "\x1b", "" };
+    var line: [state.max_line]u8 = undefined;
+    var msg: [4096]u8 = undefined;
+    const draw_buf = try testing.allocator.alloc(u8, 128 * 1024);
+    defer testing.allocator.free(draw_buf);
+    for (0..20_000) |_| {
+        switch (random.uintLessThan(u8, 8)) {
+            0, 1, 2 => {
+                // Add letters, delete some, or use another line.
+                var len = if (random.boolean()) s.line_len else random.uintAtMost(usize, s.line_len);
+                @memcpy(line[0..len], s.line()[0..len]);
+                for (0..random.uintLessThan(usize, 4)) |_| {
+                    const part = parts[random.uintLessThan(usize, parts.len)];
+                    if (len + part.len > line.len) break;
+                    @memcpy(line[len..][0..part.len], part);
+                    len += part.len;
+                }
+                if (!s.isFor(line[0..len])) s.typed(line[0..len]);
+            },
+            3, 4 => {
+                var w: std.Io.Writer = .fixed(&msg);
+                try w.print("{s}\t{d}\t", .{ if (random.boolean()) "s" else "a", s.seq });
+                if (random.boolean()) try w.print("x\thistory\tp\t{d}\t", .{random.uintAtMost(usize, s.line_len + 1)});
+                for (0..random.uintLessThan(usize, 200)) |_| try w.writeAll(parts[random.uintLessThan(usize, parts.len)]);
+                _ = s.answer(w.buffered());
+            },
+            5 => s.down(),
+            6 => _ = if (random.boolean()) s.takeRow() else s.takeWord(),
+            else => if (random.uintLessThan(u8, 9) == 0) s.newPrompt() else {
+                _ = s.up();
+            },
+        }
+        var w: std.Io.Writer = .fixed(draw_buf);
+        const screen: Screen = .{
+            .cols = random.uintAtMost(usize, 120) + 1,
+            .lines = random.uintAtMost(usize, 40) + 1,
+            .col = random.uintAtMost(usize, 130),
+            .used = random.uintAtMost(usize, 50),
+        };
+        try draw(&w, s, &.{ .rows = random.uintAtMost(usize, 20) }, screen);
+        try testing.expect(std.unicode.utf8ValidateSlice(w.buffered()));
+        try testing.expect(s.tok <= s.line_len);
+    }
+}
+
+test "every row of the box is as wide as the others" {
+    const s = try testing.allocator.create(State);
+    defer testing.allocator.destroy(s);
+    s.* = .{};
+    s.typed("ls ");
+    try testing.expect(try state.testAnswer(s, "\t\tp\t0\tF\x02short\x02\x02file\tF\x02" ++ "a-very-long-name-that-is-wider-than-the-column-can-ever-be-in-the-box" ++ "\x02\x02a long text that does not fit in a small window"));
+    var buf: [8192]u8 = undefined;
+    for (1..100) |cols| {
+        s.min_name = 0;
+        s.min_desc = 0;
+        var w: std.Io.Writer = .fixed(&buf);
+        try draw(&w, s, &.{}, .{ .cols = cols, .lines = 24, .col = 5 % cols, .used = 1 });
+        var rows = std.mem.splitSequence(u8, w.buffered(), "\r\n");
+        _ = rows.first();
+        var width: ?usize = null;
+        while (rows.next()) |row| {
+            // Without the colors. The indent is a cursor move, so it isn't counted.
+            var plain: [2048]u8 = undefined;
+            var n: usize = 0;
+            var i: usize = 0;
+            const end = std.mem.indexOf(u8, row, "\x1b[0m").?;
+            while (i < end) {
+                if (row[i] == 0x1b) {
+                    while (!std.ascii.isAlphabetic(row[i])) i += 1;
+                } else {
+                    plain[n] = row[i];
+                    n += 1;
+                }
+                i += 1;
+            }
+            const got = cells(plain[0..n]);
+            try testing.expect(got < cols);
+            if (width) |first| try testing.expectEqual(first, got) else width = got;
+        }
+    }
+}
+
+test "colors are written like in zsh" {
+    try testing.expectEqual(Color{ .table = 236 }, Color.parse("236"));
+    try testing.expectEqual(Color{ .table = 1 }, Color.parse("red"));
+    try testing.expectEqual(Color{ .rgb = .{ 255, 136, 0 } }, Color.parse("#ff8800"));
+    try testing.expectEqual(Color.none, Color.parse("what"));
+    const look: Look = .parse("fg=244,underline");
+    try testing.expectEqual(Color{ .table = 244 }, look.fg);
+    try testing.expect(look.underline and !look.bold);
 }

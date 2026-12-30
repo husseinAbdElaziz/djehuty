@@ -89,7 +89,6 @@ pub const List = struct {
 
     pub fn add(self: *List, item: Item) Allocator.Error!void {
         if (self.full()) return;
-        // Skip duplicates.
         for (self.items.items) |it| {
             if (std.mem.eql(u8, it.text, item.text)) return;
         }

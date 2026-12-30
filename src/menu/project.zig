@@ -1,14 +1,15 @@
 //! Names from files around the user: ssh hosts, make targets, package.json scripts.
 
 const std = @import("std");
-const Io = std.Io;
+const testing = std.testing;
 const Allocator = std.mem.Allocator;
 const base = @import("base.zig");
 const List = base.List;
 const Sources = base.Sources;
-const extends = base.extends;
 const isSafe = @import("shell_words.zig").isSafe;
 const sanitize = @import("../sanitize.zig");
+const Fixture = @import("fixture.zig").Fixture;
+const expectTexts = @import("fixture.zig").expectTexts;
 
 pub fn addSshHosts(list: *List, src: Sources, partial: []const u8) Allocator.Error!void {
     const arena = list.arena;
@@ -59,4 +60,37 @@ pub fn addScripts(list: *List, src: Sources, partial: []const u8) Allocator.Erro
         const body = if (kv.value_ptr.* == .string) kv.value_ptr.string else "";
         try list.add(.{ .kind = .script, .text = name, .desc = sanitize.cut(body, 60) });
     }
+}
+
+test "ssh hosts and make targets" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.write(".ssh/config", "Host prod-db staging\n  HostName 10.0.0.1\nHost *.corp\n  User x\nhost=bastion\n");
+    try f.write("Makefile", "CC := gcc\n.PHONY: all\nall: build\nbuild:\n\tgcc x.c\n%.o: %.c\n\tcc\ntest: build\n");
+    try expectTexts(try f.menu("ssh "), &.{ "prod-db", "staging", "bastion" });
+    try expectTexts(try f.menu("ssh pr"), &.{"prod-db"});
+    try expectTexts(try f.menu("make "), &.{ "all", "build", "test" });
+}
+
+test "package.json scripts" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.write("package.json", "{\"scripts\":{\"build\":\"tsc -p .\",\"bad name\":\"x\",\"test\":\"vitest\"}}");
+    const m = try f.menu("npm run ");
+    try testing.expectEqualStrings("build", m.items[0].text);
+    try testing.expectEqualStrings("tsc -p .", m.items[0].desc);
+    try testing.expectEqualStrings("test", m.items[1].text);
+    for (m.items) |it| try testing.expect(!std.mem.eql(u8, it.text, "bad name"));
+    // After "run" only a script fits.
+    try testing.expect(m.exact and !m.open);
+    // "yarn build" runs a script too, but "yarn add" is yarn's own. We don't know all of those.
+    const short = try f.menu("yarn ");
+    try testing.expect(!short.exact and short.open);
+
+    // bun runs a file too, so the files stay.
+    try f.write("index.ts", "");
+    try expectTexts(try f.menu("bun in"), &.{ "install", "index.ts" });
+    const run = try f.menu("bun run ");
+    try testing.expect(!run.exact and run.open);
+    try expectTexts(try f.menu("bun run in"), &.{"index.ts"});
 }

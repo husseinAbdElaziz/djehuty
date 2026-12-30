@@ -1,6 +1,7 @@
 //! Reads the terminal screen, so `explain` sees what the last command printed.
 
 const std = @import("std");
+const testing = std.testing;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const EnvMap = std.process.Environ.Map;
@@ -57,7 +58,6 @@ fn capture(arena: Allocator, io: Io, argv: []const []const u8) ![]const u8 {
         try text.appendSlice(arena, piece);
         r.toss(piece.len);
         if (text.items.len > 2 * keep) {
-            // Too much, keep only the end.
             std.mem.copyForwards(u8, text.items[0..keep], text.items[text.items.len - keep ..]);
             text.shrinkRetainingCapacity(keep);
         }
@@ -100,10 +100,9 @@ fn lastLine(text: []const u8) []const u8 {
     return std.mem.trim(u8, text[start..], " \t\r");
 }
 
-/// A prompt of two lines has its top line above the command, and again above "explain".
-/// The second one is the last line of `out`, and it must not go to the model.
-/// We only cut a line that names the folder, because a command that failed twice
-/// also ends with the same line both times.
+/// A prompt of two lines shows its top line again above "explain", as the last line of `out`.
+/// It must not go to the model. We only cut it when it names the folder, because a command
+/// that failed twice also ends with the same line both times.
 fn withoutPromptTop(out: []const u8, above_cmd: []const u8, folder: []const u8) []const u8 {
     const last = lastLine(out);
     if (last.len == 0 or !std.mem.eql(u8, last, above_cmd)) return out;
@@ -112,4 +111,65 @@ fn withoutPromptTop(out: []const u8, above_cmd: []const u8, folder: []const u8) 
     if (!names_folder) return out;
     const start = if (std.mem.lastIndexOfScalar(u8, out, '\n')) |nl| nl else 0;
     return std.mem.trim(u8, out[0..start], "\r\n");
+}
+
+test "cut: the output of the last command" {
+    const text =
+        \\~/work main > ls
+        \\a.txt
+        \\~/work main > make test
+        \\cc -o app main.c
+        \\main.c:3: error: unknown type
+        \\~/work main > djehuty explain
+        \\
+    ;
+    try testing.expectEqualStrings("cc -o app main.c\nmain.c:3: error: unknown type", cut(text, "make test", ""));
+}
+
+test "cut: the last run wins" {
+    const text = "$ make\nfirst\n$ make\nsecond\n$ djehuty explain\n";
+    try testing.expectEqualStrings("second", cut(text, "make", ""));
+}
+
+test "cut: an output line with the command in it is not the command line" {
+    const text = "% foo\nzsh: command not found: foo\n% djehuty explain";
+    try testing.expectEqualStrings("zsh: command not found: foo", cut(text, "foo", ""));
+}
+
+test "cut: text right of the command, like a clock" {
+    const text = "> make      12:01\nboom\n> djehuty explain      12:02\n";
+    try testing.expectEqualStrings("boom", cut(text, "make", ""));
+}
+
+test "cut: only the first line of a long command is looked for" {
+    const text = "$ cat <<E\n> hi\n> E\nhi\n$ explain\n";
+    try testing.expectEqualStrings("> hi\n> E\nhi", cut(text, "cat <<E\nhi\nE", ""));
+}
+
+test "cut: nothing when the command isn't on the screen" {
+    try testing.expectEqualStrings("", cut("$ ls\na\n$ djehuty explain\n", "make", ""));
+    try testing.expectEqualStrings("", cut("$ djehuty explain\n", "make", ""));
+    try testing.expectEqualStrings("", cut("", "make", ""));
+    try testing.expectEqualStrings("", cut("$ make\nboom\n$ explain\n", "", ""));
+    // The prompt changed, so we can't be sure which line is the command.
+    try testing.expectEqualStrings("", cut("[0] make\nboom\n[2] djehuty explain\n", "make", ""));
+}
+
+test "cut: the top line of a two-line prompt is not sent" {
+    const text =
+        \\~/Work/secret-proj on main
+        \\> make
+        \\boom
+        \\
+        \\~/Work/secret-proj on main
+        \\> djehuty explain
+        \\
+    ;
+    try testing.expectEqualStrings("boom", cut(text, "make", "secret-proj"));
+    // Without "~" the name of the folder tells us.
+    const named = "[secret-proj main]\n> make\nboom\n[secret-proj main]\n> djehuty explain\n";
+    try testing.expectEqualStrings("boom", cut(named, "make", "secret-proj"));
+    // A command that failed twice ends with the same line, and that line is output.
+    const twice = "$ make\nError 2\n$ make\nError 2\n$ djehuty explain\n";
+    try testing.expectEqualStrings("Error 2", cut(twice, "make", "proj"));
 }

@@ -1,14 +1,18 @@
 #!/bin/sh
 # Compile the C# part of the PowerShell plugin. "zig build" runs this for Windows.
 #
-#   scripts/predictor.sh helper/powershell/predictor.cs predictor.dll
+#   scripts/predictor.sh predictor.dll helper/powershell/*.cs
 #
 # PowerShell has a compiler inside, so we need no other tool. It must be 7.4.0, the
 # oldest one that djehuty supports. A DLL from a newer one doesn't load there.
 # The first time this downloads up to 110 MB into .zig-cache.
 set -eu
 
-export SOURCE="$1" OUT="$2"
+export OUT="$1"
+shift
+# One file per line.
+SOURCES=$(printf '%s\n' "$@")
+export SOURCES
 version=7.4.0
 
 # The checksums are from hashes.sha256 in the PowerShell release.
@@ -56,6 +60,6 @@ rm -f "$OUT"
 HOME=$tmp POWERSHELL_TELEMETRY_OPTOUT=1 POWERSHELL_UPDATECHECK=Off DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 \
   "$dir/pwsh" -NoLogo -NoProfile -NonInteractive -Command '
     $ErrorActionPreference = "Stop"
-    Add-Type -TypeDefinition (Get-Content -Raw -LiteralPath $env:SOURCE) -OutputType Library `
+    Add-Type -LiteralPath ($env:SOURCES -split "`n") -OutputType Library `
       -OutputAssembly ([IO.Path]::GetFullPath($env:OUT)) -CompilerOptions "-optimize+"
   ' </dev/null

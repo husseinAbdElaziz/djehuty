@@ -1,10 +1,15 @@
 //! The grey text and the menu for the current line, in bash.
-//! Same rules as in shell/djehuty.zsh.
+//! Same rules as in shell/zsh/.
 //!
 //! This runs inside the user's shell, so it doesn't allocate. All the memory is in here.
 
 const std = @import("std");
-const sanitize = @import("../sanitize.zig");
+const testing = std.testing;
+const counts = @import("counts.zig");
+const Source = counts.Source;
+const rest = @import("rest.zig");
+const Rest = rest.Rest;
+const clean = rest.clean;
 const wire = @import("../wire.zig");
 
 /// Longer lines aren't worth a request.
@@ -22,9 +27,6 @@ pub const Row = struct {
     desc: []const u8,
 };
 
-/// Where a text came from, for `djehuty stats`.
-pub const Source = enum { history, reuse, next, spec, smart, menu, list, ai };
-
 /// Removes `drop` bytes from the end of the line, then adds `text`.
 pub const Edit = struct { drop: usize, text: []const u8, space: bool = false };
 
@@ -41,14 +43,10 @@ pub const State = struct {
     /// Goes up with each request, so we can tell which answers are old.
     seq: u64 = 0,
 
-    ghost_buf: [4096]u8 = undefined,
-    ghost_from: usize = 0,
-    ghost_to: usize = 0,
+    ghost_rest: Rest = .{},
     source: Source = .history,
     /// What Tab adds: the rest of the word, from the daemon.
-    next_buf: [4096]u8 = undefined,
-    next_from: usize = 0,
-    next_to: usize = 0,
+    next_rest: Rest = .{},
 
     rows: [max_rows]Row = undefined,
     n_rows: usize = 0,
@@ -66,24 +64,21 @@ pub const State = struct {
     /// Hash of the line before that word.
     head: u64 = 0,
 
-    shown: [n_sources]u32 = @splat(0),
-    took: [n_sources]u32 = @splat(0),
+    counts: counts.Counts = .{},
 
     /// The text of the rows.
     store: [2 * wire.max_line]u8 = undefined,
-
-    const n_sources = std.enums.values(Source).len;
 
     pub fn line(self: *const State) []const u8 {
         return self.line_buf[0..self.line_len];
     }
 
     pub fn ghost(self: *const State) []const u8 {
-        return self.ghost_buf[self.ghost_from..self.ghost_to];
+        return self.ghost_rest.text();
     }
 
     pub fn next(self: *const State) []const u8 {
-        return self.next_buf[self.next_from..self.next_to];
+        return self.next_rest.text();
     }
 
     pub fn list(self: *const State) []const Row {
@@ -108,9 +103,8 @@ pub const State = struct {
 
     pub fn clear(self: *State) void {
         self.clearList();
-        self.ghost_from = 0;
-        self.ghost_to = 0;
-        self.next_to = self.next_from;
+        self.ghost_rest.clear();
+        self.next_rest.clear();
     }
 
     /// For a new command line, or when the cursor leaves the end of this one.
@@ -124,8 +118,7 @@ pub const State = struct {
     pub fn newPrompt(self: *State) void {
         self.forget();
         self.hidden = false;
-        self.shown = @splat(0);
-        self.took = @splat(0);
+        self.counts = .{};
         self.min_name = 0;
         self.min_desc = 0;
         self.head = 0;
@@ -153,20 +146,16 @@ pub const State = struct {
             self.sel = 0;
         } else self.clearList();
 
-        if (more != null and std.mem.startsWith(u8, self.ghost(), more.?)) {
-            // The user types what the grey text says.
-            self.ghost_from += more.?.len;
-        } else self.ghost_to = self.ghost_from;
-        if (more != null and self.ghost().len > 0 and std.mem.startsWith(u8, self.next(), more.?)) {
-            self.next_from += more.?.len;
-        } else self.next_to = self.next_from;
+        // Keep them when the user types what the grey text says.
+        if (more) |letters| self.ghost_rest.typed(letters) else self.ghost_rest.clear();
+        if (more != null and self.ghost().len > 0) self.next_rest.typed(more.?) else self.next_rest.clear();
 
         @memcpy(self.line_buf[0..now.len], now);
         self.line_len = now.len;
         self.known = true;
         self.seq += 1;
         // The line is empty again, so the letters we added are gone too.
-        if (now.len == 0) self.took = @splat(0);
+        if (now.len == 0) self.counts.took = @splat(0);
     }
 
     fn filter(self: *State, start: []const u8) void {
@@ -196,7 +185,7 @@ pub const State = struct {
             // A late model answer must not replace text that's already there.
             if (self.ghost().len > 0) return false;
             self.setGhost(new_ghost, .ai);
-            self.setNext(fields.next() orelse "");
+            self.next_rest.set(fields.next() orelse "");
             return self.ghost().len > 0;
         }
         if (!std.mem.eql(u8, op, "s")) return false;
@@ -207,7 +196,7 @@ pub const State = struct {
         self.clearList();
         const format = fields.next() orelse "";
         self.tab = if (std.mem.startsWith(u8, format, "pw")) .word else if (std.mem.eql(u8, format, "pt")) .suggest else .shell;
-        if (new_ghost.len > 0 or self.ghost().len == 0) self.setNext(if (self.tab == .word) format[2..] else "");
+        if (new_ghost.len > 0 or self.ghost().len == 0) self.next_rest.set(if (self.tab == .word) format[2..] else "");
         // We only read the format with one field per row.
         if (!std.mem.startsWith(u8, format, "p") or !self.menu_on or self.hidden) return true;
         const tok = std.fmt.parseInt(usize, fields.next() orelse return true, 10) catch return true;
@@ -239,23 +228,9 @@ pub const State = struct {
     }
 
     fn setGhost(self: *State, field: []const u8, source: Source) void {
-        var fba: std.heap.FixedBufferAllocator = .init(&self.ghost_buf);
-        const text = clean(fba.allocator(), field) orelse "";
-        self.ghost_from = 0;
-        self.ghost_to = text.len;
-        // `text` can be a part of this buffer.
-        std.mem.copyForwards(u8, self.ghost_buf[0..text.len], text);
+        self.ghost_rest.set(field);
         self.source = source;
-        if (text.len > 0) self.shown[@backingInt(source)] = 1;
-    }
-
-    fn setNext(self: *State, field: []const u8) void {
-        var fba: std.heap.FixedBufferAllocator = .init(&self.next_buf);
-        const text = clean(fba.allocator(), field) orelse "";
-        self.next_from = 0;
-        self.next_to = text.len;
-        // `text` can be a part of this buffer.
-        std.mem.copyForwards(u8, self.next_buf[0..text.len], text);
+        if (self.ghost().len > 0) self.counts.show(source);
     }
 
     pub fn down(self: *State) void {
@@ -274,7 +249,7 @@ pub const State = struct {
         if (self.n_rows == 0) return null;
         const text = self.rows[if (self.sel > 0) self.sel - 1 else 0].text;
         const drop = @min(self.tok, self.line_len);
-        if (text.len > drop) self.count(.list, text[drop..]);
+        if (text.len > drop) self.counts.take(.list, text[drop..]);
         // No space after a folder or "--flag=", because more text comes right after it.
         return .{ .drop = drop, .text = text, .space = !std.mem.endsWith(u8, text, "/") and !std.mem.endsWith(u8, text, "=") };
     }
@@ -287,7 +262,7 @@ pub const State = struct {
             .word => {
                 if (self.hidden) return null;
                 if (self.next().len == 0) return self.takeWord();
-                self.count(if (self.ghost().len > 0) self.source else .list, std.mem.trimEnd(u8, self.next(), " "));
+                self.counts.take(if (self.ghost().len > 0) self.source else .list, std.mem.trimEnd(u8, self.next(), " "));
                 return .{ .drop = 0, .text = self.next() };
             },
             .suggest => {},
@@ -312,7 +287,7 @@ pub const State = struct {
 
     pub fn takeGhost(self: *State) ?Edit {
         if (self.ghost().len == 0) return null;
-        self.count(self.source, self.ghost());
+        self.counts.take(self.source, self.ghost());
         return .{ .drop = 0, .text = self.ghost() };
     }
 
@@ -321,31 +296,189 @@ pub const State = struct {
         if (all.len == 0) return null;
         const from = std.mem.indexOfNone(u8, all, " \t\n") orelse 0;
         const to = std.mem.indexOfAnyPos(u8, all, from, " \t\n") orelse all.len;
-        self.count(self.source, all[0..to]);
+        self.counts.take(self.source, all[0..to]);
         return .{ .drop = 0, .text = all[0..to] };
     }
 
-    /// Counts letters the user didn't have to type. We only keep the number.
-    fn count(self: *State, source: Source, text: []const u8) void {
-        self.took[@backingInt(source)] +|= @intCast(std.unicode.utf8CountCodepoints(text) catch text.len);
-    }
-
-    /// Writes the counts, like "history:1:12,list:0:4", and resets them.
+    /// Writes the counts and resets them.
     pub fn takeCounts(self: *State, out: *std.Io.Writer) std.Io.Writer.Error!void {
-        defer {
-            self.shown = @splat(0);
-            self.took = @splat(0);
-        }
-        var first = true;
-        for (std.enums.values(Source), self.shown, self.took) |source, shown, took| {
-            if (shown + took == 0) continue;
-            try out.print("{s}{s}:{d}:{d}", .{ if (first) "" else ",", @tagName(source), shown, took });
-            first = false;
-        }
+        defer self.counts = .{};
+        try self.counts.write(out);
     }
 };
 
-/// Undoes the escapes and drops control characters. Null when there's no room left.
-fn clean(gpa: std.mem.Allocator, field: []const u8) ?[]const u8 {
-    return sanitize.inPlace(wire.unescape(gpa, field) catch return null);
+/// For the tests: the daemon's answer for the current line.
+pub fn testAnswer(s: *State, comptime fields: []const u8) !bool {
+    var buf: [1024]u8 = undefined;
+    return s.answer(try std.fmt.bufPrint(&buf, "s\t{d}\t" ++ fields, .{s.seq}));
+}
+
+const git_ch = "eckout\tspec\tp\t2\ts\x02checkout\x02\x02Switch branches\ts\x02cherry-pick\x02\x02Apply commits";
+
+fn typedGitCh(s: *State) !void {
+    s.* = .{};
+    s.typed("git ch");
+    try testing.expect(try testAnswer(s, git_ch));
+}
+
+test "an answer gives the grey text and the rows" {
+    const s = try testing.allocator.create(State);
+    defer testing.allocator.destroy(s);
+    try typedGitCh(s);
+    try testing.expectEqualStrings("eckout", s.ghost());
+    try testing.expectEqual(2, s.list().len);
+    try testing.expectEqualStrings("cherry-pick", s.list()[1].text);
+    try testing.expectEqualStrings("cherry-pick", s.list()[1].label);
+    try testing.expectEqualStrings("Apply commits", s.list()[1].desc);
+    try testing.expectEqualStrings("ch", s.word());
+}
+
+test "an old answer is dropped" {
+    const s = try testing.allocator.create(State);
+    defer testing.allocator.destroy(s);
+    try typedGitCh(s);
+    s.typed("git che");
+    var buf: [64]u8 = undefined;
+    try testing.expect(!s.answer(try std.fmt.bufPrint(&buf, "s\t{d}\told\thistory\tp", .{s.seq - 1})));
+    try testing.expectEqualStrings("ckout", s.ghost());
+}
+
+test "typing on keeps what still fits" {
+    const s = try testing.allocator.create(State);
+    defer testing.allocator.destroy(s);
+    try typedGitCh(s);
+    s.typed("git chec");
+    try testing.expectEqualStrings("kout", s.ghost());
+    try testing.expectEqual(1, s.list().len);
+    try testing.expectEqualStrings("chec", s.word());
+
+    // A different letter than the grey text.
+    try typedGitCh(s);
+    s.typed("git cher");
+    try testing.expectEqualStrings("", s.ghost());
+    try testing.expectEqualStrings("cherry-pick", s.list()[0].text);
+
+    // Delete a letter and the rows stay. Start a new word and they go.
+    s.typed("git c");
+    try testing.expectEqual(1, s.list().len);
+    s.typed("git c ");
+    try testing.expectEqual(0, s.list().len);
+}
+
+test "taking a row replaces the word, and a folder gets no space" {
+    const s = try testing.allocator.create(State);
+    defer testing.allocator.destroy(s);
+    try typedGitCh(s);
+    // Down goes around, and Up from the first row goes back to typing.
+    s.down();
+    s.down();
+    const edit = s.takeRow().?;
+    try testing.expectEqual(2, edit.drop);
+    try testing.expectEqualStrings("cherry-pick", edit.text);
+    try testing.expect(edit.space);
+    s.down();
+    try testing.expectEqual(1, s.sel);
+    try testing.expect(s.up());
+    try testing.expect(!s.up());
+
+    s.typed("ls s");
+    try testing.expect(try testAnswer(s, "\t\tp\t1\td\x02src/\x02\x02folder"));
+    try testing.expect(!s.takeRow().?.space);
+}
+
+test "Tab only takes a picked row, unless the setting says more" {
+    const s = try testing.allocator.create(State);
+    defer testing.allocator.destroy(s);
+    s.* = .{};
+    const rows = "\tpt\t3\th\x02claude init\x02\x02history\tc\x02claude\x02\x02";
+    s.typed("cla");
+    try testing.expect(try testAnswer(s, "ude\thistory\tp\t3\th\x02claude init\x02\x02history"));
+    try testing.expectEqual(null, s.takeTab());
+    s.down();
+    try testing.expectEqualStrings("claude init", s.takeTab().?.text);
+
+    s.typed("clau");
+    s.typed("cla");
+    // The second row says the same as the grey text, so it adds the space.
+    try testing.expect(try testAnswer(s, "ude\thistory" ++ rows));
+    const same = s.takeTab().?;
+    try testing.expectEqualStrings("claude", same.text);
+    try testing.expect(same.space);
+
+    s.typed("clau");
+    s.typed("cla");
+    try testing.expect(try testAnswer(s, "ng -v\thistory" ++ rows));
+    const grey = s.takeTab().?;
+    try testing.expectEqualStrings("ng -v", grey.text);
+    try testing.expectEqual(0, grey.drop);
+    s.down();
+    try testing.expectEqualStrings("claude init", s.takeTab().?.text);
+    // After Esc, Tab is for bash.
+    s.hidden = true;
+    s.clearList();
+    try testing.expectEqual(null, s.takeTab());
+    s.hidden = false;
+
+    s.typed("clau");
+    s.typed("cla");
+    try testing.expect(try testAnswer(s, "\t" ++ rows));
+    try testing.expectEqualStrings("claude init", s.takeTab().?.text);
+}
+
+test "a word of the grey text" {
+    const s = try testing.allocator.create(State);
+    defer testing.allocator.destroy(s);
+    s.* = .{};
+    s.typed("git");
+    try testing.expect(try testAnswer(s, " commit -m x\thistory\tp"));
+    try testing.expectEqualStrings(" commit", s.takeWord().?.text);
+    try testing.expectEqualStrings(" commit -m x", s.takeGhost().?.text);
+
+    var buf: [100]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try s.takeCounts(&w);
+    try testing.expectEqualStrings("history:1:19", w.buffered());
+}
+
+test "text of the model does not replace grey text, and Esc keeps the list away" {
+    const s = try testing.allocator.create(State);
+    defer testing.allocator.destroy(s);
+    try typedGitCh(s);
+    var buf: [64]u8 = undefined;
+    try testing.expect(!s.answer(try std.fmt.bufPrint(&buf, "a\t{d}\tmodel", .{s.seq})));
+    s.typed("git x");
+    try testing.expect(s.answer(try std.fmt.bufPrint(&buf, "a\t{d}\tmodel", .{s.seq})));
+    try testing.expectEqualStrings("model", s.ghost());
+
+    s.hidden = true;
+    try testing.expect(try testAnswer(s, git_ch));
+    try testing.expectEqual(0, s.list().len);
+    s.newPrompt();
+    try testing.expect(!s.hidden);
+}
+
+test "Tab completes the current word" {
+    const s = try testing.allocator.create(State);
+    defer testing.allocator.destroy(s);
+    s.* = .{};
+    s.typed("cl");
+    try testing.expect(try testAnswer(s, "aude init\thistory\tpwaude \t2\tc\x02clang\x02\x02"));
+    // Typing along keeps the rest of the word.
+    s.typed("cla");
+    try testing.expectEqualStrings("ude ", s.takeTab().?.text);
+    s.typed("clx");
+    try testing.expectEqual(null, s.takeTab());
+
+    // No word yet: go to the first row, and then take it.
+    s.typed("git ");
+    try testing.expect(try testAnswer(s, "\t\tpw\t0\ts\x02status\x02\x02"));
+    try testing.expect(s.tabPicks());
+    s.down();
+    try testing.expect(!s.tabPicks());
+    try testing.expectEqualStrings("status", s.takeTab().?.text);
+
+    s.typed("cla");
+    try testing.expect(try testAnswer(s, "ude\thistory\tpwude "));
+    s.hidden = true;
+    try testing.expectEqual(null, s.takeTab());
 }

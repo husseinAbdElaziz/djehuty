@@ -11,6 +11,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const history = @import("history.zig");
+const readers = @import("history/readers.zig");
 const History = history.History;
 const redact = @import("redact.zig");
 
@@ -90,7 +91,7 @@ pub fn main(init: std.process.Init) !u8 {
 
     // The commands in the order they ran, without the ones with a secret. Same as in the daemon.
     var cmds: std.ArrayList([]const u8) = .empty;
-    var reader = history.ZshReader.init(text);
+    var reader = readers.ZshReader.init(text);
     defer reader.deinit(gpa);
     while (try reader.next(gpa)) |cmd| {
         if (!History.wanted(cmd)) continue;

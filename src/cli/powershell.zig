@@ -1,14 +1,17 @@
 //! `djehuty init` on Windows: print the PowerShell plugin, or run the setup.
 
 const std = @import("std");
+const testing = std.testing;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
+const platform = @import("../platform.zig");
 const plugin = @import("../plugin.zig");
 const Shell = @import("../shell.zig").Shell;
 const windows = @import("../windows.zig");
 const config_file = @import("config_file.zig");
 const Ctx = @import("ctx.zig").Ctx;
+const settings = @import("settings.zig");
 const setup = @import("setup.zig");
 
 const old_or_missing = "PowerShell 7.4 or newer is needed. Install it: winget install Microsoft.PowerShell   Then run: djehuty init";
@@ -72,6 +75,7 @@ pub fn run(ctx: *const Ctx) !void {
     if (!shell.runs_scripts) {
         try ctx.print("\nPowerShell doesn't run scripts yet. Turn it on: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned\n", .{});
     }
+    try settings.printCloudNote(ctx);
     try ctx.print("\nDone. Config: {s}\nNext: open a new PowerShell 7 window (pwsh), then run: djehuty doctor\n", .{ctx.paths.config_file});
 }
 
@@ -123,4 +127,22 @@ fn askProfile(ctx: *const Ctx, profile: []const u8) !void {
     const text = try std.mem.concat(ctx.arena, u8, &.{ "\n# djehuty: AI help in the terminal\n", lines });
     try file.writePositionalAll(ctx.io, text, try file.length(ctx.io));
     try ctx.print("Added.\n", .{});
+}
+
+test "what PowerShell says about itself" {
+    if (!platform.is_windows) return error.SkipZigTest;
+    const new = parse("True\r\nC:\\Users\\me\\Documents\\PowerShell\\p.ps1\r\nFalse\r\n").?;
+    try testing.expectEqualStrings("C:\\Users\\me\\Documents\\PowerShell\\p.ps1", new.profile);
+    try testing.expect(!new.runs_scripts);
+    try testing.expect(parse("False\r\nC:\\p.ps1\r\nTrue\r\n") == null);
+    try testing.expect(parse("") == null);
+}
+
+test "a quote in the install path can't end the PATH line" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqualStrings("C:\\Users\\O''Brien", try doubleQuotes(arena, "C:\\Users\\O'Brien"));
+    // PowerShell reads a curly quote like a plain one.
+    try testing.expectEqualStrings("O\u{2019}\u{2019};x;\u{2018}\u{2018}", try doubleQuotes(arena, "O\u{2019};x;\u{2018}"));
 }

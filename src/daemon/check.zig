@@ -7,6 +7,7 @@
 //!   "npm run deploy" when this package.json has no such script.
 
 const std = @import("std");
+const testing = std.testing;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -16,6 +17,7 @@ const specs = @import("../specs.zig");
 const shell_words = @import("../menu/shell_words.zig");
 const platform = @import("../platform.zig");
 const inList = @import("../menu/base.zig").inList;
+const TestDir = @import("../test_dir.zig").TestDir;
 
 pub const Checker = struct {
     arena: Allocator,
@@ -157,3 +159,153 @@ const readers = [_][]const u8{
     "file",   "du", "stat", "vim", "nvim", "vi",   "nano", "code", "subl", "zed",  "rm",   "diff", "chmod",
     "source",
 };
+
+/// The test folder is the current folder and also the home folder.
+fn checkerIn(f: *TestDir) Checker {
+    return .{ .arena = f.arena.allocator(), .src = .{ .io = testing.io, .cwd = f.root, .home = f.root } };
+}
+
+fn works(c: *Checker, line: []const u8) bool {
+    return c.check().ok(line);
+}
+
+test "cd wants a folder that is here" {
+    var f = try TestDir.init();
+    defer f.deinit();
+    try f.write("src/main.zig", "x");
+    try f.write("notes.md", "x");
+    var c = checkerIn(&f);
+
+    try testing.expect(works(&c, "cd src"));
+    try testing.expect(works(&c, "cd src/"));
+    try testing.expect(works(&c, "cd ~/src"));
+    try testing.expect(!works(&c, "cd gone"));
+    try testing.expect(!works(&c, "cd ~/gone"));
+    // A file isn't a folder.
+    try testing.expect(!works(&c, "cd notes.md"));
+    // The shell expands these, so we can't check them.
+    try testing.expect(works(&c, "cd -"));
+    try testing.expect(works(&c, "cd $HOME/gone"));
+    try testing.expect(works(&c, "cd ~other"));
+    // No word to check yet.
+    try testing.expect(works(&c, "cd "));
+
+    // With cdpath or zoxide the folder can be somewhere else.
+    c.cd_anywhere = true;
+    try testing.expect(works(&c, "cd gone"));
+    try testing.expect(!works(&c, "rmdir gone"));
+}
+
+test "a tool that reads files wants them to be there" {
+    var f = try TestDir.init();
+    defer f.deinit();
+    try f.write("src/main.zig", "x");
+    try f.write("notes.md", "x");
+    var c = checkerIn(&f);
+
+    try testing.expect(works(&c, "cat notes.md"));
+    try testing.expect(works(&c, "cat src/"));
+    try testing.expect(works(&c, "vim src/main.zig"));
+    try testing.expect(!works(&c, "cat other.md"));
+    try testing.expect(!works(&c, "vim lib/main.zig"));
+    // Only check words that look like a path.
+    try testing.expect(works(&c, "head -n 20"));
+    try testing.expect(works(&c, "cat *.md"));
+    // A flag in between doesn't matter.
+    try testing.expect(!works(&c, "cat -n other.md"));
+    // Other tools may create the file.
+    try testing.expect(works(&c, "touch other.md"));
+    try testing.expect(works(&c, "echo other.md"));
+    try testing.expect(works(&c, "open other.md"));
+    // These aren't plain paths: file:line, a link, a flag value, shell expansion.
+    try testing.expect(works(&c, "code other.md:12"));
+    try testing.expect(works(&c, "code https://example.com/x.html"));
+    try testing.expect(works(&c, "bat --theme one.dark"));
+    try testing.expect(works(&c, "diff notes.md <(sort other.md)"));
+    try testing.expect(works(&c, "cat notes.md >other.md"));
+}
+
+test "an alias is checked as the command it stands for" {
+    var f = try TestDir.init();
+    defer f.deinit();
+    try f.write("notes.md", "x");
+    var c = checkerIn(&f);
+    c.setAlias("v no", "nvim no");
+
+    try testing.expect(works(&c, "v notes.md"));
+    try testing.expect(!works(&c, "v other.md"));
+    // "vv" isn't the alias "v".
+    try testing.expect(works(&c, "vv other.md"));
+}
+
+test "git names must be names of this repo" {
+    var f = try TestDir.init();
+    defer f.deinit();
+    try f.write(".git/HEAD", "ref: refs/heads/feat/login\n");
+    try f.write(".git/config", "[remote \"origin\"]\n");
+    try f.write(".git/refs/heads/main", "abc\n");
+    try f.write(".git/refs/heads/feat/login", "abc\n");
+    try f.write("src/main.zig", "x");
+    var c = checkerIn(&f);
+
+    try testing.expect(works(&c, "git checkout main"));
+    // Half a branch name is fine, the grey text grows piece by piece.
+    try testing.expect(works(&c, "git checkout feat/"));
+    try testing.expect(works(&c, "git checkout feat/login"));
+    try testing.expect(!works(&c, "git checkout old-branch"));
+    try testing.expect(!works(&c, "git switch old-branch"));
+    // You can check out a file or folder too.
+    try testing.expect(works(&c, "git checkout src"));
+    // Not a plain branch name, so we can't tell.
+    try testing.expect(works(&c, "git checkout HEAD~2"));
+    try testing.expect(works(&c, "git checkout v1.2"));
+    try testing.expect(works(&c, "git checkout 3f2a9c1"));
+    try testing.expect(works(&c, "git push origin HEAD"));
+
+    try testing.expect(works(&c, "git push origin"));
+    try testing.expect(!works(&c, "git push upstream"));
+    // You push the branch you're on.
+    try testing.expect(works(&c, "git push origin feat/login"));
+    try testing.expect(!works(&c, "git push origin main"));
+    // Pulling another branch into this one is normal.
+    try testing.expect(works(&c, "git pull origin main"));
+    // We don't check other git commands.
+    try testing.expect(works(&c, "git commit -m old-branch"));
+}
+
+test "outside a repo nothing is known about git names" {
+    var f = try TestDir.init();
+    defer f.deinit();
+    var c = checkerIn(&f);
+    // The test folder can be inside a repo, "/" never is.
+    c.src.cwd = "/";
+    try testing.expect(works(&c, "git checkout anything"));
+    try testing.expect(works(&c, "git push origin anything"));
+}
+
+test "an npm script must be in this package.json" {
+    var f = try TestDir.init();
+    defer f.deinit();
+    var c = checkerIn(&f);
+    // No package.json here, so we can't tell.
+    try testing.expect(works(&c, "npm run deploy"));
+
+    try f.write("package.json", "{\"scripts\":{\"build\":\"tsc\",\"dev\":\"vite\"}}");
+    c = checkerIn(&f);
+    try testing.expect(works(&c, "npm run build"));
+    try testing.expect(works(&c, "npm run de"));
+    try testing.expect(!works(&c, "npm run deploy"));
+    try testing.expect(works(&c, "npm install deploy"));
+    // "bun install" is bun's own command, not a script.
+    try testing.expect(works(&c, "bun install"));
+    try testing.expect(works(&c, "yarn deploy"));
+}
+
+test "one key press looks at the disk only so many times" {
+    var f = try TestDir.init();
+    defer f.deinit();
+    var c = checkerIn(&f);
+    for (0..24) |_| try testing.expect(!works(&c, "cd gone"));
+    // Out of budget, so guesses pass without a check.
+    try testing.expect(works(&c, "cd gone"));
+}
