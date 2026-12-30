@@ -2,6 +2,7 @@
 //! Only read when privacy.project_notes is on.
 
 const std = @import("std");
+const testing = std.testing;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -10,6 +11,7 @@ const owner = @import("owner.zig");
 const platform = @import("platform.zig");
 const redact = @import("redact.zig");
 const sanitize = @import("sanitize.zig");
+const TestDir = @import("test_dir.zig").TestDir;
 
 /// Max text for the model. It's small, and slow with long text.
 pub const max_told = 4000;
@@ -106,4 +108,90 @@ fn cutAtLine(text: []const u8, max: usize) []const u8 {
     if (text.len <= max) return text;
     const part = sanitize.cut(text, max);
     return part[0 .. std.mem.lastIndexOfScalar(u8, part, '\n') orelse part.len];
+}
+
+const Fixture = struct {
+    dir: TestDir,
+
+    fn init() !Fixture {
+        var dir: TestDir = try .init();
+        try dir.tmp.dir.createDirPath(testing.io, "repo/.git");
+        try dir.tmp.dir.createDirPath(testing.io, "repo/src/deep");
+        return .{ .dir = dir };
+    }
+
+    fn deinit(self: *Fixture) void {
+        self.dir.deinit();
+    }
+
+    fn write(self: *Fixture, path: []const u8, data: []const u8) !void {
+        try self.dir.write(path, data);
+    }
+
+    fn expect(self: *Fixture, want: []const u8, dir: []const u8) !void {
+        const cwd = try self.dir.path(dir);
+        try testing.expectEqualStrings(want, try read(self.dir.arena.allocator(), testing.io, cwd, true));
+    }
+};
+
+test "the nearest notes in the project win" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    // Above the project, so never read.
+    try f.write("CLAUDE.md", "outside");
+    try f.expect("", "repo/src/deep");
+    try f.write("repo/CLAUDE.md", "claude\n");
+    try f.expect("claude", "repo/src/deep");
+    try f.write("repo/AGENTS.md", "agents");
+    try f.expect("agents", "repo");
+    try f.write("repo/src/CLAUDE.md", "near");
+    try f.expect("near", "repo/src/deep");
+}
+
+test "a link out of the project is not read" {
+    // Windows needs a special right to make links.
+    if (platform.is_windows) return error.SkipZigTest;
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.write("private", "my key");
+    try f.dir.tmp.dir.symLink(testing.io, "../private", "repo/AGENTS.md", .{});
+    try f.expect("", "repo");
+    // A link inside the project is fine, many projects link the two files.
+    try f.write("repo/notes.txt", "shared");
+    try f.dir.tmp.dir.symLink(testing.io, "notes.txt", "repo/CLAUDE.md", .{});
+    try f.expect("shared", "repo");
+}
+
+test "long notes are cut, and secrets are gone before that" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const arena = f.dir.arena.allocator();
+    var long: std.ArrayList(u8) = .empty;
+    try long.appendSlice(arena, "password=hunter2hunter2\n");
+    for (0..400) |_| try long.appendSlice(arena, "a line of notes\n");
+    try f.write("repo/AGENTS.md", long.items);
+    const text = try read(arena, testing.io, try f.dir.path("repo"), true);
+    try testing.expect(text.len <= max_told and text.len > max_told - 20);
+    try testing.expect(std.mem.endsWith(u8, text, "a line of notes"));
+    try testing.expect(std.mem.indexOf(u8, text, "hunter2") == null);
+}
+
+test "the section about commits" {
+    const text =
+        \\# Project
+        \\Build it.
+        \\```sh
+        \\# commit everything
+        \\```
+        \\## Commit messages
+        \\Use a ticket.
+        \\### Types
+        \\fix, feat
+        \\## Docs
+        \\Short.
+    ;
+    try testing.expectEqualStrings("Use a ticket.\n### Types\nfix, feat", section(text, "commit"));
+    try testing.expectEqualStrings("Short.", section(text, "docs"));
+    try testing.expectEqualStrings("", section(text, "branch"));
+    try testing.expectEqualStrings("", section("## Commits", "commit"));
 }

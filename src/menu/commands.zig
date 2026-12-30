@@ -1,6 +1,7 @@
 //! Program names and their flags.
 
 const std = @import("std");
+const testing = std.testing;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const base = @import("base.zig");
@@ -10,6 +11,8 @@ const extends = base.extends;
 const specs = @import("../specs.zig");
 const words = @import("shell_words.zig");
 const platform = @import("../platform.zig");
+const Fixture = @import("fixture.zig").Fixture;
+const expectTexts = @import("fixture.zig").expectTexts;
 
 /// Shell built-ins aren't files, so PATH doesn't list them.
 const built_ins: []const []const u8 = if (platform.is_windows)
@@ -126,4 +129,50 @@ pub fn addFlags(list: *List, cmd: *const specs.Cmd, partial: []const u8) Allocat
         const display = if (o.names.len > 1) try std.mem.join(list.arena, ", ", o.names) else "";
         try list.add(.{ .kind = .flag, .text = pick, .display = display, .desc = o.desc });
     }
+}
+
+test "command names: known tools first, then PATH" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const m = try f.menu("g");
+    try expectTexts(m, &.{ "git", "gawk", "gzip" });
+    try testing.expectEqualStrings("Version control", m.items[0].desc);
+    try testing.expectEqual(@as(usize, 1), m.token_len);
+    try expectTexts(try f.menu("git"), &.{});
+}
+
+test "sub-commands and flags" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    try expectTexts(try f.menu("git "), &.{ "status", "stash", "checkout", "push", "add", "commit" });
+    try expectTexts(try f.menu("git st"), &.{ "status", "stash" });
+    const m = try f.menu("git commit -");
+    try expectTexts(m, &.{ "--message", "--amend" });
+    try testing.expectEqualStrings("-m, --message", m.items[0].display);
+    try testing.expectEqual(@as(usize, 1), m.token_len);
+}
+
+test "command index reads PATH" {
+    if (platform.is_windows) return error.SkipZigTest;
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.write("bin/zz-tool", "x");
+    try f.write("bin/aa-tool", "x");
+    try f.write("bin/odd name;x", "x");
+    var index: CommandIndex = .{};
+    defer index.deinit();
+    const path = try std.fmt.allocPrint(f.arena(), "/nonexistent:{s}/bin", .{f.root});
+    try index.load(testing.allocator, testing.io, path);
+    try testing.expect(std.sort.isSorted([]const u8, index.names, {}, struct {
+        fn lt(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.order(u8, a, b) == .lt;
+        }
+    }.lt));
+    var saw: usize = 0;
+    for (index.names) |n| {
+        // Skip names the shell would split.
+        try testing.expect(std.mem.indexOfAny(u8, n, " ;") == null);
+        if (std.mem.eql(u8, n, "zz-tool") or std.mem.eql(u8, n, "aa-tool") or std.mem.eql(u8, n, "cd")) saw += 1;
+    }
+    try testing.expectEqual(@as(usize, 3), saw);
 }

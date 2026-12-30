@@ -12,7 +12,6 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
     const version = b.option([]const u8, "version", "Version shown by `djehuty version`") orelse "0.1.0";
-    // The Apple model only exists on a Mac.
     const with_helper = b.option(bool, "apple-helper", "Build the Swift helper for the Apple on-device model") orelse
         (target.result.os.tag == .macos);
 
@@ -54,7 +53,7 @@ pub fn build(b: *std.Build) void {
     run_cmd.addPassthruArgs();
     b.step("run", "Run djehuty").dependOn(&run_cmd.step);
 
-    // Every name.test.zig must be listed in src/tests.zig, or it never runs.
+    // The tests are in the code files. A new file must be listed in src/tests.zig, or its tests never run.
     const test_mod = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = optimize, .link_libc = true });
     test_mod.addOptions("build_options", options);
     addPlugins(b, test_mod, target);
@@ -62,7 +61,6 @@ pub fn build(b: *std.Build) void {
     const run_tests = b.addRunArtifact(tests);
     b.step("test", "Run unit tests").dependOn(&run_tests.step);
 
-    // End-to-end: a real daemon and a real zsh.
     const e2e = b.addSystemCommand(&.{ "zsh", "test/e2e.zsh" });
     e2e.addArtifactArg(exe);
     e2e.has_side_effects = true;
@@ -111,7 +109,6 @@ fn addDetails(b: *std.Build, mod: *std.Build.Module, version: []const u8) void {
     mod.addWin32ResourceFile(.{ .file = b.addWriteFiles().add("djehuty.rc", text) });
 }
 
-/// The shell plugins that go inside the program.
 fn addPlugins(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarget) void {
     if (target.result.os.tag == .windows) {
         mod.addAnonymousImport("djehuty.ps1", .{ .root_source_file = b.path("shell/djehuty.ps1") });
@@ -119,11 +116,13 @@ fn addPlugins(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedT
         const compile = b.addSystemCommand(&.{"sh"});
         compile.setCwd(b.path("."));
         compile.addFileArg(b.path("scripts/predictor.sh"));
-        compile.addFileArg(b.path("helper/powershell/predictor.cs"));
         mod.addAnonymousImport("predictor.dll", .{ .root_source_file = compile.addOutputFileArg("predictor.dll") });
+        for ([_][]const u8{ "predictor.cs", "menu.cs" }) |name| compile.addFileArg(b.path(b.fmt("helper/powershell/{s}", .{name})));
         return;
     }
-    mod.addAnonymousImport("djehuty.zsh", .{ .root_source_file = b.path("shell/djehuty.zsh") });
+    for ([_][]const u8{ "start", "menu", "ask", "keys" }) |part| {
+        mod.addAnonymousImport(b.fmt("zsh/{s}.zsh", .{part}), .{ .root_source_file = b.path(b.fmt("shell/zsh/{s}.zsh", .{part})) });
+    }
     mod.addAnonymousImport("djehuty.bash", .{ .root_source_file = b.path("shell/djehuty.bash") });
     mod.addAnonymousImport("live.so", .{ .root_source_file = liveModule(b, target) });
 }

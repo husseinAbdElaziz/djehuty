@@ -1,6 +1,7 @@
 //! The shell plugins. They are inside the binary, and we copy them to disk for the shells.
 
 const std = @import("std");
+const testing = std.testing;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const paths_mod = @import("paths.zig");
@@ -8,10 +9,13 @@ const Paths = paths_mod.Paths;
 const Shell = @import("shell.zig").Shell;
 const platform = @import("platform.zig");
 
+/// The zsh plugin is in four files, and the shell gets them as one.
+const zsh = @embedFile("zsh/start.zsh") ++ @embedFile("zsh/menu.zsh") ++ @embedFile("zsh/ask.zsh") ++ @embedFile("zsh/keys.zsh");
+
 pub fn script(shell: Shell) []const u8 {
     if (platform.is_windows) return powershell;
     return switch (shell) {
-        .zsh => @embedFile("djehuty.zsh"),
+        .zsh => zsh,
         .bash => @embedFile("djehuty.bash"),
     };
 }
@@ -78,4 +82,33 @@ pub fn writeOne(io: Io, path: []const u8, text: []const u8, gpa: Allocator) !voi
     // Sync before the rename, so a power cut can't leave half a file.
     try file.file.sync(io);
     try file.replace(io);
+}
+
+test "the plugin and its DLL are written together" {
+    if (!platform.is_windows) return error.SkipZigTest;
+    const io = testing.io;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = std.process.Environ.Map.init(arena);
+    try env.put("USERPROFILE", platform.plainSlashes(try tmp.dir.realPathFileAlloc(io, ".", arena)));
+    const paths = try Paths.init(arena, &env);
+    const cwd = Io.Dir.cwd();
+
+    try paths.makeStateDir(io);
+    // An older version left this one.
+    const old = try std.fmt.allocPrint(arena, "{s}/predictor-7.4-0A1B.dll", .{paths.state_dir});
+    try cwd.writeFile(io, .{ .sub_path = old, .data = "old" });
+    try write(io, &paths, testing.allocator);
+    try testing.expectError(error.FileNotFound, cwd.access(io, old, .{}));
+
+    // The plugin has the name of the DLL that's there.
+    const text = try cwd.readFileAlloc(io, paths.plugin_file, arena, .limited(1 << 20));
+    try testing.expectEqualStrings(script(.powershell), text);
+    const start = std.mem.indexOf(u8, text, "$dir/predictor-").? + "$dir/".len;
+    const name = text[start..std.mem.indexOfScalarPos(u8, text, start, '"').?];
+    const dll = try cwd.readFileAlloc(io, try std.fmt.allocPrint(arena, "{s}/{s}", .{ paths.state_dir, name }), arena, .limited(1 << 20));
+    try testing.expectEqualStrings("MZ", dll[0..2]);
 }

@@ -1,6 +1,7 @@
 //! Talk to the daemon from the CLI.
 
 const std = @import("std");
+const testing = std.testing;
 const Io = std.Io;
 const net = Io.net;
 const Allocator = std.mem.Allocator;
@@ -100,4 +101,26 @@ pub fn stop(gpa: Allocator, io: Io, socket: []const u8) !bool {
         try io.sleep(.fromMilliseconds(50), .awake);
     }
     return false;
+}
+
+test "a unix socket works on Windows" {
+    if (!platform.is_windows) return error.SkipZigTest;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const dir = platform.plainSlashes(buf[0..try tmp.dir.realPathFile(io, ".", &buf)]);
+    const path = try std.fmt.allocPrint(testing.allocator, "{s}/d.sock", .{dir});
+    defer testing.allocator.free(path);
+    const addr = try Io.net.UnixAddress.init(path);
+    // Wine and old versions of Windows don't have them.
+    var server = addr.listen(io, .{}) catch |err| return if (err == error.AddressFamilyUnsupported) error.SkipZigTest else err;
+    defer server.deinit(io);
+    try testing.expect(owner.isMine(path));
+    try send(io, path, "hello");
+    const stream = try server.accept(io);
+    defer stream.close(io);
+    var rbuf: [64]u8 = undefined;
+    var r = stream.reader(io, &rbuf);
+    try testing.expectEqualStrings("hello", (try r.interface.takeDelimiter('\n')).?);
 }

@@ -161,6 +161,12 @@ fn privacy(ctx: *const Ctx, cfg: *const config.Config, provider: *const config.P
             else
                 "never sent (suggestions use history only)",
         });
+        try ctx.print("  Your git changes: {s}\n", .{
+            if (!cfg.suggest_ai or !cfg.suggest_enabled or !cfg.seesChanges(provider))
+                "never sent"
+            else
+                "SENT when you write a commit message or name a new branch (privacy.cloud_changes = true)",
+        });
     }
     if (cfg.project_notes and provider.kind != .none and provider.kind != .apple) {
         try ctx.print("  The AGENTS.md or CLAUDE.md of the project goes along too (privacy.project_notes = true)\n", .{});

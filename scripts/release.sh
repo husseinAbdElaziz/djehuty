@@ -90,7 +90,6 @@ build_windows() {
   done
 }
 
-# The formula needs the checksum of each archive.
 sum() {
   s=$(cut -d' ' -f1 "dist/djehuty-$version-$1.tar.gz.sha256")
   # Never ship a formula with a bad checksum.

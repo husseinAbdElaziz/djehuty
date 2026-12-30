@@ -2,7 +2,7 @@
 //! nested keys, text, numbers and true/false.
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
+const testing = std.testing;
 const platform = @import("platform.zig");
 
 /// cli: a program on this machine answers. none: no model, AI is off.
@@ -25,7 +25,6 @@ pub const Provider = struct {
     /// cli only: the command to run. It gets the prompt on stdin and prints the answer.
     command: []const u8 = "",
 
-    /// True when requests stay on this machine.
     pub fn isLocal(self: *const Provider) bool {
         if (self.kind == .apple) return true;
         return isLocalUrl(self.base_url);
@@ -108,6 +107,9 @@ pub const Config = struct {
     /// Let inline suggestions use a cloud provider.
     /// Off by default, because it sends your command line away while you type.
     cloud_suggestions: bool = false,
+    /// Let a cloud provider read the git changes, for commit messages and branch names.
+    /// Off by default, because it sends the user's code away. Needs `cloud_suggestions` too.
+    cloud_changes: bool = false,
     /// Give the model the AGENTS.md or CLAUDE.md of the project.
     /// Off by default, because a cloud provider gets that text too.
     project_notes: bool = false,
@@ -124,12 +126,18 @@ pub const Config = struct {
     pub fn active(self: *const Config) ?*const Provider {
         return self.find(self.provider);
     }
+
+    /// True when this model may read the git changes.
+    pub fn seesChanges(self: *const Config, p: *const Provider) bool {
+        return p.isLocal() or (self.cloud_suggestions and self.cloud_changes);
+    }
 };
 
 pub const anthropic_url = "https://api.anthropic.com";
 pub const openai_url = "https://api.openai.com/v1";
 
-const builtin = [_]Provider{
+/// The providers you can use without adding them to the file.
+pub const builtin = [_]Provider{
     .{ .name = "apple", .kind = .apple },
     .{
         .name = "anthropic",
@@ -183,6 +191,9 @@ pub const default_text = std.fmt.comptimePrint(
     \\  # Let inline suggestions use a cloud provider.
     \\  # Off: only a local model sees what you type.
     \\  cloud_suggestions: false
+    \\  # Let a cloud provider read your git changes, to write commit messages and branch names.
+    \\  # It sends your code to the cloud. Needs cloud_suggestions too.
+    \\  cloud_changes: false
     \\  # Give the model the AGENTS.md or CLAUDE.md of your project.
     \\  # With a cloud provider, that text goes to the cloud too.
     \\  project_notes: false
@@ -209,313 +220,136 @@ pub const default_text = std.fmt.comptimePrint(
     \\
 , .{ if (platform.is_mac) "apple, " else "", default_provider });
 
-pub const Diag = struct {
-    line: usize = 0,
-    message: []const u8 = "",
-};
-
-pub const ParseError = error{ InvalidConfig, OutOfMemory };
-
-fn fail(diag: *Diag, line: usize, message: []const u8) ParseError {
-    diag.* = .{ .line = line, .message = message };
-    return error.InvalidConfig;
-}
-
-/// One "key: value" line.
-pub const Line = struct {
-    indent: usize,
-    key: []const u8,
-    /// As written, without the comment. Empty when the line opens a section.
-    value: []const u8,
-};
-
-pub const LineError = error{ BadIndent, BadLine };
-
-/// Null for empty lines and comments.
-pub fn splitLine(raw: []const u8) LineError!?Line {
-    const line = std.mem.trimEnd(u8, raw, " \t\r");
-    var indent: usize = 0;
-    while (indent < line.len and line[indent] == ' ') indent += 1;
-    const body = line[indent..];
-    if (body.len == 0 or body[0] == '#') return null;
-    if (body[0] == '\t') return error.BadIndent;
-    // YAML's "start of document" line.
-    if (indent == 0 and std.mem.eql(u8, body, "---")) return null;
-
-    const colon = std.mem.indexOfScalar(u8, body, ':') orelse return error.BadLine;
-    const key = body[0..colon];
-    if (!validName(key)) return error.BadLine;
-    const rest = body[colon + 1 ..];
-    if (rest.len > 0 and rest[0] != ' ' and rest[0] != '\t') return error.BadLine;
-    const value = cutComment(std.mem.trimStart(u8, rest, " \t")) orelse return error.BadLine;
-    return .{ .indent = indent, .key = key, .value = value };
-}
-
-/// Cut the comment after a value. Null when a quote isn't closed.
-fn cutComment(v: []const u8) ?[]const u8 {
-    if (v.len == 0) return v;
-    if (v[0] == '#') return v[0..0];
-    if (v[0] == '"' or v[0] == '\'') {
-        const quote = v[0];
-        var i: usize = 1;
-        while (i < v.len) : (i += 1) {
-            if (quote == '"' and v[i] == '\\') {
-                i += 1;
-            } else if (v[i] == quote) {
-                // '' inside single quotes means one quote.
-                if (quote == '\'' and i + 1 < v.len and v[i + 1] == '\'') {
-                    i += 1;
-                    continue;
-                }
-                const tail = std.mem.trimStart(u8, v[i + 1 ..], " \t");
-                if (tail.len > 0 and tail[0] != '#') return null;
-                return v[0 .. i + 1];
-            }
-        }
-        return null;
-    }
-    // Without quotes, a '#' starts a comment only after a space.
-    var i: usize = 1;
-    while (i < v.len) : (i += 1) {
-        if (v[i] == '#' and (v[i - 1] == ' ' or v[i - 1] == '\t')) {
-            return std.mem.trimEnd(u8, v[0..i], " \t");
-        }
-    }
-    return v;
-}
-
-pub const Scalar = struct {
-    text: []const u8,
-    /// Quoted text is never a number or true/false.
-    quoted: bool = false,
-};
-
-/// Read a value from `splitLine`: "text", 'text' or plain text.
-pub fn parseScalar(arena: Allocator, raw: []const u8) error{ BadValue, OutOfMemory }!Scalar {
-    if (raw.len == 0) return error.BadValue;
-    if (raw[0] == '"' or raw[0] == '\'') {
-        const quote = raw[0];
-        if (raw.len < 2 or raw[raw.len - 1] != quote) return error.BadValue;
-        const inner = raw[1 .. raw.len - 1];
-        var out: std.ArrayList(u8) = .empty;
-        var i: usize = 0;
-        while (i < inner.len) : (i += 1) {
-            const c = inner[i];
-            if (c == quote) {
-                // Only '' is allowed, and only inside single quotes.
-                i += 1;
-                if (quote == '"' or i >= inner.len or inner[i] != quote) return error.BadValue;
-                try out.append(arena, quote);
-            } else if (c == '\\' and quote == '"') {
-                i += 1;
-                if (i >= inner.len) return error.BadValue;
-                switch (inner[i]) {
-                    'n' => try out.append(arena, '\n'),
-                    't' => try out.append(arena, '\t'),
-                    '"' => try out.append(arena, '"'),
-                    '\\' => try out.append(arena, '\\'),
-                    else => return error.BadValue,
-                }
-            } else {
-                try out.append(arena, c);
-            }
-        }
-        return .{ .text = out.items, .quoted = true };
-    }
-    // No lists, inline maps or other YAML features.
-    if (std.mem.indexOfScalar(u8, "[]{}&*!|>%@`", raw[0]) != null) return error.BadValue;
-    // "a: b" inside a plain value isn't valid YAML.
-    if (std.mem.indexOf(u8, raw, ": ") != null or raw[raw.len - 1] == ':') return error.BadValue;
-    return .{ .text = raw };
-}
-
-fn validName(s: []const u8) bool {
-    if (s.len == 0 or s.len > 48) return false;
-    for (s) |c| {
-        if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-')) return false;
-    }
-    return true;
-}
-
-/// Everything is allocated in `arena`.
-pub fn parse(arena: Allocator, text: []const u8, diag: *Diag) ParseError!Config {
-    var cfg: Config = .{};
-    var providers: std.ArrayList(Provider) = .empty;
-    try providers.appendSlice(arena, &builtin);
-
-    const eql = std.mem.eql;
-    const Section = union(enum) { top, suggest, privacy, providers, provider: usize };
-    const Level = struct { indent: usize, section: Section };
-    // The deepest path is providers > name > key.
-    var stack: [3]Level = undefined;
-    stack[0] = .{ .indent = 0, .section = .top };
-    var depth: usize = 1;
-    // Set by a "name:" line. The next line shows how far its keys are indented.
-    var opened: ?Section = null;
-
-    var line_no: usize = 0;
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |raw_line| {
-        line_no += 1;
-        const line = (splitLine(raw_line) catch |err| return fail(diag, line_no, switch (err) {
-            error.BadIndent => "indent with spaces, not tabs",
-            error.BadLine => "expected: key: value",
-        })) orelse continue;
-
-        if (opened) |s| {
-            if (line.indent > stack[depth - 1].indent) {
-                stack[depth] = .{ .indent = line.indent, .section = s };
-                depth += 1;
-            }
-            opened = null;
-        }
-        while (depth > 1 and line.indent < stack[depth - 1].indent) depth -= 1;
-        if (line.indent != stack[depth - 1].indent) return fail(diag, line_no, "bad indentation");
-        const section = stack[depth - 1].section;
-        const key = line.key;
-
-        if (line.value.len == 0) {
-            switch (section) {
-                .top => {
-                    if (eql(u8, key, "suggest")) {
-                        opened = .suggest;
-                    } else if (eql(u8, key, "privacy")) {
-                        opened = .privacy;
-                    } else if (eql(u8, key, "providers")) {
-                        opened = .providers;
-                    } else if (eql(u8, key, "provider")) {
-                        return fail(diag, line_no, "expected a value after ':'");
-                    } else return fail(diag, line_no, "unknown section");
-                },
-                .providers => {
-                    var idx: ?usize = null;
-                    for (providers.items, 0..) |p, i| {
-                        if (eql(u8, p.name, key)) idx = i;
-                    }
-                    if (idx == null) {
-                        try providers.append(arena, .{
-                            .name = try arena.dupe(u8, key),
-                            .kind = .openai,
-                        });
-                        idx = providers.items.len - 1;
-                    }
-                    opened = .{ .provider = idx.? };
-                },
-                else => return fail(diag, line_no, "expected a value after ':'"),
-            }
-            continue;
-        }
-
-        const value = parseScalar(arena, line.value) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.BadValue => return fail(diag, line_no, "bad value (put text with special characters in \"quotes\")"),
-        };
-
-        switch (section) {
-            .top => {
-                if (eql(u8, key, "provider")) {
-                    cfg.provider = try wantString(diag, line_no, value);
-                } else return fail(diag, line_no, "unknown key");
-            },
-            .suggest => {
-                if (eql(u8, key, "enabled")) {
-                    cfg.suggest_enabled = try wantBool(diag, line_no, value);
-                } else if (eql(u8, key, "ai")) {
-                    cfg.suggest_ai = try wantBool(diag, line_no, value);
-                } else if (eql(u8, key, "hints")) {
-                    cfg.hints = try wantBool(diag, line_no, value);
-                } else if (eql(u8, key, "next")) {
-                    cfg.suggest_next = try wantBool(diag, line_no, value);
-                } else if (eql(u8, key, "learn")) {
-                    cfg.learn = try wantBool(diag, line_no, value);
-                } else if (eql(u8, key, "tab")) {
-                    cfg.tab = std.meta.stringToEnum(Tab, try wantString(diag, line_no, value)) orelse
-                        return fail(diag, line_no, "tab must be word, suggest or shell");
-                } else if (eql(u8, key, "debounce_ms")) {
-                    cfg.debounce_ms = try wantInt(diag, line_no, value, 0, 10_000);
-                } else if (eql(u8, key, "min_chars")) {
-                    cfg.min_chars = try wantInt(diag, line_no, value, 1, 1000);
-                } else return fail(diag, line_no, "unknown key");
-            },
-            .privacy => {
-                if (eql(u8, key, "redact")) {
-                    cfg.redact = try wantBool(diag, line_no, value);
-                } else if (eql(u8, key, "cloud_suggestions")) {
-                    cfg.cloud_suggestions = try wantBool(diag, line_no, value);
-                } else if (eql(u8, key, "project_notes")) {
-                    cfg.project_notes = try wantBool(diag, line_no, value);
-                } else return fail(diag, line_no, "unknown key");
-            },
-            .providers => return fail(diag, line_no, "expected a provider name, with its keys on the next lines"),
-            .provider => |i| {
-                const p = &providers.items[i];
-                if (eql(u8, key, "kind")) {
-                    const s = try wantString(diag, line_no, value);
-                    p.kind = std.meta.stringToEnum(Kind, s) orelse
-                        return fail(diag, line_no, "kind must be apple, anthropic, openai or cli");
-                } else if (eql(u8, key, "model")) {
-                    p.model = try wantString(diag, line_no, value);
-                } else if (eql(u8, key, "fast_model")) {
-                    p.fast_model = try wantString(diag, line_no, value);
-                } else if (eql(u8, key, "base_url")) {
-                    const s = try wantString(diag, line_no, value);
-                    if (!std.mem.startsWith(u8, s, "https://") and !std.mem.startsWith(u8, s, "http://"))
-                        return fail(diag, line_no, "base_url must start with http:// or https://");
-                    p.base_url = std.mem.trimEnd(u8, s, "/");
-                } else if (eql(u8, key, "api_key_env")) {
-                    p.api_key_env = try wantString(diag, line_no, value);
-                    p.key_env_in_file = true;
-                } else if (eql(u8, key, "command")) {
-                    p.command = try wantString(diag, line_no, value);
-                } else if (eql(u8, key, "effort")) {
-                    const s = try wantString(diag, line_no, value);
-                    const ok = for ([_][]const u8{ "low", "medium", "high", "xhigh", "max", "none" }) |e| {
-                        if (eql(u8, e, s)) break true;
-                    } else false;
-                    if (!ok) return fail(diag, line_no, "effort must be low, medium, high, xhigh, max or none");
-                    p.effort = s;
-                } else return fail(diag, line_no, "unknown key");
-            },
-        }
-    }
-
-    cfg.providers = providers.items;
-
-    const act = cfg.active() orelse return fail(diag, 0, "provider isn't defined (add it under providers:)");
-    switch (act.kind) {
-        .apple, .none => {},
-        .cli => if (act.command.len == 0) return fail(diag, 0, "the active provider has no command"),
-        .anthropic, .openai => {
-            if (act.model.len == 0) return fail(diag, 0, "the active provider has no model");
-            if (act.base_url.len == 0) return fail(diag, 0, "the active provider has no base_url");
-            // Anyone on the way can read a key sent over plain http.
-            if (std.mem.startsWith(u8, act.base_url, "http://") and !act.isLocal())
-                return fail(diag, 0, "base_url must use https:// unless it points to this machine");
-        },
-    }
-    return cfg;
-}
-
-fn wantString(diag: *Diag, line: usize, v: Scalar) ParseError![]const u8 {
-    // These values go into URLs and HTTP headers.
-    for (v.text) |c| {
-        if (c < 0x20 or c == 0x7f) return fail(diag, line, "text must not contain line breaks or control characters");
-    }
-    return v.text;
-}
-
-fn wantBool(diag: *Diag, line: usize, v: Scalar) ParseError!bool {
-    if (!v.quoted and std.mem.eql(u8, v.text, "true")) return true;
-    if (!v.quoted and std.mem.eql(u8, v.text, "false")) return false;
-    return fail(diag, line, "expected true or false");
-}
-
-fn wantInt(diag: *Diag, line: usize, v: Scalar, min: i64, max: i64) ParseError!u32 {
-    if (v.quoted) return fail(diag, line, "expected a number");
-    const n = std.fmt.parseInt(i64, v.text, 10) catch return fail(diag, line, "expected a number");
-    return if (n >= min and n <= max) @intCast(n) else fail(diag, line, "number is out of range");
-}
+const parser = @import("config/parse.zig");
+pub const Diag = parser.Diag;
+pub const ParseError = parser.ParseError;
+pub const parse = parser.parse;
 
 const edit = @import("config/edit.zig");
 pub const getValue = edit.getValue;
 pub const setValue = edit.setValue;
+
+test "defaults parse" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var diag: Diag = .{};
+    const cfg = try parse(arena_state.allocator(), default_text, &diag);
+    try testing.expectEqualStrings(default_provider, cfg.provider);
+    try testing.expect(cfg.redact);
+    try testing.expect(!cfg.cloud_suggestions);
+    try testing.expect(!cfg.cloud_changes);
+    try testing.expect(!cfg.project_notes);
+    try testing.expectEqual(@as(u32, 350), cfg.debounce_ms);
+    // Apple model on a Mac, no model on Linux.
+    try testing.expectEqual(platform.is_mac, cfg.active().?.isLocal());
+    try testing.expectEqualStrings("claude-haiku-5-5", cfg.find("anthropic").?.suggestModel());
+}
+
+test "custom provider" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var diag: Diag = .{};
+    const cfg = try parse(arena_state.allocator(),
+        \\provider: lmstudio # local
+        \\providers:
+        \\  lmstudio:
+        \\    base_url: http://localhost:1234/v1/
+        \\    model: "qwen # not a comment"
+    , &diag);
+    const p = cfg.active().?;
+    try testing.expectEqual(Kind.openai, p.kind);
+    try testing.expectEqualStrings("http://localhost:1234/v1", p.base_url);
+    try testing.expectEqualStrings("qwen # not a comment", p.model);
+    try testing.expect(p.isLocal());
+    // localhost is just a port, and anyone on this machine can listen there.
+    try testing.expect(!p.seesSecrets());
+    try testing.expect(!p.maySendKey());
+}
+
+test "a key goes over plain http only when the config asks for it" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var diag: Diag = .{};
+    // Only the address changes, the built-in entry keeps OPENAI_API_KEY.
+    var cfg = try parse(arena_state.allocator(),
+        \\provider: openai
+        \\providers:
+        \\  openai:
+        \\    base_url: http://localhost:1234/v1
+    , &diag);
+    try testing.expectEqualStrings("OPENAI_API_KEY", cfg.active().?.api_key_env);
+    try testing.expect(!cfg.active().?.maySendKey());
+
+    cfg = try parse(arena_state.allocator(),
+        \\provider: openai
+        \\providers:
+        \\  openai:
+        \\    base_url: http://localhost:1234/v1
+        \\    api_key_env: LOCAL_KEY
+    , &diag);
+    try testing.expect(cfg.active().?.maySendKey());
+
+    cfg = try parse(arena_state.allocator(), "provider: openai\n", &diag);
+    try testing.expect(cfg.active().?.maySendKey());
+}
+
+test "a cloud reads the git changes only with both settings on" {
+    const apple: Provider = .{ .name = "apple", .kind = .apple };
+    const local: Provider = .{ .name = "lmstudio", .kind = .openai, .base_url = "http://localhost:1234/v1" };
+    const cloud: Provider = .{ .name = "anthropic", .kind = .anthropic, .base_url = anthropic_url };
+    const program: Provider = .{ .name = "claude", .kind = .cli, .command = claude_command };
+    for ([_]bool{ false, true }) |typing| for ([_]bool{ false, true }) |changes| {
+        const cfg: Config = .{ .cloud_suggestions = typing, .cloud_changes = changes };
+        try testing.expect(cfg.seesChanges(&apple));
+        try testing.expect(cfg.seesChanges(&local));
+        try testing.expectEqual(typing and changes, cfg.seesChanges(&cloud));
+        try testing.expectEqual(typing and changes, cfg.seesChanges(&program));
+    };
+}
+
+test "isLocalUrl" {
+    try testing.expect(isLocalUrl("http://localhost:1234/v1"));
+    try testing.expect(isLocalUrl("http://127.0.0.1"));
+    try testing.expect(isLocalUrl("http://[::1]:8080/v1"));
+    try testing.expect(!isLocalUrl("https://api.openai.com/v1"));
+    try testing.expect(!isLocalUrl("http://localhost.evil.com/v1"));
+    try testing.expect(!isLocalUrl("http://localhost@evil.com/v1"));
+}
+
+test "a program can be the provider" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var diag: Diag = .{};
+    const cfg = try parse(arena,
+        \\provider: mine
+        \\providers:
+        \\  mine:
+        \\    kind: cli
+        \\    command: my-program --flag ""
+    , &diag);
+    const p = cfg.active().?;
+    try testing.expectEqual(Kind.cli, p.kind);
+    try testing.expectEqualStrings("my-program --flag \"\"", p.command);
+    // We can't know where a program sends the text, so it counts as cloud.
+    try testing.expect(!p.isLocal());
+    // The built-in one for Claude Code.
+    try testing.expectEqualStrings(claude_command, cfg.find("claude").?.command);
+
+    // Without a command there is nothing to run.
+    try testing.expectError(error.InvalidConfig, parse(arena,
+        \\provider: mine
+        \\providers:
+        \\  mine:
+        \\    kind: cli
+    , &diag));
+    try testing.expectEqualStrings("the active provider has no command", diag.message);
+}
+
+test "provider none turns AI off" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var diag: Diag = .{};
+    const cfg = try parse(arena_state.allocator(), "provider: none\n", &diag);
+    try testing.expectEqual(Kind.none, cfg.active().?.kind);
+}

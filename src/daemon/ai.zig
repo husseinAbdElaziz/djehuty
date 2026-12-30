@@ -21,7 +21,6 @@ const commit = @import("commit.zig");
 const Conn = daemon.Conn;
 const Daemon = daemon.Daemon;
 
-/// One line that wants an answer from the model.
 pub const Job = struct {
     conn: *Conn,
     provider: *const config.Provider,
@@ -253,7 +252,9 @@ fn subjectFor(
     const slot = d.ready.enter(io, d.gpa, cwd, all, ahead) catch return null;
     defer d.ready.leave(io, slot);
 
-    const changes = (commit.changes(arena, d.gpa, io, cwd, all) catch return null) orelse return null;
+    const hide = llm.hidesSecrets(d.cfg, provider);
+    const size: commit.Size = if (provider.isLocal()) .small else .large;
+    const changes = (commit.changes(arena, d.gpa, io, cwd, all, size, hide) catch return null) orelse return null;
     const key = commit.keyOf(changes);
     if (slot.subject.len > 0) {
         if (slot.key != key) {
@@ -266,7 +267,7 @@ fn subjectFor(
 
     const with_type = commit.projectUsesTypes(d.gpa, io, cwd) catch return null;
     const rule = if (with_type) prompt.commit_with_type else prompt.commit_with_verb;
-    const own = if (d.cfg.project_notes) notes.commitRules(arena, io, cwd, llm.hidesSecrets(d.cfg, provider)) catch return null else "";
+    const own = if (d.cfg.project_notes) notes.commitRules(arena, io, cwd, hide) catch return null else "";
     const own_rules = if (own.len > 0) std.fmt.allocPrint(arena, "{s}\n{s}\n", .{ prompt.commit_rules, own }) catch return null else "";
     const system = std.mem.concat(arena, u8, &.{
         prompt.system_commit,

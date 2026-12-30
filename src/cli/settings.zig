@@ -29,9 +29,51 @@ pub fn configCmd(ctx: *const Ctx) !void {
         if (ctx.args.len != 3) return ctx.fail("usage: djehuty config set <key> <value>   (example: djehuty config set provider anthropic)", .{});
         try config_file.update(ctx, &.{.{ ctx.args[1], ctx.args[2] }});
         try ctx.print("Saved {s} = {s}\n", .{ ctx.args[1], ctx.args[2] });
+        for ([_][]const u8{ "provider", "privacy.cloud_suggestions", "privacy.cloud_changes" }) |key| {
+            if (eql(u8, ctx.args[1], key)) try printCloudNote(ctx);
+        }
     } else {
         return ctx.fail("usage: djehuty config show | get <key> | set <key> <value> | path", .{});
     }
+}
+
+/// Shown after the user picks a provider, or changes what a cloud gets.
+pub fn printCloudNote(ctx: *const Ctx) !void {
+    try ctx.out.writeAll(try cloudNote(ctx.arena, try config_file.load(ctx)));
+}
+
+/// What a cloud provider doesn't do, or what it gets. Empty when there's nothing to say.
+fn cloudNote(arena: std.mem.Allocator, cfg: *const config.Config) ![]const u8 {
+    const p = cfg.active() orelse return "";
+    if (p.kind == .none or p.isLocal()) return "";
+    // The user turned these off already.
+    if (!cfg.suggest_enabled or !cfg.suggest_ai) return "";
+    if (cfg.seesChanges(p)) return std.fmt.allocPrint(arena,
+        \\
+        \\Note: '{s}' counts as a cloud provider. It gets your changed code when you write
+        \\a commit message or name a new branch.
+        \\
+    , .{p.name});
+    const typing: []const u8 = if (cfg.cloud_suggestions) "" else
+        \\  - AI suggestions while you type. Your history still works.
+        \\    To turn them on: djehuty config set privacy.cloud_suggestions true
+        \\    Then it gets the line you type, the folder path and your last 5 commands.
+        \\
+    ;
+    const changes: []const u8 = if (cfg.cloud_changes)
+        \\  - AI commit messages and branch names. They need the setting above.
+        \\
+    else
+        \\  - AI commit messages and branch names. They need your git changes.
+        \\    To turn them on too: djehuty config set privacy.cloud_changes true
+        \\    Then it gets your changed code when you write one.
+        \\
+    ;
+    return std.fmt.allocPrint(arena,
+        \\
+        \\Note: '{s}' counts as a cloud provider, so these are off:
+        \\{s}{s}
+    , .{ p.name, typing, changes });
 }
 
 pub const KeyStatus = struct {
@@ -118,5 +160,34 @@ pub fn keyCmd(ctx: *const Ctx) !void {
         try ctx.print("{s}\n", .{if (removed) "Deleted." else "There was no key."});
     } else {
         return ctx.fail(usage, .{});
+    }
+}
+
+test "only a cloud provider gets a note" {
+    const testing = std.testing;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const Case = struct { text: []const u8, has: []const []const u8 = &.{}, not: []const u8 = "" };
+    const typing = "set privacy.cloud_suggestions true";
+    const changes = "set privacy.cloud_changes true";
+    for ([_]Case{
+        .{ .text = "provider: claude\n", .has = &.{ typing, changes } },
+        .{ .text = "provider: anthropic\n", .has = &.{ typing, changes } },
+        .{ .text = "provider: claude\nprivacy:\n  cloud_suggestions: true\n", .has = &.{changes}, .not = typing },
+        .{ .text = "provider: claude\nprivacy:\n  cloud_changes: true\n", .has = &.{ typing, "the setting above" }, .not = changes },
+        .{ .text = "provider: claude\nprivacy:\n  cloud_suggestions: true\n  cloud_changes: true\n", .has = &.{"It gets your changed code"}, .not = "are off" },
+        .{ .text = "provider: claude\nsuggest:\n  ai: false\n" },
+        .{ .text = "provider: apple\n" },
+        .{ .text = "provider: none\n" },
+        .{ .text = "provider: box\nproviders:\n  box:\n    kind: openai\n    base_url: http://localhost:1234/v1\n    model: m\n" },
+    }) |case| {
+        var diag: config.Diag = .{};
+        const cfg = try config.parse(arena, case.text, &diag);
+        const note = try cloudNote(arena, &cfg);
+        try testing.expectEqual(case.has.len > 0, note.len > 0);
+        for (case.has) |text| try testing.expect(std.mem.indexOf(u8, note, text) != null);
+        if (case.not.len > 0) try testing.expect(std.mem.indexOf(u8, note, case.not) == null);
     }
 }

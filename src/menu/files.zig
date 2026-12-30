@@ -1,14 +1,15 @@
 //! Files and folders.
 
 const std = @import("std");
-const Io = std.Io;
+const testing = std.testing;
 const Allocator = std.mem.Allocator;
 const base = @import("base.zig");
 const List = base.List;
 const Sources = base.Sources;
-const extends = base.extends;
 const words = @import("shell_words.zig");
 const platform = @import("../platform.zig");
+const Fixture = @import("fixture.zig").Fixture;
+const expectTexts = @import("fixture.zig").expectTexts;
 
 /// The shell expands "$HOME/x", "*.txt" and "$(...)", so we can't list them.
 const expands = if (platform.is_windows) "$*?" else "$*?`";
@@ -65,4 +66,73 @@ pub fn addPaths(list: *List, src: Sources, partial: []const u8, folders_only: bo
         const display = if (f.is_dir) try std.fmt.allocPrint(arena, "{s}/", .{f.name}) else f.name;
         try list.add(.{ .kind = if (f.is_dir) .folder else .file, .text = text.items, .display = display, .desc = if (f.is_dir) "folder" else "file" });
     }
+}
+
+test "files and folders" {
+    if (platform.is_windows) return error.SkipZigTest;
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.write("src/main.zig", "x");
+    try f.write("src/My File.txt", "x");
+    try f.write("notes.md", "x");
+    try f.write(".hidden", "x");
+
+    try expectTexts(try f.menu("cat "), &.{ "notes.md", "src/" });
+    try expectTexts(try f.menu("cat ."), &.{".hidden"});
+    try expectTexts(try f.menu("cd "), &.{"src/"});
+    const m = try f.menu("cat src/m");
+    try expectTexts(m, &.{ "src/main.zig", "src/My\\ File.txt" });
+    try testing.expectEqualStrings("main.zig", m.items[0].display);
+    try testing.expectEqual(@as(usize, 5), m.token_len);
+    // A name typed with a backslash still matches.
+    try expectTexts(try f.menu("cat src/My\\ F"), &.{"src/My\\ File.txt"});
+    try expectTexts(try f.menu("cat ~/no"), &.{"~/notes.md"});
+    // Tools with sub-commands only show files for something that looks like a path.
+    try expectTexts(try f.menu("git ./s"), &.{"./src/"});
+    // No rows for text the shell expands.
+    try expectTexts(try f.menu("cat $HOME/"), &.{});
+}
+
+test "a file name with a newline is never offered" {
+    if (platform.is_windows) return error.SkipZigTest;
+    var f = try Fixture.init();
+    defer f.deinit();
+    // Accepting such a row would put a second command on the line.
+    try f.write("evil\nrm -rf x", "x");
+    try f.write("tab\there", "x");
+    try f.write("fine.txt", "x");
+    try expectTexts(try f.menu("cat "), &.{"fine.txt"});
+
+    try f.write(".git/HEAD", "ref: refs/heads/main\n");
+    f.git_status = "?? evil\nrm -rf x\x00?? fine.txt\x00";
+    try expectTexts(try f.menu("git add "), &.{"fine.txt"});
+}
+
+test "a file name that looks like an option is offered as a file" {
+    if (platform.is_windows) return error.SkipZigTest;
+    var f = try Fixture.init();
+    defer f.deinit();
+    // Without "./", rm would read "-rf" as an option, and vim would run "+cmd".
+    try f.write("-rf", "x");
+    try f.write("+cmd", "x");
+    // zsh would turn "=ls" into the path of the ls program.
+    try f.write("=ls", "x");
+    try f.write("fine.txt", "x");
+    try expectTexts(try f.menu("cat "), &.{ "./+cmd", "./-rf", "\\=ls", "fine.txt" });
+
+    try f.write(".git/HEAD", "ref: refs/heads/main\n");
+    f.git_status = "?? --output=notes.md\x00?? fine.txt\x00";
+    try expectTexts(try f.menu("git add "), &.{ "./--output=notes.md", "fine.txt" });
+}
+
+test "files do not pop up where they make no sense" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.write("notes.md", "x");
+    // A known tool, nothing typed yet.
+    try expectTexts(try f.menu("git status "), &.{});
+    // An unknown tool that isn't about files.
+    try expectTexts(try f.menu("echo "), &.{});
+    try expectTexts(try f.menu("echo n"), &.{"notes.md"});
+    try expectTexts(try f.menu("cat "), &.{"notes.md"});
 }

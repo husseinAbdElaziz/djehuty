@@ -1,6 +1,7 @@
 //! Where djehuty keeps its files.
 
 const std = @import("std");
+const testing = std.testing;
 const Allocator = std.mem.Allocator;
 const EnvMap = std.process.Environ.Map;
 const Io = std.Io;
@@ -52,7 +53,7 @@ pub const Paths = struct {
         else
             try join(arena, &.{ home, ".local", "state", "djehuty" });
 
-        // Keep this the same as _DJ_SOCK in shell/djehuty.zsh.
+        // Keep this the same as _DJ_SOCK in shell/zsh/start.zsh.
         const socket = if (absolute(env.get("DJEHUTY_SOCKET"))) |s|
             try arena.dupe(u8, s)
         else
@@ -132,4 +133,58 @@ fn windowsDir(arena: Allocator, env: *const EnvMap, name: []const u8) Allocator.
 fn absolute(v: ?[]const u8) ?[]const u8 {
     const s = v orelse return null;
     return if (std.fs.path.isAbsolute(s)) s else null;
+}
+
+test "default and xdg paths" {
+    if (platform.is_windows) return error.SkipZigTest;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var env = EnvMap.init(arena);
+    try env.put("HOME", "/Users/me");
+    var p = try Paths.init(arena, &env);
+    try std.testing.expectEqualStrings("/Users/me/.config/djehuty/config.yaml", p.config_file);
+    try std.testing.expectEqualStrings("/Users/me/.local/state/djehuty/daemon.sock", p.socket);
+
+    try env.put("XDG_CONFIG_HOME", "/cfg");
+    try env.put("XDG_STATE_HOME", "/st");
+    try env.put("DJEHUTY_SOCKET", "/tmp/x.sock");
+    p = try Paths.init(arena, &env);
+    try std.testing.expectEqualStrings("/cfg/djehuty/config.yaml", p.config_file);
+    try std.testing.expectEqualStrings("/st/djehuty/history.tsv", p.history_file);
+    try std.testing.expectEqualStrings("/st/djehuty/zsh.histfile", p.zsh_histfile);
+    try std.testing.expectEqualStrings("/st/djehuty/bash.histfile", p.bash_histfile);
+    try std.testing.expectEqualStrings("/tmp/x.sock", p.socket);
+
+    // Relative paths are ignored.
+    try env.put("XDG_CONFIG_HOME", "cfg");
+    try env.put("XDG_STATE_HOME", "./st");
+    try env.put("DJEHUTY_SOCKET", "x.sock");
+    p = try Paths.init(arena, &env);
+    try std.testing.expectEqualStrings("/Users/me/.config/djehuty/config.yaml", p.config_file);
+    try std.testing.expectEqualStrings("/Users/me/.local/state/djehuty/daemon.sock", p.socket);
+    try env.put("HOME", "");
+    p = try Paths.init(arena, &env);
+    try std.testing.expectEqualStrings("/.local/state/djehuty/history.tsv", p.history_file);
+}
+
+test "the files live in the folders of the user" {
+    if (!platform.is_windows) return error.SkipZigTest;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var env = std.process.Environ.Map.init(arena);
+    try env.put("USERPROFILE", "C:\\Users\\me");
+    var p = try Paths.init(arena, &env);
+    try testing.expectEqualStrings("C:/Users/me", p.home);
+    try testing.expectEqualStrings("C:/Users/me/AppData/Local/djehuty/daemon.sock", p.socket);
+    try testing.expectEqualStrings("C:/Users/me/AppData/Roaming/djehuty/config.yaml", p.config_file);
+
+    try env.put("LOCALAPPDATA", "D:\\data\\");
+    // Another computer, so we don't use it.
+    try env.put("APPDATA", "\\\\server\\share");
+    p = try Paths.init(arena, &env);
+    try testing.expectEqualStrings("D:/data/djehuty/plugin.ps1", p.plugin_file);
+    try testing.expectEqualStrings("C:/Users/me/AppData/Roaming/djehuty/config.yaml", p.config_file);
 }

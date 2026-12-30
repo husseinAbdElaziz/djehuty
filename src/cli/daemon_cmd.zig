@@ -18,7 +18,6 @@ const Ctx = @import("ctx.zig").Ctx;
 const eql = std.mem.eql;
 const not_running = "the daemon isn't running. Run: djehuty daemon start";
 
-/// What the daemon says about itself, as text.
 pub const Stat = struct {
     pid: []const u8,
     uptime_s: []const u8,
@@ -140,7 +139,6 @@ pub fn record(ctx: *const Ctx) !void {
     // The daemon wants: exit code, folder, command, shell pid.
     for ([_][]const u8{ ctx.args[0], ctx.args[1], command, ctx.args[2] }) |part| try wire.field(arena, &line, part);
     client.send(ctx.io, ctx.paths.socket, line.items) catch {
-        // No daemon, so start one and try again.
         try start(ctx);
         client.send(ctx.io, ctx.paths.socket, line.items) catch return ctx.fail(not_running, .{});
     };

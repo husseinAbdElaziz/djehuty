@@ -4,11 +4,13 @@
 //! Asked for a name directly, the small Apple model gave much worse ones.
 
 const std = @import("std");
+const testing = std.testing;
 const Allocator = std.mem.Allocator;
 
-const config = @import("../config.zig");
 const menu = @import("../menu.zig");
 const commit = @import("commit.zig");
+const isBlank = @import("words.zig").isBlank;
+const nextWord = @import("words.zig").nextWord;
 
 const max_words = 5;
 const max_name = 50;
@@ -18,11 +20,9 @@ pub const Spot = struct {
     typed_len: usize,
 };
 
-/// The new name on this line, when this model may read the changes.
+/// The new name on this line.
 /// `expanded` is the line with the alias replaced. Both end with the name.
-pub fn spotFor(provider: *const config.Provider, buffer: []const u8, expanded: []const u8) ?Spot {
-    // The changes are the user's code, so they stay on this machine.
-    if (!provider.isLocal()) return null;
+pub fn spotFor(buffer: []const u8, expanded: []const u8) ?Spot {
     const spot = find(expanded) orelse return null;
     // The name, with the space before it.
     const tail = expanded[expanded.len - spot.typed_len - 1 ..];
@@ -40,8 +40,8 @@ pub fn find(line: []const u8) ?Spot {
 
 /// Cuts an old name off the grey text: "git ch" gets "eckout -b " and not the
 /// branch of last week. That one exists already.
-pub fn cutOldName(provider: *const config.Provider, arena: Allocator, line: []const u8, ghost: []const u8) Allocator.Error![]const u8 {
-    if (ghost.len == 0 or !provider.isLocal()) return ghost;
+pub fn cutOldName(arena: Allocator, line: []const u8, ghost: []const u8) Allocator.Error![]const u8 {
+    if (ghost.len == 0) return ghost;
     const found = scan(try std.mem.concat(arena, u8, &.{ line, ghost })) orelse return ghost;
     return if (found.start >= line.len) ghost[0 .. found.start - line.len] else ghost;
 }
@@ -56,9 +56,9 @@ fn scan(line: []const u8) ?Found {
     var found: ?Found = null;
     var i: usize = 0;
     while (true) {
-        while (i < line.len and commit.isBlank(line[i])) i += 1;
+        while (i < line.len and isBlank(line[i])) i += 1;
         if (i == line.len) break;
-        const word = commit.nextWord(line, i);
+        const word = nextWord(line, i);
         i = word.end;
         if (word.separator) {
             state = .start;
@@ -83,7 +83,7 @@ fn scan(line: []const u8) ?Found {
         }
     }
     // The line ends with "-b ", so the name starts here.
-    if (state == .name and commit.isBlank(line[line.len - 1])) return .{ .start = line.len, .end = line.len };
+    if (state == .name and isBlank(line[line.len - 1])) return .{ .start = line.len, .end = line.len };
     return found;
 }
 
@@ -146,7 +146,7 @@ fn usesFolders(taken: []const []const u8) bool {
 fn slug(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
     const small = [_][]const u8{ "a", "an", "and", "by", "for", "from", "in", "is", "it", "its", "of", "on", "the", "to", "with" };
     // What comes after these is a detail, so a name can stop there.
-    const stops = [_][]const u8{ "after", "because", "before", "from", "if", "instead", "so", "when", "while", "without" };
+    const stops = [_][]const u8{ "after", "because", "before", "from", "if", "instead", "into", "so", "when", "while", "without" };
     const lower = try std.ascii.allocLowerString(arena, text);
     for (lower) |*c| {
         if (!std.ascii.isAlphanumeric(c.*)) c.* = ' ';
@@ -163,4 +163,98 @@ fn slug(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
         n += 1;
     }
     return out.items;
+}
+
+test "the name of a new branch is found" {
+    const lines = [_]struct { []const u8, []const u8 }{
+        .{ "git checkout -b ", "" },
+        .{ "git checkout -b fix/lo", "fix/lo" },
+        .{ "git checkout --track -B x", "x" },
+        .{ "git switch -c ", "" },
+        .{ "git switch --create feat/", "feat/" },
+        .{ "git stash && git checkout -b a", "a" },
+    };
+    for (lines) |line| {
+        const spot = find(line[0]) orelse return error.NoSpot;
+        try testing.expectEqualStrings(line[1], line[0][line[0].len - spot.typed_len ..]);
+    }
+    for ([_][]const u8{
+        "",
+        "git checkout ",
+        // No space after "-b" yet.
+        "git checkout -b",
+        "git checkout main",
+        // The name is done.
+        "git checkout -b new ",
+        "git checkout -b new origin/main",
+        // "-c" and "-b" mean something else here.
+        "git checkout -c ",
+        "git switch -b ",
+        "git commit -b ",
+        "git -C other checkout -b ",
+        "echo git checkout -b ",
+        "git checkout -b $(date",
+        "git checkout -b \"a",
+        "git checkout -b x; ls ",
+    }) |line| {
+        testing.expect(find(line) == null) catch |err| {
+            std.debug.print("found a name in: {s}\n", .{line});
+            return err;
+        };
+    }
+}
+
+test "the name is found with an alias too" {
+    const line = "git checkout -b ";
+    try testing.expect(spotFor(line, line) != null);
+    try testing.expect(spotFor("gcb fix", "git checkout -b fix") != null);
+}
+
+test "an old branch name is cut off the grey text" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqualStrings("eckout -b ", try cutOldName(arena, "git ch", "eckout -b feat/old"));
+    try testing.expectEqualStrings("eckout main", try cutOldName(arena, "git ch", "eckout main"));
+}
+
+fn expectSuffix(want: ?[]const u8, typed: []const u8, answer: []const u8, taken: []const []const u8) !void {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const got = try suffix(arena_state.allocator(), typed, answer, taken);
+    if (want) |w| try testing.expectEqualStrings(w, got orelse return error.NoName) else try testing.expect(got == null);
+}
+
+test "a commit subject becomes a branch name" {
+    const folders = &.{ "main", "feat/old" };
+    try expectSuffix("fix/check-powershell-version", "", "fix: check PowerShell version before installing", folders);
+    try expectSuffix("feat/add-logout-menu", "", "\"feat(ui): Add a logout to the menu.\"", folders);
+    // The first branch of a project.
+    try expectSuffix("fix/check-version", "", "fix: check version", &.{"main"});
+    // This project has no "/" in its names.
+    try expectSuffix("check-version", "", "fix: check version", &.{ "main", "login" });
+    try expectSuffix("add-logout", "", "Add logout", folders);
+    // Goes on from what is typed.
+    try expectSuffix("eck-version", "fix/ch", "fix: check version", folders);
+    try expectSuffix("eck-version", "ch", "fix: check version", folders);
+    try expectSuffix("check-version", "feature/", "fix: check version", folders);
+    try expectSuffix(null, "fix/other", "fix: check version", folders);
+    // It exists already.
+    try expectSuffix(null, "", "feat: old", folders);
+    // Only five words, and nothing that means something to the shell.
+    try expectSuffix("one-two-three-four-five", "", "one two three four five six", folders);
+    try expectSuffix("refactor/split-history-commit", "", "refactor: split history and commit into modules", folders);
+    try expectSuffix("rm-rf-home", "", "$(rm -rf ~/home); `", folders);
+    try expectSuffix(null, "", "", folders);
+    try expectSuffix(null, "", "!!!", folders);
+}
+
+test "the typed name becomes the start of a subject" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqualStrings("fix: tab ui", try subjectStart(arena, "fix/tab-ui"));
+    try testing.expectEqualStrings("fix: ", try subjectStart(arena, "fix/"));
+    try testing.expectEqualStrings("", try subjectStart(arena, "feature/"));
+    try testing.expectEqualStrings("tab", try subjectStart(arena, "tab-"));
 }

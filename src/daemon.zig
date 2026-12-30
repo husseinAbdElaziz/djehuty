@@ -61,7 +61,6 @@ pub const Daemon = struct {
     commands_busy: bool = false,
     commands_ready: Io.Condition = .init,
 
-    /// Set when a client asks us to stop.
     stop: Io.Event = .unset,
 
     /// The last "git status". Typing a file name needs it on every key.

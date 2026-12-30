@@ -19,7 +19,6 @@ pub fn fade(age: u64, half_life: f32) f32 {
     return @exp2(-@min(x, 120));
 }
 
-/// One command that was run in a folder.
 pub const Use = struct {
     id: u32,
     /// Fading count, as of `last_seq`.

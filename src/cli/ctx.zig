@@ -25,7 +25,6 @@ pub const Ctx = struct {
     out: *Io.Writer,
     err: *Io.Writer,
     in: *Io.Reader,
-    /// Arguments after the command name.
     args: []const []const u8,
 
     pub fn fail(self: *const Ctx, comptime fmt: []const u8, args: anytype) Reported {
@@ -84,7 +83,6 @@ pub const Ctx = struct {
         return self.readLine();
     }
 
-    /// Like `readLine`, but hides what you type.
     pub fn readSecret(self: *const Ctx, label: []const u8) !?[]const u8 {
         const stdin = Io.File.stdin();
         // Only the Mac stores keys, so nobody asks for one on Windows.

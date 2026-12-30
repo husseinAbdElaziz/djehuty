@@ -1,16 +1,16 @@
 //! Small files and folder listings, kept in memory.
 //!
 //! Opening a file is slow on some Macs, because security tools check every open.
-//! Reading its change time is about 200 times faster there. So we check that on
-//! every key press, and only read again when the file changed.
+//! So we check the change time on every key press (about 200 times faster there),
+//! and read the file again only when it changed.
 
 const std = @import("std");
+const testing = std.testing;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const TestDir = @import("test_dir.zig").TestDir;
 
-/// We stop reading a folder after this many names.
 pub const max_dir_entries = 5000;
-/// We don't read bigger files.
 const max_file_bytes = 4 << 20;
 /// Limits of the cache: files and folders, and bytes.
 const max_slots = 128;
@@ -29,7 +29,6 @@ const Stamp = struct {
     mtime: Io.Timestamp,
 };
 
-/// One cached file or folder listing.
 const Snapshot = struct {
     refs: std.atomic.Value(u32) = .init(1),
     /// Owns everything here, even this struct.
@@ -191,4 +190,116 @@ pub fn scanDir(arena: Allocator, io: Io, path: []const u8) ?[]const DirItem {
         out.append(arena, .{ .name = name, .is_dir = is_dir }) catch return null;
     }
     return out.items;
+}
+
+const Fixture = struct {
+    test_dir: TestDir,
+    cache: FsCache,
+    held: Held = .{},
+
+    fn init() !Fixture {
+        // The tests read files right after writing them.
+        return .{ .test_dir = try .init(), .cache = .{ .gpa = testing.allocator, .settle_ns = 0 } };
+    }
+
+    fn deinit(self: *Fixture) void {
+        self.held.release();
+        self.cache.deinit();
+        self.test_dir.deinit();
+    }
+
+    fn write(self: *Fixture, name: []const u8, data: []const u8) !void {
+        try self.test_dir.write(name, data);
+    }
+
+    fn path(self: *Fixture, name: []const u8) ![]const u8 {
+        return self.test_dir.path(name);
+    }
+
+    fn file(self: *Fixture, name: []const u8) !?[]const u8 {
+        return self.cache.file(testing.io, self.test_dir.arena.allocator(), &self.held, try self.path(name));
+    }
+
+    fn dir(self: *Fixture, name: []const u8) !?[]const DirItem {
+        return self.cache.dir(testing.io, self.test_dir.arena.allocator(), &self.held, try self.path(name));
+    }
+};
+
+fn has(items: []const DirItem, name: []const u8, is_dir: bool) bool {
+    for (items) |item| {
+        if (std.mem.eql(u8, item.name, name)) return item.is_dir == is_dir;
+    }
+    return false;
+}
+
+test "a file is read once, and again when it changed" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.write("a.txt", "one");
+
+    const first = (try f.file("a.txt")).?;
+    try testing.expectEqualStrings("one", first);
+    // The same pointer, so it wasn't read again.
+    try testing.expect(first.ptr == (try f.file("a.txt")).?.ptr);
+
+    try f.write("a.txt", "three!");
+    try testing.expectEqualStrings("three!", (try f.file("a.txt")).?);
+    // The old text is still valid for the request that holds it.
+    try testing.expectEqualStrings("one", first);
+
+    try testing.expect(try f.file("none.txt") == null);
+    // A folder isn't a file.
+    try testing.expect(try f.file("") == null);
+}
+
+test "a folder listing sees new files" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.write("b.txt", "x");
+    try f.test_dir.tmp.dir.createDirPath(testing.io, "sub");
+
+    const first = (try f.dir("")).?;
+    try testing.expectEqual(@as(usize, 2), first.len);
+    try testing.expect(has(first, "b.txt", false));
+    try testing.expect(has(first, "sub", true));
+    try testing.expect(first.ptr == (try f.dir("")).?.ptr);
+
+    // The change time only moves every 16 ms on Windows.
+    try testing.io.sleep(.fromMilliseconds(50), .awake);
+    try f.write("c.txt", "x");
+    const second = (try f.dir("")).?;
+    try testing.expectEqual(@as(usize, 3), second.len);
+    try testing.expect(has(second, "c.txt", false));
+
+    // A file isn't a folder.
+    try testing.expect(try f.dir("b.txt") == null);
+    try testing.expect(try f.dir("none") == null);
+}
+
+test "a file that changed a moment ago is read again" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.cache.settle_ns = 60 * std.time.ns_per_s;
+    try f.write("a.txt", "one");
+    const first = (try f.file("a.txt")).?;
+    const again = (try f.file("a.txt")).?;
+    try testing.expectEqualStrings("one", again);
+    try testing.expect(first.ptr != again.ptr);
+}
+
+test "the cache stays small" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    var name_buf: [32]u8 = undefined;
+    for (0..160) |i| {
+        const name = try std.fmt.bufPrint(&name_buf, "f{d}.txt", .{i});
+        try f.write(name, "x");
+        try testing.expectEqualStrings("x", (try f.file(name)).?);
+        // Each request releases what it read.
+        f.held.release();
+    }
+    try testing.expect(f.cache.slots.count() <= 128);
+    // The newest are still cached, the oldest are gone.
+    try testing.expect(f.cache.slots.contains(try f.path("f159.txt")));
+    try testing.expect(!f.cache.slots.contains(try f.path("f0.txt")));
 }

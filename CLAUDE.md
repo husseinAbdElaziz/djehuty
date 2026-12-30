@@ -36,12 +36,14 @@ Run e2e, bench or the Linux tests only when asked, or use `/linux-test`.
 
 ## Traps
 
-- A new `name.test.zig` must be added to `src/tests.zig`. If not, it never runs and nothing fails.
-- Tests live in a `name.test.zig` file next to the code, not inside the code file.
-- The socket path is built in three places that must match: `Paths.init` in `src/paths.zig`, `_DJ_SOCK` in `shell/djehuty.zsh` and `_dj_live_start` in `shell/djehuty.bash`.
+- Tests live in the code file, at the end. Not in a file of their own.
+- A file has at most 500 lines, tests included. When it gets longer, split it by topic into a folder with the same name: `src/history.zig` and `src/history/`.
+- A new code file with tests must be added to `src/tests.zig`. If not, its tests never run and nothing fails.
+- Tests that need a folder use `src/test_dir.zig`. Tests of the menu use `src/menu/fixture.zig`.
+- The socket path is built in three places that must match: `Paths.init` in `src/paths.zig`, `_DJ_SOCK` in `shell/zsh/start.zsh` and `_dj_live_start` in `shell/djehuty.bash`.
 - `src/live/` runs inside the user's bash. No allocation, and never wait for the daemon there. On Linux no libc. What differs between the systems is in `sys_linux.zig` and `sys_mac.zig`.
-- In `src/live/bash.zig` each function of bash must be `pub extern fn`. Else a missing one kills bash on a Mac.
-- The plugins are embedded in the binary. Edit `shell/djehuty.zsh` or `shell/djehuty.bash`, then rebuild.
+- In `src/live/readline.zig` each function of bash must be `pub extern fn`. Else a missing one kills bash on a Mac.
+- The plugins are embedded in the binary. Edit `shell/zsh/` or `shell/djehuty.bash`, then rebuild. The four zsh files are joined into one, in the order of `src/plugin.zig`.
 - `shell/djehuty.bash` must still parse in bash 3.2 (the one on a Mac), and must not use `return` at the top: with `eval` that would end the user's start file.
 - A shell is zsh when `DJEHUTY_SHELL` is not set. The zsh plugin does not set it. Keep it so.
 - Code that differs between macOS and Linux goes in `src/platform.zig`.
