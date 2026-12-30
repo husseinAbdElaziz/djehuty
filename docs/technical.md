@@ -775,7 +775,7 @@ Djehuty is written in [Zig](https://ziglang.org) 0.17.1 and has no third-party d
 | `shell/zsh/` | The zsh plugin, in four parts |
 | `shell/djehuty.bash` | The bash plugin |
 | `shell/djehuty.ps1` | The PowerShell plugin |
-| `helper/powershell/` | The C# part of it. `scripts/predictor.sh` compiles it into a DLL, and that goes inside `djehuty.exe`. |
+| `helper/powershell/` | The C# part of it. `scripts/predictor.sh` (on Windows `predictor.ps1`) compiles it into a DLL, and that goes inside `djehuty.exe`. |
 | `src/live.zig`, `src/live/` | The library for live suggestions in bash |
 | `site/` | The [docs site](#docs-site) |
 

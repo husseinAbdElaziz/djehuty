@@ -99,6 +99,13 @@ else
   has "a new bash wakes the daemon" "$($DJ daemon status 2>&1)" "Running"
   has "the daemon reads the bash history" "$($DJ suggest 'mybasht')" $'ghost: ool beta\n'
   hasnt "a time in the bash history is not a command" "$($DJ suggest '#17')" "ghost: 0"
+  # A fast command can start the daemon before the plugin does, so before the path is saved.
+  $DJ daemon stop >/dev/null
+  rm -f $XDG_STATE_HOME/djehuty/bash.histfile
+  send $'echo bash-wakes-$((1+1))\n'
+  wait_for "bash-wakes-2" 3
+  for i in {1..30}; do $DJ daemon status >/dev/null 2>&1 && break; sleep 0.1; done
+  has "a daemon that a command starts reads the bash history" "$($DJ suggest 'mybasht')" $'ghost: ool beta\n'
 
   send "cd $T/bhome"$'\n'
   send $'echo bash-ran-$((1+1))\n'
@@ -142,7 +149,8 @@ else
   send 'show me the files'
   send $'\x07'
   wait_for "ls -la" 5 && ok "bash: Ctrl-G turns English into a command" || bad "bash: Ctrl-G turns English into a command" $PTY_OUT
-  has "the model is asked for a bash command" "$(tail -1 $T/requests.log)" "one shell command for bash"
+  # Not just the last line of the log: a suggestion in the background can come after it.
+  has "the model is asked for a bash command" "$(grep 'Request: show me the files' $T/requests.log | tail -1)" "one shell command for bash"
   send $'\x15'
   # Enter while the model is thinking must not run a command you didn't read.
   PTY_OUT=""

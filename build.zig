@@ -112,10 +112,14 @@ fn addDetails(b: *std.Build, mod: *std.Build.Module, version: []const u8) void {
 fn addPlugins(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarget) void {
     if (target.result.os.tag == .windows) {
         mod.addAnonymousImport("djehuty.ps1", .{ .root_source_file = b.path("shell/djehuty.ps1") });
-        // PowerShell compiles the C# part of its plugin.
-        const compile = b.addSystemCommand(&.{"sh"});
+        // PowerShell compiles the C# part of its plugin. No sh on Windows, the one of Git Bash sometimes hangs.
+        const on_windows = b.graph.host.result.os.tag == .windows;
+        const compile = b.addSystemCommand(if (on_windows)
+            &.{ "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File" }
+        else
+            &.{"sh"});
         compile.setCwd(b.path("."));
-        compile.addFileArg(b.path("scripts/predictor.sh"));
+        compile.addFileArg(b.path(if (on_windows) "scripts/predictor.ps1" else "scripts/predictor.sh"));
         mod.addAnonymousImport("predictor.dll", .{ .root_source_file = compile.addOutputFileArg("predictor.dll") });
         for ([_][]const u8{ "predictor.cs", "menu.cs" }) |name| compile.addFileArg(b.path(b.fmt("helper/powershell/{s}", .{name})));
         return;
