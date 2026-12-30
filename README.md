@@ -244,7 +244,7 @@ This keeps your settings, history and keys. To delete those too, see [uninstall]
 
 ## Documentation
 
-The [reference](docs/technical.md) has the rest:
+The [docs site](https://husseinabdelaziz.github.io/djehuty/) has everything on separate pages, with search. The [reference](docs/technical.md) has the same details in one file:
 
 - [All settings](docs/technical.md#configuration)
 - [How it works](docs/technical.md#how-it-works)

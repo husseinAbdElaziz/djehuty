@@ -1,0 +1,45 @@
+name: archives
+
+# Builds the release archives when a pull request changes how they are made.
+# Other changes don't need it: the release workflow builds everything again, and a failed build isn't published.
+on:
+  pull_request:
+    paths: [build.zig, build.zig.zon, "helper/apple/**", "packaging/**", scripts/release.sh, .github/workflows/archives.yml]
+  # To check by hand before a release
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: archives-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      # One run shows every problem.
+      fail-fast: false
+      matrix:
+        include:
+          - { part: macos, os: macos-26-intel }
+          - { part: linux, os: ubuntu-latest }
+          - { part: windows, os: ubuntu-latest }
+    name: ${{ matrix.part }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+          # We measured it, the cache doesn't make release builds faster.
+          use-cache: false
+      - name: Release build
+        run: scripts/release.sh ci ${{ matrix.part }}
+      # The Mac archive comes from another job, so use any checksum here.
+      - name: Homebrew formula
+        if: matrix.part == 'linux'
+        run: |
+          cp dist/djehuty-ci-linux-x86_64.tar.gz.sha256 dist/djehuty-ci-macos-universal.tar.gz.sha256
+          scripts/release.sh ci formula
