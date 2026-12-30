@@ -43,7 +43,7 @@ jobs:
           if pr=$(gh api "$api/commits/$GITHUB_SHA" --jq '.parents[1].sha // empty') && [ -n "$pr" ] &&
             [ "$(gh api "$api/commits/$pr" --jq .commit.tree.sha)" = "$CODE" ] &&
             passed=$(gh api "$api/actions/workflows/ci.yml/runs?event=pull_request&status=success&head_sha=$pr" --jq .total_count) && [ "$passed" -gt 0 ] &&
-            # A new pull request starts with the Zig cache of main. Without one its tests take 5 minutes longer.
+            # A new pull request starts with the Zig cache of main. Without one its Mac tests take up to 5 minutes longer.
             cached=$(gh api "$api/actions/caches?ref=refs/heads/main&key=setup-zig-cache-v2-test-zig-x86_64-macos-$ZIG-" --jq .total_count) && [ "$cached" -gt 0 ]
           then
             echo "Same code as $pr, which passed." >> "$GITHUB_STEP_SUMMARY"

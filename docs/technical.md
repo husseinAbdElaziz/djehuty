@@ -815,7 +815,7 @@ A release has one archive for macOS (Apple Silicon and Intel), one for each Linu
 
 Notes:
 
-- Tag a commit where `ci` is green. Then the release doesn't run the unit tests again, which saves about 5 minutes.
+- Tag a commit where `ci` is green. Then the release doesn't run the unit tests again.
 - A pull request builds the archives only when it changes how they are made, like `build.zig` or `scripts/release.sh`. To check them before a tag, run the `archives` workflow by hand.
 - The workflow needs a secret named `HOMEBREW_TAP_TOKEN`, a token that can write to `homebrew-tap`. Without it the last step fails and Homebrew doesn't get the new version.
 - The formula comes from `packaging/djehuty.rb`, so change it there. The next release overwrites the one in the tap.

@@ -24,7 +24,7 @@ jobs:
           version: 0.17.1
           # A tag can't use the cache of an older tag.
           use-cache: false
-      # The unit tests take about 5 minutes here. Skip them when ci passed on this same commit.
+      # Skip the unit tests when ci passed on this same commit.
       - name: Look for a green ci run
         id: ci
         env:
