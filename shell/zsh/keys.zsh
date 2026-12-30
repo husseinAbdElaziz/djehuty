@@ -47,12 +47,13 @@ _dj_translate() {
     while (( PENDING + KEYS_QUEUED_COUNT > 0 )); do zle read-command; done
     BUFFER=$out
     CURSOR=$#BUFFER
-    _DJ_SEEN=$BUFFER
-    # An answer for the old text can still come. It must not show after the new command.
-    (( _DJ_SEQ++ ))
   else
     zle -M -- "${out:-djehuty: no answer}"
   fi
+  # A suggestion for the old text can still come. It must not show after the new command,
+  # and it would wipe the message.
+  _DJ_SEEN=$BUFFER
+  (( _DJ_SEQ++ ))
 }
 
 _dj_preexec() {

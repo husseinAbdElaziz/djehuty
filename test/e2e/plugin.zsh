@@ -85,6 +85,12 @@ check() {
   PATH=$PWD/fakebin:$PATH _dj_translate
   exec {fd}<<<$'a\t10\t in this folder'
   _dj_on_data $fd; print -r -- "late:[$BUFFER][$_DJ_GHOST]"
+  # When Ctrl-G shows a message, a late suggestion would wipe it.
+  print -r -- $'#!/bin/sh\necho "djehuty: a message" >&2\nexit 1' > fakebin/djehuty
+  _dj_clear_all; _DJ_SEQ=10; BUFFER='what is git?'; CURSOR=$#BUFFER
+  PATH=$PWD/fakebin:$PATH _dj_translate
+  exec {fd}<<<$'a\t10\t -h'
+  _dj_on_data $fd; print -r -- "late-message:[$BUFFER][$_DJ_GHOST]"
   # Wide letters: all rows of the box have the same width.
   _dj_clear_all; _DJ_SEQ=9; BUFFER='cat '; CURSOR=4
   exec {fd}<<<$'s\t9\t\t\t\t0\tf\t日本語のファイル.txt\t\tfile\tf\tplain.txt\t\tfile'
@@ -109,6 +115,7 @@ has "the plugin sends nothing from vared" "$out" "asks:[ptn]"$'\n'"vared-done"
 has "half an answer does not block the shell" "$out" "part1:[]"
 has "the rest of the answer completes it" "$out" "part2:[ -la]"
 has "a late answer does not show after Ctrl-G" "$out" "late:[ls -la][]"
+has "a late answer does not wipe the message of Ctrl-G" "$out" "late-message:[what is git?][]"
 has "wide letters keep the list box even" "$out" "box-even"
 
 # The plugin and the binary must use the same socket path.

@@ -23,7 +23,9 @@ pub fn systemCmd(shell: Shell) []const u8 {
             \\{s}
             \\Never invent flags. If you are not sure a flag exists, pick a simpler command.
             \\Write "." for the current folder, not its full path.
-            \\If the request can not be done with a command, reply with one line that starts with "# " and says why.
+            \\The user runs the command, not you. So a command that needs the network or a password is fine.
+            \\If the request only asks for an explanation, reply with "# " and then the answer itself, in one sentence of at most 15 words.
+            \\If it is something no command can do, reply with exactly: # No command can do that.
         , .{ @tagName(s), platform.name, own_tools }),
     };
 }
