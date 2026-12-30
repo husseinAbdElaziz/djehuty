@@ -14,6 +14,9 @@ jobs:
     # Often there's no free arm64 Mac. This one is Intel, and it builds for both chips.
     runs-on: macos-26-intel
     timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
@@ -21,7 +24,16 @@ jobs:
           version: 0.17.1
           # A tag can't use the cache of an older tag.
           use-cache: false
+      # The unit tests take about 5 minutes here. Skip them when ci passed on this same commit.
+      - name: Look for a green ci run
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?status=success&head_sha=$GITHUB_SHA" --jq .total_count) || passed=0
+          echo "passed=$passed" >> "$GITHUB_OUTPUT"
       - name: Unit tests
+        if: steps.ci.outputs.passed == '0'
         run: zig build test --summary all
       - name: Universal release build
         run: scripts/release.sh "${GITHUB_REF_NAME#v}" macos

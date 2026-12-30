@@ -29,11 +29,13 @@ On this page, "inline suggestion" is the grey text after the cursor, and "menu" 
 ## How it works
 
 ```
-zsh plugin           --unix socket-->            djehuty daemon  -->  history + tool specs   (about 0.1 ms)
-bash plugin          --unix socket-->                            -->  AI model, after you pause typing
-PowerShell plugin    --unix socket-->
+zsh, bash or PowerShell plugin
+  --unix socket-->  djehuty daemon
+                      -->  history + tool specs (about 0.1 ms)
+                      -->  AI model, after you pause typing
 
-djehuty ask / cmd / explain / chat  -->  AI provider (Apple helper, HTTPS, or a local program)
+djehuty ask / cmd / explain / chat
+  -->  AI provider (Apple helper, HTTPS, or a local program)
 ```
 
 There is one daemon per user. It starts by itself and keeps the history, the tool specs and the model session in memory. On macOS it talks to the Apple on-device model through `djehuty-apple`, a small Swift program.
@@ -775,6 +777,7 @@ Djehuty is written in [Zig](https://ziglang.org) 0.17.1 and has no third-party d
 | `shell/djehuty.ps1` | The PowerShell plugin |
 | `helper/powershell/` | The C# part of it. `scripts/predictor.sh` compiles it into a DLL, and that goes inside `djehuty.exe`. |
 | `src/live.zig`, `src/live/` | The library for live suggestions in bash |
+| `site/` | The [docs site](#docs-site) |
 
 ```sh
 zig build                            # build
@@ -785,6 +788,17 @@ zig build bench -Doptimize=fast      # performance limits
 zig build replay -- ~/.zsh_history   # key presses saved on your own history (numbers only)
 zig build test --fuzz                # fuzz the parsers
 ```
+
+### Docs site
+
+`site/build.py` makes the [docs site](https://husseinabdelaziz.github.io/djehuty/) from this file and the README, so change the text here. It needs only Python 3. To see the site on your machine:
+
+```sh
+python3 site/build.py
+python3 -m http.server -d zig-out/site
+```
+
+A new `##` section needs a place in `GROUPS`, at the top of `site/build.py`. The build stops and tells you when it's missing. GitHub Actions publishes the site after a push to `main` (`.github/workflows/docs.yml`).
 
 ### Releasing
 
@@ -801,6 +815,7 @@ A release has one archive for macOS (Apple Silicon and Intel), one for each Linu
 
 Notes:
 
+- Tag a commit where `ci` is green. Then the release doesn't run the unit tests again, which saves about 5 minutes.
 - The workflow needs a secret named `HOMEBREW_TAP_TOKEN`, a token that can write to `homebrew-tap`. Without it the last step fails and Homebrew doesn't get the new version.
 - The formula comes from `packaging/djehuty.rb`, so change it there. The next release overwrites the one in the tap.
 - To build the same files on your Mac, run `scripts/release.sh 0.2.0`. They go into `dist/`.

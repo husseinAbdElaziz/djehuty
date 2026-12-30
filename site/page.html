@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en" data-root="{{root}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}} - Djehuty</title>
+<meta name="description" content="{{description}}">
+<meta property="og:title" content="{{title}} - Djehuty">
+<meta property="og:description" content="{{description}}">
+<meta property="og:image" content="https://husseinabdelaziz.github.io/djehuty/icon.png">
+<meta name="color-scheme" content="light dark">
+<script>
+  // Before the first paint, so a saved theme doesn't flash
+  try { document.documentElement.dataset.theme = localStorage.getItem('djehuty-theme') || ''; } catch {}
+</script>
+<link rel="icon" href="{{root}}icon-small.png">
+<link rel="stylesheet" href="{{root}}style.css">
+<script src="{{root}}app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="{{home}}"><img src="{{root}}icon-small.png" alt="" width="30" height="30">Djehuty</a>
+    <button class="find" type="button" aria-label="Search the docs" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></svg>
+      <span>Search</span><kbd>/</kbd>
+    </button>
+    <nav class="links" aria-label="Project">
+      <a href="{{github}}/releases">Releases</a>
+      <a href="{{github}}">GitHub</a>
+      <button class="theme" type="button" aria-label="Switch between light and dark">
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path class="sun" d="M8 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM8 1v1.4M8 13.6V15M1 8h1.4M13.6 8H15M3.05 3.05l1 1M11.95 11.95l1 1M3.05 12.95l1-1M11.95 4.05l1-1"/>
+          <path class="moon" d="M13.5 9.6A6 6 0 0 1 6.4 2.5a6 6 0 1 0 7.1 7.1Z"/>
+        </svg>
+      </button>
+      <a class="install" href="{{root}}quick-start/">Install</a>
+    </nav>
+    <button class="menu" type="button" aria-label="Pages" aria-expanded="false" aria-controls="pages">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.5h12M2 10.5h12"/></svg>
+    </button>
+  </div>
+</header>
+<div class="wrap docs">
+  <nav class="side" id="pages" aria-label="Pages">{{sidebar}}</nav>
+  <main id="main">
+    {{icon}}
+    <h1>{{title}}</h1>
+    {{content}}
+    <nav class="steps" aria-label="Previous and next page">{{previous}}{{next}}</nav>
+    <footer>
+      <a href="{{source}}">Edit this page</a>
+      <a href="{{github}}/issues">Report a problem</a>
+      <a href="{{github}}/blob/main/LICENSE">MIT license</a>
+    </footer>
+  </main>
+</div>
+<dialog id="search" aria-label="Search the docs">
+  <div class="ask">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></svg>
+    <input type="text" role="combobox" aria-label="Search the docs" aria-expanded="true" aria-controls="results" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search the docs">
+    <button type="button" class="close">esc</button>
+  </div>
+  <div id="results" role="listbox" aria-label="Results"></div>
+</dialog>
+</body>
+</html>

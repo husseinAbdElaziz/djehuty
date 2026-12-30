@@ -1,9 +1,13 @@
 name: ci
 
+# A pull request runs the tests. A push to main builds the archives, to see that a release would work.
+# A change that touches only docs runs nothing here.
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**", "site/**", ".claude/**", .github/workflows/docs.yml, .github/workflows/release.yml]
   pull_request:
+    paths-ignore: ["**.md", "docs/**", "site/**", ".claude/**", .github/workflows/docs.yml, .github/workflows/release.yml]
 
 permissions:
   contents: read
@@ -15,7 +19,37 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A merge usually has the same code that already passed in its pull request, so main doesn't test it again.
+  tested:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      same: ${{ steps.check.outputs.same }}
+    steps:
+      # When one of these fails, the tests run.
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CODE: ${{ github.event.head_commit.tree_id }}
+        run: |
+          api=repos/$GITHUB_REPOSITORY
+          if pr=$(gh api "$api/commits/$GITHUB_SHA" --jq '.parents[1].sha // empty') && [ -n "$pr" ] &&
+            [ "$(gh api "$api/commits/$pr" --jq .commit.tree.sha)" = "$CODE" ] &&
+            passed=$(gh api "$api/actions/workflows/ci.yml/runs?event=pull_request&status=success&head_sha=$pr" --jq .total_count) && [ "$passed" -gt 0 ] &&
+            # A new pull request starts with the Zig cache of main. Without one its tests take 5 minutes longer.
+            cached=$(gh api "$api/actions/caches?ref=refs/heads/main&key=setup-zig-cache-v2-test-" --jq .total_count) && [ "$cached" -gt 0 ]
+          then
+            echo "Same code as $pr, which passed." >> "$GITHUB_STEP_SUMMARY"
+            echo "same=true" >> "$GITHUB_OUTPUT"
+          fi
+
   test:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
     # Intel, because often there's no free arm64 Mac.
     runs-on: macos-26-intel
     timeout-minutes: 20
@@ -30,10 +64,10 @@ jobs:
         run: zig build test --summary all
       - name: End-to-end tests
         run: zig build e2e
-      - name: Universal release build
-        run: scripts/release.sh ci macos
 
   test-linux:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -49,6 +83,8 @@ jobs:
         run: zig build e2e
 
   test-windows:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -69,7 +105,21 @@ jobs:
         timeout-minutes: 5
         run: pwsh -NoProfile -File test/e2e.ps1 zig-out/bin/djehuty.exe
 
+  macos-archive:
+    if: github.event_name == 'push'
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+          use-cache: false
+      - name: Universal release build
+        run: scripts/release.sh ci macos
+
   windows-archives:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -83,6 +133,7 @@ jobs:
 
   # Linux runners start fast, Mac runners don't.
   linux-archives:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
