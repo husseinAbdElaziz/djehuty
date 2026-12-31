@@ -108,10 +108,12 @@ has "an answer with one field for each row is read" "$out" $'rows:[atus][2][s|st
 has "typing on narrows the list at once" "$out" "kept:[1][status]"
 has "a folder somewhere else stays in the list by its name" "$out" "jump:[work-here/,~/far/Work-a/]"
 has "odd letters do not confuse the list" "$out" "odd1:[1]"$'\n'"odd2:[1]"
-has "the plugin asks for the list in the new format" "$out" "asks:[pt]"
-has "the plugin says when cd can go anywhere" "$out" "asks:[ptc]"
-has "the plugin says when it is not the first line of a command" "$out" "asks:[ptn]"
-has "the plugin sends nothing from vared" "$out" "asks:[ptn]"$'\n'"vared-done"
+# On macOS the plugin adds "h" to the flags.
+fl=pt; [[ $OSTYPE == darwin* ]] && fl=pth
+has "the plugin asks for the list in the new format" "$out" "asks:[$fl]"
+has "the plugin says when cd can go anywhere" "$out" "asks:[${fl}c]"
+has "the plugin says when it is not the first line of a command" "$out" "asks:[${fl}n]"
+has "the plugin sends nothing from vared" "$out" "asks:[${fl}n]"$'\n'"vared-done"
 has "half an answer does not block the shell" "$out" "part1:[]"
 has "the rest of the answer completes it" "$out" "part2:[ -la]"
 has "a late answer does not show after Ctrl-G" "$out" "late:[ls -la][]"
