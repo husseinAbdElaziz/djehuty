@@ -121,7 +121,7 @@ pub fn next(self: *History, q: Query) ?[]const u8 {
     const cmd = self.entries.items[b.next].cmd;
     if (std.mem.indexOfScalar(u8, cmd, '\n') != null) return null;
     if (q.check) |check| {
-        if (!check.ok(cmd)) return null;
+        if (!check.okAll(cmd)) return null;
     }
     return cmd;
 }

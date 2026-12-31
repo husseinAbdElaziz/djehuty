@@ -31,6 +31,8 @@ typeset -gA _DJ_TOOK=()         # for this line: letters taken, per source
 typeset -g _DJ_SEEN=""          # last buffer we asked about
 typeset -gi _DJ_ASKED=-1        # id of the request that has no answer yet
 typeset -gi _DJ_RETRY_AT=0      # don't try to connect before this time
+typeset -gi _DJ_HEAL_AT=0       # don't restart the daemon before this time
+typeset -g _DJ_HEAL_DIR=""      # last folder the daemon could not open
 typeset -g _DJ_CMD=""           # command that is running now
 typeset -g _DJ_CMD_PWD=""       # folder it was typed in
 typeset -g _DJ_LAST_CMD=""      # last finished command
@@ -103,6 +105,23 @@ _dj_esc() {
 # Start the daemon in the background. It does nothing when one is running.
 _dj_start_daemon() {
   HISTFILE=$HISTFILE command djehuty daemon start >/dev/null 2>&1 &!
+}
+
+# macOS gives the daemon the file permissions of the app that started it.
+# So when it can't open a folder that this terminal can, start it again from here.
+_dj_heal() {
+  emulate -L zsh
+  local dir=$1
+  [[ $dir == /* && $dir != "$_DJ_HEAL_DIR" ]] || return 0
+  # At most once a minute, or two terminals with different permissions keep restarting it.
+  (( EPOCHSECONDS < _DJ_HEAL_AT )) && return 0
+  _DJ_HEAL_DIR=$dir
+  # If this shell can't list the folder either, a new daemon doesn't help.
+  local -a hit
+  hit=("$dir"/*(DNY1))
+  (( $#hit )) || return 0
+  _DJ_HEAL_AT=$(( EPOCHSECONDS + 60 ))
+  HISTFILE=$HISTFILE command djehuty daemon restart >/dev/null 2>&1 &!
 }
 
 _dj_disconnect() {

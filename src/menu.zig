@@ -24,6 +24,7 @@ pub const max_items = base.max_items;
 pub const Kind = base.Kind;
 pub const Item = base.Item;
 pub const Sources = base.Sources;
+pub const RepoMemo = git.Memo;
 pub const inList = base.inList;
 pub const CommandIndex = commands.CommandIndex;
 pub const projectRoot = git.projectRoot;
@@ -136,36 +137,85 @@ const ProjectNames = struct {
     no_files: bool = false,
 };
 
+/// A place that knows names of the project, like the branches of the repo.
+/// For a new one, write the two functions and add a line to `name_sources`.
+const NameSource = struct {
+    /// True when the names fit this command.
+    owns: *const fn (ctx: specs.Context) bool,
+    add: *const fn (list: *List, m: *Menu, src: Sources, ctx: specs.Context) Allocator.Error!ProjectNames,
+    /// It can set `Menu.exact`, then guesses from the history are checked against the rows.
+    checked: bool = false,
+};
+
+const name_sources = [_]NameSource{
+    .{ .owns = isGit, .add = addGitNames, .checked = true },
+    .{ .owns = isNode, .add = addScriptNames, .checked = true },
+    .{ .owns = isSsh, .add = addSshNames },
+    .{ .owns = isMake, .add = addMakeNames },
+};
+
 /// Branches, scripts, hosts and targets.
 fn addProjectNames(list: *List, m: *Menu, src: Sources, ctx: specs.Context) Allocator.Error!ProjectNames {
-    const root = ctx.root;
-    const leaf = leafName(ctx);
-    const before = list.items.items.len;
-    if (eql(root, "git") and ctx.cmd != null) {
-        const no_files = try git.addGit(list, src, leaf, ctx.args, ctx.partial, &m.strong);
-        const found = list.items.items.len > before;
-        // We read the names from the repo itself, so the list is complete.
-        m.exact = found and ctx.args == 0 and inList(&.{ "checkout", "switch", "push", "pull", "fetch" }, leaf);
-        return .{ .closed = no_files or found, .no_files = no_files };
-    }
-    const is_run = eql(leaf, "run");
-    if (isNodeTool(root) and ctx.args == 0 and (is_run or (eql(leaf, root) and !eql(root, "npm")))) {
-        try project.addScripts(list, src, ctx.partial);
-        // After "run" only the scripts of this project fit.
-        // Without it the tool's own commands fit too, and we don't know them all.
-        const closed = is_run and !runsFile(ctx);
-        m.exact = closed and list.items.items.len > before;
-        return .{ .closed = closed };
-    }
-    if (eql(root, "ssh") and ctx.args == 0) {
-        try project.addSshHosts(list, src, ctx.partial);
-        return .{ .no_files = true };
-    }
-    if (eql(root, "make")) {
-        try project.addMakeTargets(list, src, ctx.partial);
-        return .{ .closed = true };
+    for (name_sources) |source| {
+        if (source.owns(ctx)) return source.add(list, m, src, ctx);
     }
     return .{};
+}
+
+/// True when a word of this command can be checked against the names of the project.
+pub fn checksNames(ctx: specs.Context) bool {
+    for (name_sources) |source| {
+        if (source.checked and source.owns(ctx)) return true;
+    }
+    return false;
+}
+
+fn isGit(ctx: specs.Context) bool {
+    return eql(ctx.root, "git") and ctx.cmd != null;
+}
+
+fn addGitNames(list: *List, m: *Menu, src: Sources, ctx: specs.Context) Allocator.Error!ProjectNames {
+    const before = list.items.items.len;
+    const names = try git.addGit(list, src, leafName(ctx), ctx.args, ctx.partial, &m.strong);
+    const found = list.items.items.len > before;
+    m.exact = found and names.complete;
+    return .{ .closed = names.no_files or found, .no_files = names.no_files };
+}
+
+fn isNode(ctx: specs.Context) bool {
+    return isNodeTool(ctx.root);
+}
+
+fn addScriptNames(list: *List, m: *Menu, src: Sources, ctx: specs.Context) Allocator.Error!ProjectNames {
+    const root = ctx.root;
+    const leaf = leafName(ctx);
+    const is_run = eql(leaf, "run");
+    if (ctx.args != 0 or !(is_run or (eql(leaf, root) and !eql(root, "npm")))) return .{};
+    const before = list.items.items.len;
+    try project.addScripts(list, src, ctx.partial);
+    // After "run" only the scripts of this project fit.
+    // Without it the tool's own commands fit too, and we don't know them all.
+    const closed = is_run and !runsFile(ctx);
+    m.exact = closed and list.items.items.len > before;
+    return .{ .closed = closed };
+}
+
+fn isSsh(ctx: specs.Context) bool {
+    return eql(ctx.root, "ssh") and ctx.args == 0;
+}
+
+fn addSshNames(list: *List, _: *Menu, src: Sources, ctx: specs.Context) Allocator.Error!ProjectNames {
+    try project.addSshHosts(list, src, ctx.partial);
+    return .{ .no_files = true };
+}
+
+fn isMake(ctx: specs.Context) bool {
+    return eql(ctx.root, "make");
+}
+
+fn addMakeNames(list: *List, _: *Menu, src: Sources, ctx: specs.Context) Allocator.Error!ProjectNames {
+    try project.addMakeTargets(list, src, ctx.partial);
+    return .{ .closed = true };
 }
 
 /// The last sub-command on the line, or the tool itself.
@@ -180,6 +230,11 @@ fn runsFile(ctx: specs.Context) bool {
 
 fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
+}
+
+pub fn hasRef(arena: Allocator, src: Sources, name: []const u8) Allocator.Error!bool {
+    const repo = try git.findRepo(arena, src, src.cwd) orelse return false;
+    return git.hasRef(arena, src, repo, name);
 }
 
 /// The local branches. Empty outside a repo.

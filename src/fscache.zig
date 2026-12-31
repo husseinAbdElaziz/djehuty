@@ -8,6 +8,7 @@ const std = @import("std");
 const testing = std.testing;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const platform = @import("platform.zig");
 const TestDir = @import("test_dir.zig").TestDir;
 
 pub const max_dir_entries = 5000;
@@ -51,6 +52,8 @@ const Snapshot = struct {
 /// Snapshots that one request is using. They stay alive until `release`.
 pub const Held = struct {
     list: std.ArrayList(*Snapshot) = .empty,
+    /// A folder that macOS didn't let us open, or empty.
+    denied: []const u8 = "",
 
     pub fn release(self: *Held) void {
         for (self.list.items) |snap| snap.release();
@@ -86,7 +89,10 @@ pub const FsCache = struct {
     }
 
     fn get(self: *FsCache, io: Io, arena: Allocator, held: *Held, path: []const u8, want_dir: bool) ?*Snapshot {
-        const st = Io.Dir.cwd().statFile(io, path, .{}) catch return null;
+        const st = Io.Dir.cwd().statFile(io, path, .{}) catch |err| {
+            if (err == error.PermissionDenied) noteDenied(arena, held, path, want_dir);
+            return null;
+        };
         // Only read plain files. A named pipe would wait forever.
         if (st.kind != @as(Io.File.Kind, if (want_dir) .directory else .file)) return null;
         if (!want_dir and st.size > max_file_bytes) return null;
@@ -107,7 +113,10 @@ pub const FsCache = struct {
             }
         }
         // New or changed. Reading can be slow, so do it outside the lock.
-        const fresh = load(self.gpa, io, path, stamp, want_dir) orelse return null;
+        const fresh = load(self.gpa, io, path, stamp, want_dir) orelse {
+            if (notAllowed(io, path, want_dir)) noteDenied(arena, held, path, want_dir);
+            return null;
+        };
         // The caller gets the reference that `load` made.
         held.list.appendAssumeCapacity(fresh);
         self.mutex.lockUncancelable(io);
@@ -145,6 +154,27 @@ pub const FsCache = struct {
         snap.release();
     }
 };
+
+/// True when macOS says "Operation not permitted". A folder with no read bit gives
+/// another error, and a new daemon couldn't open that one either.
+fn notAllowed(io: Io, path: []const u8, is_dir: bool) bool {
+    if (!platform.is_mac) return false;
+    if (is_dir) {
+        var folder = Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| return err == error.PermissionDenied;
+        folder.close(io);
+    } else {
+        var file = Io.Dir.cwd().openFile(io, path, .{}) catch |err| return err == error.PermissionDenied;
+        file.close(io);
+    }
+    return false;
+}
+
+/// Only the first one of a request. For a file it's the folder of the file.
+fn noteDenied(arena: Allocator, held: *Held, path: []const u8, is_dir: bool) void {
+    if (!platform.is_mac or held.denied.len > 0) return;
+    const dir = if (is_dir) path else std.fs.path.dirname(path) orelse return;
+    held.denied = arena.dupe(u8, dir) catch "";
+}
 
 fn load(gpa: Allocator, io: Io, path: []const u8, stamp: Stamp, want_dir: bool) ?*Snapshot {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -285,6 +315,24 @@ test "a file that changed a moment ago is read again" {
     const again = (try f.file("a.txt")).?;
     try testing.expectEqualStrings("one", again);
     try testing.expect(first.ptr != again.ptr);
+}
+
+test "a folder that is missing or closed is not one that macOS refused" {
+    if (platform.is_windows) return error.SkipZigTest;
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.write("closed/a.txt", "x");
+    var folder = try Io.Dir.cwd().openDir(testing.io, try f.path("closed"), .{ .iterate = true });
+    defer folder.close(testing.io);
+    // No read bit: a new daemon couldn't open it either.
+    try folder.setPermissions(testing.io, .fromMode(0o300));
+    defer folder.setPermissions(testing.io, .fromMode(0o700)) catch {};
+
+    // Not checked: root can read it anyway.
+    _ = try f.dir("closed");
+    try testing.expect(try f.dir("gone") == null);
+    try testing.expect(try f.file("gone/a.txt") == null);
+    try testing.expectEqualStrings("", f.held.denied);
 }
 
 test "the cache stays small" {

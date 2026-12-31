@@ -21,6 +21,8 @@ const slashes = if (platform.is_windows) "/\\" else "/";
 
 /// Max rows from words you typed before.
 const max_learned = 6;
+/// Max rows that are a whole line from the history.
+const max_lines = 3;
 
 /// "cd dje" can also go to a folder in another place. `spots` has the ones you use most,
 /// best first. They go after the folders here.
@@ -166,19 +168,21 @@ pub fn applyHistory(arena: Allocator, m: *Menu, hist: *History, buffer: []const 
     var line_buf: [history.WordIter.max_lines][]const u8 = undefined;
     const lines = it.lines(&line_buf);
     var out: std.ArrayList(Item) = .empty;
-    try out.ensureTotalCapacity(arena, items.len + lines.len);
+    try out.ensureTotalCapacity(arena, items.len + max_lines);
     out.appendSliceAssumeCapacity(items[0..pinned]);
     for (lines) |line| {
+        if (out.items.len == pinned + max_lines) break;
         if (line.len > 200 or std.mem.indexOfScalar(u8, line, '\n') != null) continue;
-        // We already have a row for this.
+        // We already have a row for this. "cd src" is the folder row "src/".
         var dup = false;
+        const rest = std.mem.trimEnd(u8, line[head.len..], slashes);
         for (items) |item| {
-            if (std.mem.eql(u8, item.text, line[head.len..])) dup = true;
+            if (std.mem.eql(u8, std.mem.trimEnd(u8, item.text, slashes), rest)) dup = true;
         }
         if (dup) continue;
         // Skip a line that can't work here, like "cd" to a folder that isn't here.
         if (q.check) |check| {
-            if (!check.ok(line)) continue;
+            if (!check.okAll(line)) continue;
         }
         const cmd = try arena.dupe(u8, line);
         out.appendAssumeCapacity(.{ .kind = .history, .text = cmd[head.len..], .display = cmd, .desc = "history" });
@@ -353,6 +357,24 @@ test "a line that can not work here is not a row" {
     var m = try f.menu("cd ");
     try applyHistory(f.arena(), &m, &h, "cd ", .{ .check = .{ .ctx = &unused, .func = noGone } });
     try expectTexts(m, &.{ "src/menu", "src/" });
+}
+
+test "lines that work here take the place of the ones that don't" {
+    if (platform.is_windows) return error.SkipZigTest;
+    var f = try Fixture.init();
+    defer f.deinit();
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    // The newest lines are the heaviest, and none of them works here.
+    for ([_][]const u8{ "make old", "make one", "make two", "make three", "make four", "make gone-a", "make gone-b", "make gone-c" }) |cmd| {
+        _ = try h.record(.{ .cmd = cmd, .cwd = "/x" });
+    }
+
+    var unused: u8 = 0;
+    var m = try f.menu("make ");
+    try applyHistory(f.arena(), &m, &h, "make ", .{ .check = .{ .ctx = &unused, .func = noGone } });
+    // Still only three whole lines.
+    try expectTexts(m, &.{ "four", "three", "two" });
 }
 
 test "cd offers folders from somewhere else" {

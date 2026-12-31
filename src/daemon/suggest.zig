@@ -47,6 +47,7 @@ pub const Ghost = struct {
 ///   n: not the first line of the command
 ///   s: the shell is bash
 ///   k: the line is one word, and the shell knows it as an alias, a function or a builtin
+///   h: the shell wants to know when macOS doesn't let us open a folder
 pub fn onSuggest(
     conn: *Conn,
     seq_text: []const u8,
@@ -71,7 +72,8 @@ pub fn onSuggest(
     const cwd = try wire.unescape(arena, cwd_esc);
     const buffer = try wire.unescape(arena, buffer_esc);
     const expanded = if (expanded_esc.len > 0) try wire.unescape(arena, expanded_esc) else buffer;
-    const src: menu.Sources = .{ .io = io, .cwd = cwd, .home = d.paths.home, .cache = &d.fs, .held = &held };
+    var repo_memo: menu.RepoMemo = .{};
+    const src: menu.Sources = .{ .io = io, .cwd = cwd, .home = d.paths.home, .cache = &d.fs, .held = &held, .repo_memo = &repo_memo };
 
     var ghost: Ghost = .{};
     var list: menu.Menu = .{};
@@ -167,6 +169,12 @@ pub fn onSuggest(
         .word => .{ .rows_word = try tab.text(arena, buffer, ghost.text, std.mem.eql(u8, ghost.source, "menu"), list) },
     };
     conn.sendLine(try reply(arena, seq, ghost, list, format));
+    // Tell the shell which folder macOS refused, it restarts us if it can open it itself.
+    if (held.denied.len > 0 and std.mem.indexOfScalar(u8, flags, 'h') != null and
+        !shell_words.hasControl(held.denied) and std.mem.indexOfScalar(u8, held.denied, '\\') == null)
+    {
+        conn.sendLine(try std.fmt.allocPrint(arena, "x\t{s}", .{held.denied}));
+    }
 
     _ = d.requests.fetchAdd(1, .monotonic);
     const elapsed = t0.untilNow(io, .awake).toNanoseconds();

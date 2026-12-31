@@ -53,6 +53,8 @@ pub const Sources = struct {
     /// Without a cache every call reads the disk.
     cache: ?*fscache.FsCache = null,
     held: ?*fscache.Held = null,
+    /// Without it every call reads the repo again.
+    repo_memo: ?*@import("git.zig").Memo = null,
 
     /// Null when the file can't be read.
     pub fn read(self: Sources, arena: Allocator, path: []const u8) ?[]const u8 {
