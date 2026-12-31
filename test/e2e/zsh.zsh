@@ -57,6 +57,17 @@ sleep 0.3
 send $'\x01print -r -- picked: \x05\n'
 wait_for "picked: git stash" 3 && ok "arrow keys and Tab pick a row" || bad "arrow keys and Tab pick a row" $PTY_OUT
 
+# "source ~/.zshrc" lets other plugins take the arrow keys back, then loads us again.
+send $'bindkey "^[[B" down-line-or-history; eval "$(djehuty init zsh)"; print again-$((2+2))\n'
+wait_for "again-4" 3
+PTY_OUT=""
+send 'git st'
+wait_for "Stash changes" 3
+send $'\e[B\e[B\t'
+sleep 0.3
+send $'\x01print -r -- picked2: \x05\n'
+wait_for "picked2: git stash" 3 && ok "the menu keys work after the plugin is loaded again" || bad "the menu keys work after the plugin is loaded again" $PTY_OUT
+
 # Aliases work: "gst" is "git st" here.
 PTY_OUT=""
 send $'alias gg=git\n'
