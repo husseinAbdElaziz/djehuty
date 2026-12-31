@@ -186,27 +186,27 @@ _dj_take_key() {
     bindkey -- $key $widget
   done
 }
-if [[ $_DJ_MENU_ON == 1 ]]; then
-  () {
-    local -A _dj_binds
-    local line
-    local -a w
-    for line in "${(@f)$(bindkey -lL main; bindkey)}"; do
-      w=("${(@z)line}")
-      if [[ $w[1] == bindkey ]]; then
-        _dj_binds[keymap]=$w[3]
-      elif (( $#w == 2 )); then
-        _dj_binds[${(Q)w[1]}]=$w[2]
-      fi
-    done
-    _dj_take_key down   _dj_menu_down   '^[[B' '^[OB'
-    _dj_take_key up     _dj_menu_up     '^[[A' '^[OA'
-    _dj_take_key tab    _dj_menu_tab    '^I'
-    _dj_take_key enter  _dj_menu_enter  '^M'
-    # Esc closes the menu. In vi mode Esc already has a job, so we leave it.
-    [[ $_dj_binds[keymap] == emacs ]] && _dj_take_key escape _dj_menu_escape '^['
-  }
-fi
+_dj_take_keys() {
+  [[ $_DJ_MENU_ON == 1 ]] || return 0
+  local -A _dj_binds
+  local line
+  local -a w
+  for line in "${(@f)$(bindkey -lL main; bindkey)}"; do
+    w=("${(@z)line}")
+    if [[ $w[1] == bindkey ]]; then
+      _dj_binds[keymap]=$w[3]
+    elif (( $#w == 2 )); then
+      _dj_binds[${(Q)w[1]}]=$w[2]
+    fi
+  done
+  _dj_take_key down   _dj_menu_down   '^[[B' '^[OB'
+  _dj_take_key up     _dj_menu_up     '^[[A' '^[OA'
+  _dj_take_key tab    _dj_menu_tab    '^I'
+  _dj_take_key enter  _dj_menu_enter  '^M'
+  # Esc closes the menu. In vi mode Esc already has a job, so we leave it.
+  [[ $_dj_binds[keymap] == emacs ]] && _dj_take_key escape _dj_menu_escape '^['
+}
+_dj_take_keys
 
 (( ${+functions[_zsh_autosuggest_start]} )) && _dj_stop_autosuggest
 

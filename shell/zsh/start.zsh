@@ -4,7 +4,12 @@
 # It talks to the daemon over a unix socket, so a key press doesn't start a process.
 
 [[ -o interactive ]] || return 0
-(( ${+_DJ_LOADED} )) && return 0
+if (( ${+_DJ_LOADED} )); then
+  # Loaded again, for example by "source ~/.zshrc".
+  # Other plugins just took the arrow keys back, so take the menu keys again.
+  (( ${+functions[_dj_take_keys]} )) && _dj_take_keys
+  return 0
+fi
 zmodload zsh/net/socket 2>/dev/null || return 0
 zmodload zsh/datetime 2>/dev/null || return 0
 zmodload zsh/zselect 2>/dev/null || return 0
