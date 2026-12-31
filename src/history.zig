@@ -73,6 +73,19 @@ pub const Check = struct {
     pub fn ok(self: Check, line: []const u8) bool {
         return self.func(self.ctx, line);
     }
+
+    /// Like `ok`, but also checks each word of the first command, so "cd gone && ls" fails.
+    /// The commands in the middle are skipped, in "mkdir x && cd x && ls" the folder is new.
+    pub fn okAll(self: Check, line: []const u8) bool {
+        const first = line[0 .. std.mem.indexOfAny(u8, line, ";|&\n") orelse line.len];
+        var end: usize = 0;
+        while (end < first.len) {
+            while (end < first.len and first[end] == ' ') end += 1;
+            while (end < first.len and (first[end] != ' ' or first[end - 1] == '\\')) end += 1;
+            if (!self.ok(first[0..end])) return false;
+        }
+        return first.len == line.len or self.ok(line);
+    }
 };
 
 /// Where the user is and what they just did.

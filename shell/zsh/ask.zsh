@@ -33,6 +33,8 @@ _dj_on_init() {
   _DJ_PW_FRESH=0
   # Once per line is enough, it can't change while you type.
   _DJ_FLAGS=pt
+  # Only macOS has folders that one terminal can open and another can't.
+  [[ $OSTYPE == darwin* ]] && _DJ_FLAGS+=h
   if (( $#cdpath )) || [[ -o cdablevars || $functions[cd] == *zoxide* ]]; then _DJ_FLAGS+=c; fi
   # "n": not the first line of a command. A quote from the lines before can still be
   # open, and the daemon doesn't see them, so it sends no AI text.
@@ -62,6 +64,10 @@ _dj_on_data() {
   _DJ_RBUF=${_DJ_RBUF##*$nl}
   local -i i
   for line in "${(@)lines}"; do
+    if [[ $line == x$tab* ]]; then
+      _dj_heal "${line#x$tab}"
+      continue
+    fi
     # Drop old answers. Compare as text: never do math on what the socket sent.
     [[ $line == [sa]$tab"$_DJ_SEQ"$tab* ]] || continue
     (( CURSOR == $#BUFFER )) || continue

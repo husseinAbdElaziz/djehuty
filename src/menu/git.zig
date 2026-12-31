@@ -16,6 +16,8 @@ const platform = @import("../platform.zig");
 const Fixture = @import("fixture.zig").Fixture;
 const expectTexts = @import("fixture.zig").expectTexts;
 const menu = @import("../menu.zig");
+const refs_mod = @import("git/refs.zig");
+const Refs = refs_mod.Refs;
 const test_specs = @import("fixture.zig").test_specs;
 
 /// Sub-commands that work on changed files.
@@ -38,8 +40,23 @@ pub fn projectRoot(io: Io, cwd: []const u8) []const u8 {
     return "";
 }
 
+/// What one key press already read from the repo, so each check of a history guess
+/// doesn't read the same names again. Only for `Sources.cwd`.
+pub const Memo = struct {
+    repo: ??Repo = null,
+    refs: ?Refs = null,
+    current: ?[]const u8 = null,
+};
+
 /// Null outside a repo.
 pub fn findRepo(arena: Allocator, src: Sources, cwd: []const u8) Allocator.Error!?Repo {
+    const memo = src.repo_memo orelse return searchRepo(arena, src, cwd);
+    if (!std.mem.eql(u8, cwd, src.cwd)) return searchRepo(arena, src, cwd);
+    if (memo.repo == null) memo.repo = try searchRepo(arena, src, cwd);
+    return memo.repo.?;
+}
+
+fn searchRepo(arena: Allocator, src: Sources, cwd: []const u8) Allocator.Error!?Repo {
     const io = src.io;
     if (!platform.isFullPath(cwd)) return null;
     var at: []const u8 = cwd;
@@ -73,56 +90,54 @@ pub fn findRepo(arena: Allocator, src: Sources, cwd: []const u8) Allocator.Error
     return null;
 }
 
-fn collectRefs(arena: Allocator, src: Sources, refs_dir: []const u8, sub: []const u8, depth: usize, out: *std.ArrayList([]const u8)) Allocator.Error!void {
-    if (depth > 6 or out.items.len > 2000) return;
-    const path = try std.fs.path.join(arena, &.{ refs_dir, sub });
-    const entries = src.list(arena, path) orelse return;
-    for (entries) |entry| {
-        if (entry.name[0] == '.') continue;
-        const name = if (sub.len > 0) try std.fmt.allocPrint(arena, "{s}/{s}", .{ sub, entry.name }) else entry.name;
-        if (entry.is_dir) {
-            try collectRefs(arena, src, refs_dir, name, depth + 1, out);
-        } else if (!std.mem.endsWith(u8, name, ".lock")) {
-            try out.append(arena, name);
-        }
-    }
-}
+pub const Names = struct {
+    /// A file name makes no sense here.
+    no_files: bool = false,
+    /// The rows are all the names that fit here, so any other name is wrong.
+    complete: bool = false,
+};
 
-/// Returns true when a file name makes no sense here.
-pub fn addGit(list: *List, src: Sources, sub: []const u8, args: usize, partial: []const u8, strong: *bool) Allocator.Error!bool {
+pub fn addGit(list: *List, src: Sources, sub: []const u8, args: usize, partial: []const u8, strong: *bool) Allocator.Error!Names {
     const arena = list.arena;
-    const repo = try findRepo(arena, src, src.cwd) orelse return false;
+    const repo = try findRepo(arena, src, src.cwd) orelse return .{};
 
     if (inList(&.{ "push", "pull", "fetch" }, sub)) {
+        const is_push = std.mem.eql(u8, sub, "push");
         const sure = !std.mem.eql(u8, sub, "fetch");
         if (args == 0) {
             try addRemotes(list, src, repo.common, partial);
             strong.* = sure and list.items.items.len > 0;
         } else if (args == 1) {
             // "git push origin " -> the branch you are on.
+            // You pull a branch of the remote, so those fit too.
             const before = list.items.items.len;
-            try addBranches(list, src, repo, partial, .first);
+            try addBranches(list, src, repo, partial, .first, if (is_push) .none else .short);
             strong.* = sure and list.items.items.len > before and
                 list.items.items[before].kind == .current_branch;
         }
-        return true;
+        return .{ .no_files = true, .complete = args == 0 or (args == 1 and !is_push) };
     }
     if (inList(&.{ "checkout", "switch", "merge", "rebase" }, sub)) {
+        const is_checkout = std.mem.eql(u8, sub, "checkout");
+        // "git switch login" makes the branch from "origin/login" by itself.
+        const remotes: Remotes = if (is_checkout or std.mem.eql(u8, sub, "switch")) .short else .full;
         // You can't switch to or merge the branch you're on, so it goes last.
-        if (args == 0) try addBranches(list, src, repo, partial, .last);
-        return !std.mem.eql(u8, sub, "checkout");
+        if (args == 0) try addBranches(list, src, repo, partial, .last, remotes);
+        return .{ .no_files = !is_checkout, .complete = args == 0 };
     }
     if (inList(&.{ "branch", "log", "reset", "show", "cherry-pick" }, sub)) {
-        if (args == 0) try addBranches(list, src, repo, partial, .keep);
-        return std.mem.eql(u8, sub, "branch") or std.mem.eql(u8, sub, "cherry-pick");
+        const is_branch = std.mem.eql(u8, sub, "branch");
+        // "git branch -d" and "-m" are about your own branches.
+        if (args == 0) try addBranches(list, src, repo, partial, .keep, if (is_branch) .none else .full);
+        return .{ .no_files = is_branch or std.mem.eql(u8, sub, "cherry-pick") };
     }
     if (showsChanged(sub)) {
         try addChanged(list, src, repo.root, sub, partial);
-        if (std.mem.eql(u8, sub, "diff") and args == 0) try addBranches(list, src, repo, partial, .keep);
+        if (std.mem.eql(u8, sub, "diff") and args == 0) try addBranches(list, src, repo, partial, .keep, .full);
         // A folder is fine too ("git add src/"), but only once a name is started.
-        return partial.len == 0;
+        return .{ .no_files = partial.len == 0 };
     }
-    return false;
+    return .{};
 }
 
 fn addRemotes(list: *List, src: Sources, common: []const u8, partial: []const u8) Allocator.Error!void {
@@ -181,6 +196,15 @@ fn addChanged(list: *List, src: Sources, root: []const u8, sub: []const u8, part
 
 const CurrentPlace = enum { first, last, keep };
 
+/// How the branches of the remotes are shown.
+const Remotes = enum {
+    none,
+    /// "login" for "origin/login".
+    short,
+    /// "origin/login".
+    full,
+};
+
 pub const Repo = struct {
     /// Top folder of the working tree.
     root: []const u8,
@@ -190,6 +214,12 @@ pub const Repo = struct {
 
 /// Empty when the repo isn't on a branch.
 pub fn currentBranch(arena: Allocator, src: Sources, dirs: Repo) Allocator.Error![]const u8 {
+    const memo = src.repo_memo orelse return readCurrent(arena, src, dirs);
+    if (memo.current == null) memo.current = try readCurrent(arena, src, dirs);
+    return memo.current.?;
+}
+
+fn readCurrent(arena: Allocator, src: Sources, dirs: Repo) Allocator.Error![]const u8 {
     const head = src.read(arena, try std.fs.path.join(arena, &.{ dirs.git, "HEAD" })) orelse return "";
     // Only the first line, because anyone can write more into that file.
     const first = head[0 .. std.mem.indexOfScalar(u8, head, '\n') orelse head.len];
@@ -205,42 +235,65 @@ pub fn isSafeRef(name: []const u8) bool {
     return words.isSafe(name) and !words.looksLikeOption(name);
 }
 
-fn addBranches(list: *List, src: Sources, dirs: Repo, partial: []const u8, place: CurrentPlace) Allocator.Error!void {
+fn addBranches(list: *List, src: Sources, dirs: Repo, partial: []const u8, place: CurrentPlace, remotes: Remotes) Allocator.Error!void {
     const arena = list.arena;
     const current = try currentBranch(arena, src, dirs);
-    const names = try branchNames(arena, src, dirs);
+    const all = try refs(arena, src, dirs);
 
     const fits_current = extends(current, partial) and isSafeRef(current);
     // A new branch without commits has no file in refs/ yet.
     if (place == .first and fits_current) try list.add(branchItem(current, true));
-    for (names) |name| {
+    for (all.heads) |name| {
         if (!list.fits(name, partial)) continue;
         if (!isSafeRef(name)) continue;
         const is_current = std.mem.eql(u8, name, current);
         if (is_current and place != .keep) continue;
         try list.add(branchItem(name, is_current));
     }
+    if (remotes != .none) try addRemoteBranches(list, all, partial, remotes, current);
     if (place == .last and fits_current) try list.add(branchItem(current, true));
 }
 
-/// The local branches, sorted by name. Anyone can write these names, so check them.
-pub fn branchNames(arena: Allocator, src: Sources, dirs: Repo) Allocator.Error![]const []const u8 {
-    var names: std.ArrayList([]const u8) = .empty;
-    try collectRefs(arena, src, try std.fs.path.join(arena, &.{ dirs.common, "refs", "heads" }), "", 0, &names);
-    if (src.read(arena, try std.fs.path.join(arena, &.{ dirs.common, "packed-refs" }))) |text| {
-        var lines = std.mem.splitScalar(u8, text, '\n');
-        while (lines.next()) |line| {
-            const marker = " refs/heads/";
-            const at = std.mem.indexOf(u8, line, marker) orelse continue;
-            try names.append(arena, std.mem.trim(u8, line[at + marker.len ..], " \r"));
-        }
+/// Branches that only the remote has. They go after your own.
+fn addRemoteBranches(list: *List, all: Refs, partial: []const u8, remotes: Remotes, current: []const u8) Allocator.Error!void {
+    const arena = list.arena;
+    const room = base.max_items - list.items.items.len;
+    var mine: std.StringHashMapUnmanaged(void) = .empty;
+    if (remotes == .short and room > 0) {
+        try mine.ensureTotalCapacity(arena, @intCast(all.heads.len + 1));
+        for (all.heads) |name| mine.putAssumeCapacity(name, {});
+        mine.putAssumeCapacity(current, {});
     }
-    std.mem.sort([]const u8, names.items, {}, struct {
-        fn lt(_: void, a: []const u8, b: []const u8) bool {
-            return std.ascii.lessThanIgnoreCase(a, b);
-        }
-    }.lt);
-    return names.items;
+    var found: std.ArrayList([]const u8) = .empty;
+    for (all.remotes) |full| {
+        const slash = std.mem.indexOfScalar(u8, full, '/') orelse continue;
+        const name = if (remotes == .short) full[slash + 1 ..] else full;
+        if (!list.fits(name, partial) or found.items.len == room) continue;
+        // "origin/HEAD" only says which branch is the main one.
+        if (std.mem.eql(u8, full[slash + 1 ..], "HEAD")) continue;
+        if (!isSafeRef(name) or mine.contains(name)) continue;
+        try found.append(arena, name);
+    }
+    // A repo can have thousands of them, so only sort the ones we show.
+    refs_mod.sort(found.items);
+    for (found.items) |name| try list.add(.{ .kind = .branch, .text = name, .desc = "remote branch" });
+}
+
+/// The local branches, sorted by name.
+pub fn branchNames(arena: Allocator, src: Sources, dirs: Repo) Allocator.Error![]const []const u8 {
+    return (try refs(arena, src, dirs)).heads;
+}
+
+/// True when `name` is a branch, a branch of a remote ("origin/main") or a tag.
+pub fn hasRef(arena: Allocator, src: Sources, dirs: Repo, name: []const u8) Allocator.Error!bool {
+    const all = try refs(arena, src, dirs);
+    return inList(all.heads, name) or inList(all.remotes, name) or inList(all.tags, name);
+}
+
+fn refs(arena: Allocator, src: Sources, dirs: Repo) Allocator.Error!Refs {
+    const memo = src.repo_memo orelse return refs_mod.load(arena, src, dirs.common);
+    if (memo.refs == null) memo.refs = try refs_mod.load(arena, src, dirs.common);
+    return memo.refs.?;
 }
 
 fn branchItem(name: []const u8, is_current: bool) base.Item {
@@ -287,6 +340,55 @@ test "git branches" {
     // From a folder inside the repo.
     f.root = try std.fs.path.join(f.arena(), &.{ f.root, "sub" });
     try expectTexts(try f.menu("git checkout fi"), &.{ "fix-typo", "file.txt" });
+}
+
+test "branches that only the remote has" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.write(".git/HEAD", "ref: refs/heads/main\n");
+    try f.write(".git/config", "[remote \"origin\"]\n");
+    try f.write(".git/refs/heads/main", "abc\n");
+    try f.write(".git/refs/heads/mine", "abc\n");
+    try f.write(".git/refs/remotes/origin/HEAD", "ref: refs/remotes/origin/main\n");
+    try f.write(".git/refs/remotes/origin/feat/login", "abc\n");
+    try f.write(".git/packed-refs", "# pack-refs\nabc refs/remotes/origin/main\nabc refs/remotes/origin/mine\nabc refs/remotes/origin/fix-typo\nabc refs/remotes/origin/-bad\n");
+
+    // Your own branches first. A branch you already have is not shown twice.
+    var m = try f.menu("git checkout ");
+    try expectTexts(m, &.{ "mine", "feat/login", "fix-typo", "main" });
+    try testing.expectEqualStrings("branch", m.items[0].desc);
+    try testing.expectEqualStrings("remote branch", m.items[1].desc);
+    try testing.expect(m.exact);
+    try expectTexts(try f.menu("git checkout fi"), &.{"fix-typo"});
+
+    // The test specs have no "merge" and no "pull", so use the real ones.
+    const src: Sources = .{ .io = testing.io, .cwd = f.root, .home = f.root };
+    // To merge one you need the name of the remote.
+    m = try menu.build(f.arena(), src, "git merge ");
+    try expectTexts(m, &.{ "mine", "origin/-bad", "origin/feat/login", "origin/fix-typo", "origin/main", "origin/mine", "main" });
+    try testing.expect(m.exact);
+    try expectTexts(try menu.build(f.arena(), src, "git merge origin/f"), &.{ "origin/feat/login", "origin/fix-typo" });
+
+    // You pull a branch of the remote, but you push your own.
+    try expectTexts(try menu.build(f.arena(), src, "git pull origin f"), &.{ "feat/login", "fix-typo" });
+    try expectTexts(try f.menu("git push origin "), &.{ "main", "mine" });
+}
+
+test "one key press reads the repo once" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.write(".git/HEAD", "ref: refs/heads/main\n");
+    try f.write(".git/refs/heads/main", "abc\n");
+    var memo: Memo = .{};
+    const src: Sources = .{ .io = testing.io, .cwd = f.root, .home = f.root, .repo_memo = &memo };
+    const repo = (try findRepo(f.arena(), src, src.cwd)).?;
+    try testing.expectEqual(@as(usize, 1), (try branchNames(f.arena(), src, repo)).len);
+
+    // A new branch shows up with the next key press.
+    try f.write(".git/refs/heads/new", "abc\n");
+    try testing.expectEqual(@as(usize, 1), (try branchNames(f.arena(), src, repo)).len);
+    memo = .{};
+    try testing.expectEqual(@as(usize, 2), (try branchNames(f.arena(), src, repo)).len);
 }
 
 test "git push suggests the remote, then the current branch" {

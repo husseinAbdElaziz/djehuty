@@ -72,6 +72,7 @@ This is the same in zsh and bash. The few differences are listed under [bash](#b
 | --- | --- |
 | `git ch` | Inline `eckout`, and a menu: `checkout`, `cherry-pick`, ... |
 | `git checkout `, `cd `, `cat src/`, `npm run ` | Branches, folders, files, scripts |
+| `git checkout `, `git switch ` | Your branches first, then the ones that only the remote has. `git merge ` and `git rebase ` show those as `origin/name`. |
 | `git push ` | Inline `origin`, then the name of the current branch |
 | `git add ` | The files git reports as changed |
 | `gco `, `gp ` or any other alias | The menu of the real command (`git checkout`, `git push`) |
@@ -179,6 +180,9 @@ Every command in your history gets a weight, and the highest weight wins. The we
 The inline suggestion stops where your past commands start to differ. If you switch between many branches, `git checkout ` doesn't guess one for you.
 
 Djehuty also drops guesses that can't work here, like a folder or a branch that doesn't exist, or an `npm run` script that isn't in this `package.json`.
+
+- A branch name must be a branch, a remote branch or a tag of this repository. This is checked after `checkout`, `switch`, `merge`, `rebase`, `pull`, `fetch` and `branch -d`.
+- In a whole line from the history, every word of the first command is checked, so `cd gone && make` isn't suggested when `gone` isn't here.
 
 The AI model comes last. Djehuty asks it only when your history and the specs have no answer, and only after you pause typing. [Commit messages](#commit-messages) are the exception: they always come from the model.
 
@@ -717,6 +721,7 @@ Run `djehuty doctor` first, it tells you what is wrong.
 | Problem | Fix |
 | --- | --- |
 | No suggestions | `djehuty doctor`, then `djehuty daemon restart` |
+| macOS: no folders or branches in the menu in one folder, like `~/Desktop` | It fixes itself in zsh, see [File permissions on macOS](#file-permissions-on-macos). In bash, run `djehuty daemon restart` in that terminal. |
 | Nothing happens in bash | `bash --version` must report 4.4 or newer. See [bash](#bash). |
 | Nothing happens in PowerShell | Run `djehuty doctor` in that window. The `window` line tells you why. In the old PowerShell 5.1, type `pwsh` first. |
 | bash: Alt-G works, but nothing shows while you type | Your home folder may not allow programs (`noexec`). Or an old try failed: `rm ~/.local/state/djehuty/live.tries`, then open a new terminal. |
@@ -737,6 +742,14 @@ Both tools write after the cursor, so only one can run. Djehuty turns zsh-autosu
 Djehuty 0.7.1 and older don't turn it off. The Right arrow then puts the whole menu on the line, and Enter gives errors like `↺: command not found`. To fix it, [update Djehuty](../README.md#updating-and-uninstalling), run `djehuty daemon restart` and open a new terminal.
 
 You can also remove zsh-autosuggestions from `~/.zshrc`. Delete the lines that load it, or take its name out of your plugin list.
+
+### File permissions on macOS
+
+macOS decides per app which folders it may read, like Desktop, Documents and Downloads. The daemon gets the permissions of the app that started it, so a daemon started from the terminal of your editor can fail to read a folder that your normal terminal can. Then the menu has no folders and no branches there.
+
+The zsh plugin fixes this by itself. The daemon tells the shell which folder macOS refused. If the shell can open that folder, it restarts the daemon, and the new one gets the permissions of this terminal.
+
+There is at most one restart a minute, and for about 2 seconds after it you get no suggestions.
 
 ## Uninstall
 
@@ -768,6 +781,7 @@ Djehuty is written in [Zig](https://ziglang.org) 0.17.1 and has no third-party d
 | `src/cli/` | One file per group of commands (`ask`, `config`, `doctor`, ...) |
 | `src/daemon/` | The daemon: suggestions, history on disk, git status |
 | `src/menu/` | The menu: one file per kind of row (files, git, ...) |
+| `src/menu.zig` | `name_sources` is the list of places that know names of a project: branches, scripts, hosts, targets. A new one is two functions and one line there. |
 | `src/llm/` | The AI providers and the HTTP code they share |
 | `src/history/`, `src/redact/`, `src/config/` | The parts of the file with the same name |
 | `src/specs/` | Completion data, one file per tool |

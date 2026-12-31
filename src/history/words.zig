@@ -37,7 +37,8 @@ pub const WordIter = struct {
     top_w: [max_lines]f32 = undefined,
     n_top: usize = 0,
 
-    pub const max_lines = 3;
+    /// More than the menu shows, because some of them can't work in this folder.
+    pub const max_lines = 8;
 
     pub fn next(self: *WordIter) ?Word {
         const ids = self.h.order.items;
@@ -142,7 +143,7 @@ test "words, and the heaviest lines on the way" {
     var all = h.words("git ", 4, .{});
     while (all.next()) |_| {}
     const lines = all.lines(&out);
-    try testing.expectEqual(@as(usize, 3), lines.len);
+    try testing.expectEqual(@as(usize, 4), lines.len);
     try testing.expectEqualStrings("git status", lines[0]);
     try testing.expectEqualStrings("git stash pop", lines[1]);
     var none = h.words("zz", 0, .{});
