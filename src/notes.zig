@@ -61,14 +61,9 @@ fn readFile(arena: Allocator, io: Io, top: []const u8, path: []const u8) Allocat
     // So the real file must be in the project too.
     const real = dir.realPathFileAlloc(io, path, arena) catch return null;
     const real_top = dir.realPathFileAlloc(io, top, arena) catch return null;
-    if (!inside(real, real_top) or !owner.isMine(real)) return null;
+    if (platform.below(real, real_top) == null or !owner.isMine(real)) return null;
     const text = dir.readFileAlloc(io, real, arena, .limited(max_file + 1)) catch return null;
     return sanitize.inPlace(text);
-}
-
-fn inside(path: []const u8, dir: []const u8) bool {
-    if (!std.mem.startsWith(u8, path, dir) or path.len <= dir.len) return false;
-    return platform.isSlash(path[dir.len]) or platform.isSlash(dir[dir.len - 1]);
 }
 
 /// The text under the first heading that has `word` in it, up to the next heading
@@ -87,7 +82,7 @@ pub fn section(text: []const u8, word: []const u8) []const u8 {
         if (depth > 0) {
             if (from) |start| {
                 if (depth <= level) return std.mem.trim(u8, text[start..at], " \t\r\n");
-            } else if (std.ascii.findIgnoreCase(line, word) != null) {
+            } else if (hasWord(line, word)) {
                 from = @min(end + 1, text.len);
                 level = depth;
             }
@@ -95,6 +90,15 @@ pub fn section(text: []const u8, word: []const u8) []const u8 {
         at = end + 1;
     }
     return if (from) |start| std.mem.trim(u8, text[start..], " \t\r\n") else "";
+}
+
+/// True when a word of `line` starts with `word`. "Pre-commit hooks" is not about commits.
+fn hasWord(line: []const u8, word: []const u8) bool {
+    var from: usize = 0;
+    while (std.ascii.findIgnoreCasePos(line, from, word)) |at| : (from = at + 1) {
+        if (at == 0 or !(std.ascii.isAlphanumeric(line[at - 1]) or line[at - 1] == '-')) return true;
+    }
+    return false;
 }
 
 /// 2 for "## Commits", 0 for other lines.
@@ -194,4 +198,5 @@ test "the section about commits" {
     try testing.expectEqualStrings("Short.", section(text, "docs"));
     try testing.expectEqualStrings("", section(text, "branch"));
     try testing.expectEqualStrings("", section("## Commits", "commit"));
+    try testing.expectEqualStrings("Short.", section("## Pre-commit hooks\nRun lint.\n## Commit messages\nShort.", "commit"));
 }

@@ -1,6 +1,7 @@
 //! Reads the sub-commands and flags out of a help text or a man page.
 
 const std = @import("std");
+const sanitize = @import("../../sanitize.zig");
 const testing = std.testing;
 const Allocator = std.mem.Allocator;
 const menu = @import("../../menu.zig");
@@ -253,12 +254,9 @@ fn plain(arena: Allocator, raw: []const u8) Allocator.Error![]u8 {
 
 /// One short line that is safe to store and to show.
 pub fn clean(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
-    const body = std.mem.trim(u8, text, " \t\r");
-    var end = @min(body.len, max_desc);
-    // Don't cut a letter in two.
-    while (end > 0 and end < body.len and (body[end] & 0xC0) == 0x80) end -= 1;
-    if (!std.unicode.utf8ValidateSlice(body[0..end])) return "";
-    const out = try arena.dupe(u8, body[0..end]);
+    const body = sanitize.cut(std.mem.trim(u8, text, " \t\r"), max_desc);
+    if (!std.unicode.utf8ValidateSlice(body)) return "";
+    const out = try arena.dupe(u8, body);
     for (out) |*c| {
         if (c.* < ' ' or c.* == 0x7f) c.* = ' ';
     }

@@ -5,12 +5,23 @@ const testing = std.testing;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const paths_mod = @import("paths.zig");
+const files = @import("files.zig");
 const Paths = paths_mod.Paths;
 const Shell = @import("shell.zig").Shell;
 const platform = @import("platform.zig");
 
+/// zsh before 5.9 has no "memo=" for our colors, so it skips the plugin and says why.
+/// Not with "return", that would also end the user's start file.
+/// Not on stderr, the line in the start file hides it.
+const zsh_check =
+    \\if [[ -o interactive ]] && autoload -Uz is-at-least && ! is-at-least 5.9; then
+    \\  print -r -- "djehuty: needs zsh 5.9 or newer. This is zsh $ZSH_VERSION."
+    \\else
+    \\
+;
+
 /// The zsh plugin is in four files, and the shell gets them as one.
-const zsh = @embedFile("zsh/start.zsh") ++ @embedFile("zsh/menu.zsh") ++ @embedFile("zsh/ask.zsh") ++ @embedFile("zsh/keys.zsh");
+const zsh = zsh_check ++ @embedFile("zsh/start.zsh") ++ @embedFile("zsh/menu.zsh") ++ @embedFile("zsh/ask.zsh") ++ @embedFile("zsh/keys.zsh") ++ "\nfi\n";
 
 pub fn script(shell: Shell) []const u8 {
     if (platform.is_windows) return powershell;
@@ -45,13 +56,13 @@ pub fn write(io: Io, paths: *const Paths, gpa: Allocator) !void {
     // Shells source these files, so the folder must be ours.
     try paths.makeStateDir(io);
     // Goes first, because the bash plugin loads it.
-    if (!platform.is_windows) try writeOne(io, paths.live_file, live, gpa);
+    if (!platform.is_windows) try files.writeChanged(gpa, io, paths.live_file, live);
     if (platform.is_windows) {
         const path = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ paths.state_dir, predictor_name });
         defer gpa.free(path);
-        try writeOne(io, path, predictor, gpa);
+        try files.writeChanged(gpa, io, path, predictor);
     }
-    for (std.enums.values(Shell)) |shell| try writeOne(io, paths.pluginFile(shell), script(shell), gpa);
+    for (std.enums.values(Shell)) |shell| try files.writeChanged(gpa, io, paths.pluginFile(shell), script(shell));
     if (platform.is_windows) deleteOldPredictors(io, paths.state_dir) catch {};
 }
 
@@ -64,24 +75,6 @@ fn deleteOldPredictors(io: Io, state_dir: []const u8) !void {
         if (!std.mem.startsWith(u8, entry.name, "predictor-") or std.mem.eql(u8, entry.name, predictor_name)) continue;
         dir.deleteFile(io, entry.name) catch {};
     }
-}
-
-/// Writes only when the text changed.
-pub fn writeOne(io: Io, path: []const u8, text: []const u8, gpa: Allocator) !void {
-    const cwd = Io.Dir.cwd();
-    if (cwd.readFileAlloc(io, path, gpa, .limited(1 << 20))) |current| {
-        defer gpa.free(current);
-        if (std.mem.eql(u8, current, text)) return;
-    } else |_| {}
-    var file = try cwd.createFileAtomic(io, path, .{
-        .replace = true,
-        .permissions = paths_mod.private_file,
-    });
-    defer file.deinit(io);
-    try file.file.writePositionalAll(io, text, 0);
-    // Sync before the rename, so a power cut can't leave half a file.
-    try file.file.sync(io);
-    try file.replace(io);
 }
 
 test "the plugin and its DLL are written together" {

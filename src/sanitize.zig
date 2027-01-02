@@ -1,8 +1,8 @@
 //! Removes bytes that can control a terminal or hide what a command says.
 //! Everything from a model or a server goes through here before we show it.
 //!
-//! It removes control bytes (ESC, BEL, CR ...), the 8-bit controls U+0080..U+009F,
-//! the text direction marks U+202A..U+202E and U+2066..U+2069, and broken UTF-8.
+//! It removes control bytes (ESC, BEL, CR ...), the 8-bit controls, the text direction
+//! marks, letters that nobody sees, and broken UTF-8. The list is in `isHidden`.
 
 const std = @import("std");
 const testing = std.testing;
@@ -33,10 +33,34 @@ fn step(s: []const u8, i: usize) Step {
     }
     if (have < len) return .more;
     const letter = std.unicode.utf8Decode(s[i..][0..len]) catch return .{ .drop = 1 };
-    const bad = (letter >= 0x80 and letter <= 0x9F) or
-        (letter >= 0x202A and letter <= 0x202E) or
-        (letter >= 0x2066 and letter <= 0x2069);
-    return if (bad) .{ .drop = len } else .{ .keep = len };
+    return if (isHidden(letter)) .{ .drop = len } else .{ .keep = len };
+}
+
+/// A letter that nobody sees, or that changes how the text around it is shown.
+fn isHidden(letter: u21) bool {
+    return switch (letter) {
+        // The 8-bit controls.
+        0x80...0x9F,
+        // The soft hyphen.
+        0xAD,
+        // Text direction marks.
+        0x061C,
+        0x200E,
+        0x200F,
+        0x202A...0x202E,
+        0x2066...0x2069,
+        // Spaces and joiners with no width. Not U+200C and U+200D: Arabic, Persian and emoji need them.
+        0x200B,
+        0x2060...0x2064,
+        0xFEFF,
+        // The line and paragraph separators.
+        0x2028,
+        0x2029,
+        // Tags: a copy of ASCII that is never shown.
+        0xE0000...0xE007F,
+        => true,
+        else => false,
+    };
 }
 
 /// For text that arrives in pieces, where a letter can be split between two of them.
@@ -86,11 +110,22 @@ pub const Filter = struct {
     }
 
     /// Call at the end. Drops a letter that never finished.
-    pub fn finish(self: *Filter, out: *std.Io.Writer) std.Io.Writer.Error!void {
-        _ = out;
+    pub fn finish(self: *Filter) void {
         self.pending_len = 0;
     }
 };
+
+/// True when `inPlace` would remove nothing from `text`.
+pub fn isClean(text: []const u8) bool {
+    var i: usize = 0;
+    while (i < text.len) {
+        switch (step(text, i)) {
+            .keep => |n| i += n,
+            .drop, .more => return false,
+        }
+    }
+    return true;
+}
 
 /// The first `max` bytes of `text`, without cutting a letter in half.
 pub fn cut(text: []const u8, max: usize) []const u8 {
@@ -99,6 +134,23 @@ pub fn cut(text: []const u8, max: usize) []const u8 {
     // The later bytes of a letter all look like 10xxxxxx. Step back to its first byte.
     while (end > 0 and text[end] & 0xC0 == 0x80) end -= 1;
     return text[0..end];
+}
+
+/// The last `max` bytes of `text`, without cutting a letter in half.
+pub fn cutStart(text: []const u8, max: usize) []const u8 {
+    if (text.len <= max) return text;
+    var from = text.len - max;
+    while (from < text.len and text[from] & 0xC0 == 0x80) from += 1;
+    return text[from..];
+}
+
+/// Like `inPlace`, and the text stays on one line: a tab or a line break becomes a space.
+pub fn oneLine(buf: []u8) []u8 {
+    const clean = inPlace(buf);
+    for (clean) |*c| {
+        if (c.* == '\t' or c.* == '\n') c.* = ' ';
+    }
+    return clean;
 }
 
 /// Returns the part of `buf` that was kept.
@@ -129,6 +181,16 @@ test "cut never splits a letter" {
     try testing.expectEqualStrings("日", cut("日本", 5));
     try testing.expectEqualStrings("", cut("日本", 2));
     try testing.expectEqualStrings("", cut("abc", 0));
+
+    try testing.expectEqualStrings("abc", cutStart("abc", 10));
+    try testing.expectEqualStrings("bc", cutStart("abc", 2));
+    try testing.expectEqualStrings("本", cutStart("日本", 5));
+    try testing.expectEqualStrings("", cutStart("日本", 2));
+}
+
+test "oneLine removes control bytes and line breaks" {
+    var buf = "a\tb\nc\x1b[0m".*;
+    try testing.expectEqualStrings("a b c[0m", oneLine(&buf));
 }
 
 fn expectClean(input: []const u8, want: []const u8) !void {
@@ -144,7 +206,7 @@ fn expectClean(input: []const u8, want: []const u8) !void {
         var f: Filter = .{};
         try f.feed(input[0..at], &w);
         try f.feed(input[at..], &w);
-        try f.finish(&w);
+        f.finish();
         try std.testing.expectEqualStrings(want, w.buffered());
     }
 
@@ -153,7 +215,7 @@ fn expectClean(input: []const u8, want: []const u8) !void {
     var w: std.Io.Writer = .fixed(&buf);
     var f: Filter = .{};
     for (input) |c| try f.feed(&.{c}, &w);
-    try f.finish(&w);
+    f.finish();
     try std.testing.expectEqualStrings(want, w.buffered());
 }
 
@@ -172,6 +234,18 @@ test "direction overrides are removed, other text stays" {
     try expectClean("a\xe2\x81\xa6b\xe2\x81\xa9c", "abc");
     try expectClean("dash \xe2\x80\x94 ok \xe2\x82\xac \xf0\x9f\x98\x80", "dash \xe2\x80\x94 ok \xe2\x82\xac \xf0\x9f\x98\x80");
     try expectClean("\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7", "\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7");
+}
+
+test "letters that nobody sees are removed" {
+    // A space with no width, the mark at the start of a file, a right-to-left mark, a tag letter.
+    try expectClean("rm\xe2\x80\x8b -rf \xef\xbb\xbfx\xe2\x80\x8f\xf3\xa0\x80\xa1", "rm -rf x");
+    try expectClean("a\xc2\xadb\xe2\x80\xa8c\xe2\x81\xa0d", "abcd");
+    // Persian and emoji need these two joiners.
+    try expectClean("\xd9\x85\xdb\x8c\xe2\x80\x8c\xd8\xae \xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x92\xbb", "\xd9\x85\xdb\x8c\xe2\x80\x8c\xd8\xae \xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x92\xbb");
+    try testing.expect(isClean("caf\xc3\xa9\tok\n"));
+    try testing.expect(!isClean("a\xe2\x80\xaeb"));
+    try testing.expect(!isClean("a\x1bb"));
+    try testing.expect(!isClean("cut\xe2\x80"));
 }
 
 test "a letter that is cut at the very end is left out" {
@@ -212,6 +286,6 @@ fn fuzzOne(_: void, smith: *std.testing.Smith) !void {
     var f: Filter = .{};
     try f.feed(input[0..at], &w);
     try f.feed(input[at..n], &w);
-    try f.finish(&w);
+    f.finish();
     try std.testing.expectEqualStrings(want, w.buffered());
 }

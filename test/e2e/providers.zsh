@@ -95,6 +95,24 @@ has "a program that fails is reported" $out "exit code 3"
 (( rc == 1 )) && ok "a program that fails exits 1" || bad "a program that fails exits 1" $rc
 $DJ config set providers.fake.command "$T/no-such-program" >/dev/null
 has "a missing program is reported" "$($DJ ask hello 2>&1 </dev/null)" "was not found"
+# The program has its own group, so the terminal doesn't send it Ctrl-C. djehuty does.
+$DJ config set providers.fake.command "cat >/dev/null; echo up > $T/slow-up; sleep 9731 | cat" >/dev/null
+zpty -b cc "TERM=xterm-256color zsh -f -i"
+zpty -w -n cc $'djehuty ask hello\n'
+# Read what the shell prints, or it waits for us and never runs the line.
+drain() { local chunk; while zpty -r -t cc chunk 2>/dev/null; do :; done }
+for i in {1..100}; do drain; [[ -e $T/slow-up ]] && break; sleep 0.1; done
+zpty -w -n cc $'\x03'
+for i in {1..50}; do drain; pgrep -f 'sleep 9731' >/dev/null || break; sleep 0.1; done
+if [[ ! -e $T/slow-up ]]; then
+  bad "Ctrl-C stops a program that is the model" "the program didn't start"
+elif pgrep -f 'sleep 9731' >/dev/null; then
+  bad "Ctrl-C stops a program that is the model" "it still runs"
+  pkill -f 'sleep 9731'
+else
+  ok "Ctrl-C stops a program that is the model"
+fi
+zpty -d cc
 
 print "no model"
 $DJ config set provider none >/dev/null

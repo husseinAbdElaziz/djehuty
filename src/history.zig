@@ -12,11 +12,14 @@ const testing = std.testing;
 const Allocator = std.mem.Allocator;
 const platform = @import("platform.zig");
 const import_mod = @import("history/import.zig");
+const escaped = @import("shell_words.zig").escaped;
 const places_mod = @import("history/places.zig");
 const Places = places_mod.Places;
 const fade = places_mod.fade;
 const predict_mod = @import("history/predict.zig");
 const reuse_mod = @import("history/reuse.zig");
+const table = @import("history/table.zig");
+const Texts = table.Texts;
 const trim = @import("history/trim.zig");
 const urls_mod = @import("history/urls.zig");
 const weights = @import("history/weights.zig");
@@ -27,42 +30,25 @@ pub const Spot = places_mod.Spot;
 pub const UrlPart = words_mod.UrlPart;
 pub const Word = words_mod.Word;
 pub const WordIter = words_mod.WordIter;
+pub const keepHeaviest = table.keepHeaviest;
 
-pub const max_cmd_len = 4096;
+const max_cmd_len = 4096;
 /// Above this, the older half is dropped.
 pub const max_entries = 50_000;
 
-/// Max commands we remember after each command.
-const max_follows = 64;
-
 pub const Entry = struct {
-    cmd: []const u8,
+    /// Where its text is in `History.text`.
+    at: u32,
+    len: u32,
     /// Bigger means used more recently.
-    last_seq: u64,
+    last_seq: u32,
     count: u32 = 0,
     /// Use counts that fade, as of `last_seq`.
     fast: f32 = 0,
     slow: f32 = 0,
-    /// Weight from `fast` and `slow`, as of `w_seq`.
-    w: f32 = 0,
-    w_seq: u64 = 0,
     /// Extra weight for the current query. Only valid while `mark` is History.mark.
     bonus: f32 = 0,
     mark: u32 = 0,
-};
-
-/// `next` ran right after this command, `count` times.
-pub const Follow = struct {
-    next: u32,
-    count: u32,
-    last_seq: u64,
-};
-
-/// What ran right after one command.
-pub const Followers = struct {
-    /// Counts everything that ran after it, even what didn't fit in the list.
-    total: u32 = 0,
-    list: std.ArrayList(Follow) = .empty,
 };
 
 /// Checks if a guess can work right now. "cd src" can't when there's no "src" here.
@@ -81,7 +67,7 @@ pub const Check = struct {
         var end: usize = 0;
         while (end < first.len) {
             while (end < first.len and first[end] == ' ') end += 1;
-            while (end < first.len and (first[end] != ' ' or first[end - 1] == '\\')) end += 1;
+            while (end < first.len and (first[end] != ' ' or escaped(first, end))) end += 1;
             if (!self.ok(first[0..end])) return false;
         }
         return first.len == line.len or self.ok(line);
@@ -106,24 +92,26 @@ pub const Run = struct {
     prev: ?u32 = null,
 };
 
-const Range = struct { lo: usize, hi: usize };
+pub const Range = struct { lo: usize, hi: usize };
 
 pub const History = struct {
     gpa: Allocator,
-    /// Owns the command text.
-    arena: std.heap.ArenaAllocator,
+    /// The text of all commands, one after the other.
+    text: std.ArrayList(u8) = .empty,
     entries: std.ArrayList(Entry) = .empty,
-    index: std.StringHashMapUnmanaged(u32) = .empty,
+    index: table.Index = .empty,
     /// Entry numbers, sorted by command text. So all commands that start the same way
     /// are next to each other.
     order: std.ArrayList(u32) = .empty,
+    /// The weights for the last query, in the sequence of `order`. See weights.rank.
+    ranks: std.ArrayList(weights.Rank) = .empty,
     /// False while we load many commands. We sort `order` at the end then.
     sorted: bool = true,
     /// What ran right after each command.
-    follows: std.AutoHashMapUnmanaged(u32, Followers) = .empty,
+    follows: table.Follows = .{},
     urls: urls_mod.Urls = .{},
     places: Places,
-    seq: u64 = 0,
+    seq: u32 = 0,
     /// Goes up when the entry numbers change. Older numbers are wrong after that.
     epoch: u32 = 0,
     mark: u32 = 0,
@@ -135,27 +123,28 @@ pub const History = struct {
     pub const reuse = reuse_mod.reuse;
     pub const words = words_mod.words;
     pub const urlParts = words_mod.urlParts;
-    pub const weight = weights.weight;
     pub const prime = weights.prime;
-    pub const importZsh = import_mod.importZsh;
-    pub const importBash = import_mod.importBash;
-    pub const importPowerShell = import_mod.importPowerShell;
+    pub const import = import_mod.import;
 
     pub fn init(gpa: Allocator) History {
-        return .{ .gpa = gpa, .arena = std.heap.ArenaAllocator.init(gpa), .places = Places.init(gpa) };
+        return .{ .gpa = gpa, .places = Places.init(gpa) };
     }
 
     pub fn deinit(self: *History) void {
-        var all = self.follows.valueIterator();
-        while (all.next()) |f| f.list.deinit(self.gpa);
         self.follows.deinit(self.gpa);
         self.urls.deinit(self.gpa);
         self.places.deinit();
         self.usual.head.deinit(self.gpa);
         self.order.deinit(self.gpa);
+        self.ranks.deinit(self.gpa);
         self.entries.deinit(self.gpa);
         self.index.deinit(self.gpa);
-        self.arena.deinit();
+        self.text.deinit(self.gpa);
+    }
+
+    /// The text of each command. Only valid until the history changes.
+    pub fn texts(self: *const History) Texts {
+        return .{ .bytes = self.text.items, .entries = self.entries.items };
     }
 
     /// False for a command we shouldn't remember.
@@ -173,7 +162,7 @@ pub const History = struct {
         if (cmd.len < 2) return null;
         self.seq += 1;
         var prev = run.prev;
-        const id = self.index.get(cmd) orelse blk: {
+        const id = self.index.getKeyAdapted(cmd, table.ByText{ .texts = self.texts() }) orelse blk: {
             if (self.entries.items.len >= max_entries) {
                 try trim.dropOldest(self);
                 // The numbers changed, so this one is wrong now.
@@ -187,52 +176,41 @@ pub const History = struct {
         e.slow = e.slow * fade(age, weights.slow_half) + 1;
         e.last_seq = self.seq;
         e.count +|= 1;
+        // The command is counted now. Without memory we only lose a link or a folder count.
         if (prev) |p| {
-            if (p < self.entries.items.len) try self.bumpFollow(p, id);
+            if (p < self.entries.items.len) self.follows.add(self.gpa, p, id, self.seq) catch {};
         }
-        try self.places.bump(run.cwd, id, self.seq);
-        if (run.root.len > 0 and !std.mem.eql(u8, run.root, run.cwd)) try self.places.bump(run.root, id, self.seq);
+        self.places.bump(run.cwd, id, self.seq) catch {};
+        if (run.root.len > 0 and !std.mem.eql(u8, run.root, run.cwd)) self.places.bump(run.root, id, self.seq) catch {};
         return id;
+    }
+
+    /// Makes room for `n` more commands with `bytes` of text. So nothing moves while it grows,
+    /// and adding them can't fail halfway.
+    fn makeRoom(self: *History, n: usize, bytes: usize) Allocator.Error!void {
+        const gpa = self.gpa;
+        try self.text.ensureUnusedCapacity(gpa, bytes);
+        try self.entries.ensureUnusedCapacity(gpa, n);
+        try self.index.ensureUnusedCapacityContext(gpa, @intCast(n), .{ .texts = self.texts() });
+        try self.order.ensureUnusedCapacity(gpa, n);
+        try self.ranks.ensureUnusedCapacity(gpa, n);
+        try self.follows.heads.ensureUnusedCapacity(gpa, n);
     }
 
     fn insert(self: *History, cmd: []const u8) Allocator.Error!u32 {
-        const owned = try self.arena.allocator().dupe(u8, cmd);
+        try self.makeRoom(1, cmd.len);
         const id: u32 = @intCast(self.entries.items.len);
-        try self.entries.append(self.gpa, .{ .cmd = owned, .last_seq = self.seq });
-        errdefer _ = self.entries.pop();
-        try self.index.put(self.gpa, owned, id);
-        errdefer _ = self.index.remove(owned);
-        if (self.sorted) {
-            const at = std.sort.partitionPoint(u32, self.order.items, TextRef{ .h = self, .text = owned }, TextRef.sortsBefore);
-            try self.order.insert(self.gpa, at, id);
-        } else {
-            try self.order.append(self.gpa, id);
-        }
+        const ref: TextRef = .{ .texts = self.texts(), .text = cmd };
+        const at = if (self.sorted) std.sort.partitionPoint(u32, self.order.items, ref, TextRef.sortsBefore) else self.order.items.len;
+        self.order.insertAssumeCapacity(at, id);
+        self.entries.appendAssumeCapacity(.{ .at = @intCast(self.text.items.len), .len = @intCast(cmd.len), .last_seq = self.seq });
+        self.text.appendSliceAssumeCapacity(cmd);
+        self.index.putAssumeCapacityNoClobberContext(id, {}, .{ .texts = self.texts() });
+        self.ranks.appendAssumeCapacity(.{});
+        self.follows.heads.appendAssumeCapacity(.{});
         // Without memory we only lose a URL row in the menu.
-        self.urls.add(self.gpa, self.entries.items, id, self.sorted) catch {};
+        self.urls.add(self.gpa, self.texts(), id, self.sorted) catch {};
         return id;
-    }
-
-    fn bumpFollow(self: *History, prev: u32, id: u32) Allocator.Error!void {
-        const slot = try self.follows.getOrPut(self.gpa, prev);
-        if (!slot.found_existing) slot.value_ptr.* = .{};
-        slot.value_ptr.total +|= 1;
-        const list = &slot.value_ptr.list;
-        var oldest: usize = 0;
-        for (list.items, 0..) |*f, i| {
-            if (f.next == id) {
-                f.count +|= 1;
-                f.last_seq = self.seq;
-                return;
-            }
-            if (f.last_seq < list.items[oldest].last_seq) oldest = i;
-        }
-        const new: Follow = .{ .next = id, .count = 1, .last_seq = self.seq };
-        if (list.items.len >= max_follows) {
-            list.items[oldest] = new;
-        } else {
-            try list.append(self.gpa, new);
-        }
     }
 
     /// For loading many commands. Sorts once at the end and not after each one.
@@ -242,12 +220,12 @@ pub const History = struct {
 
     pub fn endLoad(self: *History) void {
         if (self.sorted) return;
-        std.mem.sort(u32, self.order.items, self, struct {
-            fn lessThan(h: *History, a: u32, b: u32) bool {
-                return std.mem.order(u8, h.entries.items[a].cmd, h.entries.items[b].cmd) == .lt;
+        std.mem.sort(u32, self.order.items, self.texts(), struct {
+            fn lessThan(all: Texts, a: u32, b: u32) bool {
+                return std.mem.order(u8, all.of(a), all.of(b)) == .lt;
             }
         }.lessThan);
-        self.urls.sort(self.entries.items);
+        self.urls.sort(self.texts());
         self.sorted = true;
     }
 
@@ -255,7 +233,7 @@ pub const History = struct {
     pub fn range(self: *const History, prefix: []const u8) Range {
         std.debug.assert(self.sorted);
         const ids = self.order.items;
-        const ref: TextRef = .{ .h = self, .text = prefix };
+        const ref: TextRef = .{ .texts = self.texts(), .text = prefix };
         const lo = std.sort.partitionPoint(u32, ids, ref, TextRef.sortsBefore);
         const len = std.sort.partitionPoint(u32, ids[lo..], ref, TextRef.isStartOf);
         return .{ .lo = lo, .hi = lo + len };
@@ -268,32 +246,27 @@ pub const History = struct {
 
     /// The newest commands first, 8 at most. Context for the model.
     pub fn recent(self: *const History, out: [][]const u8) usize {
-        var newest: [8]*const Entry = undefined;
-        const max = @min(out.len, newest.len);
+        const Newest = struct { id: u32, w: u32 };
+        var buf: [8]Newest = undefined;
+        const newest = buf[0..@min(out.len, buf.len)];
         var n: usize = 0;
-        for (self.entries.items) |*e| {
-            if (n == max and (n == 0 or e.last_seq <= newest[n - 1].last_seq)) continue;
-            var i = if (n < max) n else n - 1;
-            while (i > 0 and newest[i - 1].last_seq < e.last_seq) : (i -= 1) newest[i] = newest[i - 1];
-            newest[i] = e;
-            if (n < max) n += 1;
-        }
-        for (newest[0..n], out[0..n]) |e, *o| o.* = e.cmd;
+        for (self.entries.items, 0..) |e, id| n = keepHeaviest(Newest, newest, n, .{ .id = @intCast(id), .w = e.last_seq });
+        for (newest[0..n], out[0..n]) |one, *o| o.* = self.texts().of(one.id);
         return n;
     }
 };
 
 /// For the searches in `order`.
 const TextRef = struct {
-    h: *const History,
+    texts: Texts,
     text: []const u8,
 
     fn sortsBefore(self: TextRef, id: u32) bool {
-        return std.mem.order(u8, self.h.entries.items[id].cmd, self.text) == .lt;
+        return std.mem.order(u8, self.texts.of(id), self.text) == .lt;
     }
 
     fn isStartOf(self: TextRef, id: u32) bool {
-        return std.mem.startsWith(u8, self.h.entries.items[id].cmd, self.text);
+        return std.mem.startsWith(u8, self.texts.of(id), self.text);
     }
 };
 

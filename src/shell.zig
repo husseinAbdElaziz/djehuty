@@ -7,16 +7,21 @@ const platform = @import("platform.zig");
 
 pub const Shell = if (platform.is_windows) WindowsShell else UnixShell;
 
+/// Null for a shell we don't know.
+fn parseName(name: []const u8) ?Shell {
+    return std.meta.stringToEnum(Shell, name);
+}
+
+/// The shell that called us, from DJEHUTY_SHELL. Null when not set.
+fn fromEnv(env: *const EnvMap) ?Shell {
+    return parseName(env.get("DJEHUTY_SHELL") orelse return null);
+}
+
 const WindowsShell = enum {
     powershell,
 
-    pub fn parse(name: []const u8) ?Shell {
-        return std.meta.stringToEnum(Shell, name);
-    }
-
-    pub fn named(env: *const EnvMap) ?Shell {
-        return parse(env.get("DJEHUTY_SHELL") orelse return null);
-    }
+    pub const parse = parseName;
+    pub const named = fromEnv;
 
     pub fn of(_: *const EnvMap) Shell {
         return .powershell;
@@ -27,17 +32,10 @@ const UnixShell = enum {
     zsh,
     bash,
 
-    /// Null for a shell we don't know.
-    pub fn parse(name: []const u8) ?Shell {
-        return std.meta.stringToEnum(Shell, name);
-    }
+    pub const parse = parseName;
+    pub const named = fromEnv;
 
-    /// The shell that called us, from DJEHUTY_SHELL. Null when not set.
-    pub fn named(env: *const EnvMap) ?Shell {
-        return parse(env.get("DJEHUTY_SHELL") orelse return null);
-    }
-
-    /// Same, but zsh when not set. The zsh plugin never sets it.
+    /// Like `named`, but zsh when not set. The zsh plugin never sets it.
     pub fn of(env: *const EnvMap) Shell {
         return named(env) orelse .zsh;
     }

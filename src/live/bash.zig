@@ -13,6 +13,7 @@ const std = @import("std");
 const keys = @import("keys.zig");
 const paint = @import("paint.zig");
 const platform = @import("../platform.zig");
+const sanitize = @import("../sanitize.zig");
 const alias = @import("alias.zig");
 const link = @import("link.zig");
 const rl = @import("readline.zig");
@@ -62,7 +63,10 @@ const escape_ms = 100;
 export fn _dj_live_builtin_load(_: ?[*:0]const u8) callconv(.c) c_int {
     // Another tool replaced the editor, or the keys come from somewhere else.
     if (rl.rl_redisplay_function != &rl.rl_redisplay) return 0;
-    old_getc = rl.rl_getc_function orelse return 0;
+    const getc = rl.rl_getc_function orelse return 0;
+    // Loaded a second time. With our own function as the old one, a key press would never end.
+    if (getc == &getKey) return 1;
+    old_getc = getc;
     my_pid = sys.getpid();
     rl.rl_getc_function = &getKey;
     return 1;
@@ -109,7 +113,12 @@ fn command(list: ?*rl.WordList) callconv(.c) c_int {
     const rest = args[1..n];
     if (std.mem.eql(u8, what, "setup") and rest.len == 10) return @intFromBool(!setup(rest));
     if (!on) return 1;
-    if (std.mem.eql(u8, what, "prompt") and rest.len == 2) return @intFromBool(!newPrompt(rest[0], rest[1]));
+    if (std.mem.eql(u8, what, "prompt") and rest.len == 2) {
+        if (newPrompt(rest[0], rest[1])) return 0;
+        // The plugin doesn't call us again after this. Stop, or we go on with the old folder.
+        stop();
+        return 1;
+    }
     if (std.mem.eql(u8, what, "record") and rest.len == 3) return @intFromBool(!record(rest[0], rest[1], rest[2]));
     return 1;
 }
@@ -221,11 +230,13 @@ fn atCommandLine() bool {
     return map == @as([*]rl.KeymapEntry, &rl.emacs_standard_keymap) or map == @as([*]rl.KeymapEntry, &rl.vi_insertion_keymap);
 }
 
-/// Null when the cursor isn't at the end.
+/// Null when the cursor isn't at the end, or the line has a byte that the daemon drops.
+/// Its positions would be wrong for our line then.
 fn currentLine() ?[]const u8 {
     const text = rl.rl_line_buffer orelse return null;
     if (rl.rl_end < 0 or rl.rl_end > state_mod.max_line or rl.rl_point != rl.rl_end) return null;
-    return text[0..@intCast(rl.rl_end)];
+    const line = text[0..@intCast(rl.rl_end)];
+    return if (sanitize.isClean(line)) line else null;
 }
 
 /// Asks the daemon when the line changed.

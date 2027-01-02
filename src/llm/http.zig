@@ -52,12 +52,16 @@ pub fn writeMessage(js: *std.json.Stringify, role: []const u8, content: []const 
 
 /// Read one stream event as JSON. Null for an event we don't know.
 /// Free the result with deinit().
-pub fn parseEvent(comptime T: type, gpa: Allocator, data: []const u8) ?std.json.Parsed(T) {
-    return std.json.parseFromSlice(T, gpa, data, .{ .ignore_unknown_fields = true }) catch null;
+pub fn parseEvent(comptime T: type, gpa: Allocator, data: []const u8) Allocator.Error!?std.json.Parsed(T) {
+    return std.json.parseFromSlice(T, gpa, data, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+        // Without this a piece of the answer would go missing, and nobody would know.
+        error.OutOfMemory => error.OutOfMemory,
+        else => null,
+    };
 }
 
 /// Pull a readable message out of a JSON error body.
-pub fn errorText(arena: Allocator, body: []const u8) []const u8 {
+fn errorText(arena: Allocator, body: []const u8) []const u8 {
     const trimmed = std.mem.trim(u8, body, " \t\r\n");
     const short = sanitize.cut(trimmed, 300);
     const value = std.json.parseFromSliceLeaky(std.json.Value, arena, trimmed, .{}) catch return short;
@@ -137,17 +141,29 @@ fn send(req: *std.http.Client.Request, body: []const u8) !std.http.Client.Respon
     return req.receiveHead(&.{});
 }
 
+/// What went wrong on the connection. Zig only says WriteFailed or ReadFailed,
+/// and WriteFailed would look like "the terminal closed our output".
+fn realError(req: *const std.http.Client.Request, err: anyerror) anyerror {
+    const conn = req.connection orelse return if (err == error.WriteFailed) error.SendFailed else err;
+    return switch (err) {
+        error.WriteFailed => conn.stream_writer.err orelse error.SendFailed,
+        error.ReadFailed => conn.getReadError() orelse err,
+        else => err,
+    };
+}
+
 /// True when the server hung up before it answered.
 /// Servers do that with idle connections.
-fn hungUp(req: *const std.http.Client.Request, err: anyerror) bool {
-    const conn = req.connection orelse return false;
-    const real: anyerror = switch (err) {
-        error.HttpConnectionClosing => return true,
-        error.WriteFailed => conn.stream_writer.err orelse return false,
-        error.ReadFailed => conn.getReadError() orelse return false,
-        else => return false,
+fn hungUp(err: anyerror) bool {
+    return switch (err) {
+        error.HttpConnectionClosing,
+        error.ConnectionResetByPeer,
+        error.BrokenPipe,
+        error.SocketUnconnected,
+        error.TlsConnectionTruncated,
+        => true,
+        else => false,
     };
-    return real == error.ConnectionResetByPeer or real == error.BrokenPipe or real == error.SocketUnconnected;
 }
 
 /// Reads the rest of the stream, so we can use the connection again.
@@ -200,16 +216,17 @@ pub fn postSse(
     defer req.deinit();
 
     var resp = send(&req, body) catch |err| again: {
-        if (!kept or !hungUp(&req, err)) return err;
+        const real = realError(&req, err);
+        if (!kept or !hungUp(real)) return real;
         // That was an old connection. Try once more on a new one.
         client.dropIdle();
         const fresh = try client.inner.request(.POST, uri, options);
         req.deinit();
         req = fresh;
-        break :again try send(&req, body);
+        break :again send(&req, body) catch |again_err| return realError(&req, again_err);
     };
     const status = resp.head.status;
-    diag.alive.store(true, .release);
+    diag.beat();
 
     const tbuf = try arena.alloc(u8, 256 * 1024);
     const r = resp.reader(tbuf);
@@ -235,12 +252,13 @@ pub fn postSse(
     while (true) {
         const line = r.takeDelimiterInclusive('\n') catch |err| switch (err) {
             error.EndOfStream => break,
-            error.ReadFailed => return resp.bodyErr() orelse err,
+            error.ReadFailed => return resp.bodyErr() orelse realError(&req, err),
             error.StreamTooLong => {
                 diag.set("{s}: the server sent a line that is too long", .{label});
                 return error.ProviderFailed;
             },
         };
+        diag.beat();
         try parser.feed(gpa, line);
         while (try parser.next(gpa)) |event| {
             if (try on_event(ctx, event)) {

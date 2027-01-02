@@ -78,7 +78,7 @@ A commit message for the staged changes, written by a model on your machine:
 
 ## Supported shells and systems
 
-Djehuty works in zsh and in bash 4.4 or newer, with the same features and one shared history. The bash that comes with macOS is 3.2, which is too old. `brew install bash` gets you a new one. There is more about bash in the [reference](docs/technical.md#bash).
+Djehuty works in zsh 5.9 or newer and in bash 4.4 or newer, with the same features and one shared history. The bash that comes with macOS is 3.2, which is too old. `brew install bash` gets you a new one. There is more about bash in the [reference](docs/technical.md#bash).
 
 | System | Default AI model | API keys |
 | --- | --- | --- |

@@ -4,36 +4,38 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const platform = @import("../platform.zig");
+const table = @import("table.zig");
+const none = table.none;
 
 /// A count fades to half after this many commands.
 pub const half: f32 = 2000;
 const max_places = 2048;
 const max_uses = 512;
-/// Number of a command that was dropped. See `remap`.
-pub const gone = std.math.maxInt(u32);
 
 /// How much of a count is left after `age` commands: 2^(-age / half_life).
-pub fn fade(age: u64, half_life: f32) f32 {
+pub fn fade(age: u32, half_life: f32) f32 {
     const x = @as(f32, @floatFromInt(@min(age, 1 << 24))) / half_life;
     // Never reach zero, a very old count is still better than none.
-    return @exp2(-@min(x, 120));
+    // Most commands are that old, and this way they cost nothing.
+    if (x >= 120) return 0x1p-120;
+    return @exp2(-x);
 }
 
 pub const Use = struct {
     id: u32,
     /// Fading count, as of `last_seq`.
     w: f32,
-    last_seq: u64,
+    last_seq: u32,
 };
 
 pub const Place = struct {
     path: []const u8,
     /// Fading count of all commands run here, as of `last_seq`.
     total: f32 = 0,
-    last_seq: u64 = 0,
+    last_seq: u32 = 0,
     uses: std.ArrayList(Use) = .empty,
 
-    pub fn weight(self: *const Place, seq: u64) f32 {
+    pub fn weight(self: *const Place, seq: u32) f32 {
         return self.total * fade(seq - self.last_seq, half);
     }
 };
@@ -67,7 +69,7 @@ pub const Places = struct {
     }
 
     /// Command number `id` ran in `path`. `seq` counts all commands.
-    pub fn bump(self: *Places, path: []const u8, id: u32, seq: u64) Allocator.Error!void {
+    pub fn bump(self: *Places, path: []const u8, id: u32, seq: u32) Allocator.Error!void {
         if (!platform.isFullPath(path)) return;
         const at = self.index.get(path) orelse blk: {
             if (self.list.items.len >= max_places) try self.dropWeak(seq);
@@ -92,9 +94,9 @@ pub const Places = struct {
     }
 
     /// Keeps the half of the commands you use most in this folder.
-    fn dropWeakUses(p: *Place, seq: u64) void {
+    fn dropWeakUses(p: *Place, seq: u32) void {
         std.mem.sort(Use, p.uses.items, seq, struct {
-            fn heavier(s: u64, a: Use, b: Use) bool {
+            fn heavier(s: u32, a: Use, b: Use) bool {
                 return a.w * fade(s - a.last_seq, half) > b.w * fade(s - b.last_seq, half);
             }
         }.heavier);
@@ -102,7 +104,7 @@ pub const Places = struct {
     }
 
     /// Keeps the half of the folders you use most.
-    fn dropWeak(self: *Places, seq: u64) Allocator.Error!void {
+    fn dropWeak(self: *Places, seq: u32) Allocator.Error!void {
         const gpa = self.gpa;
         const n = self.list.items.len;
         // Everything that can fail comes first, so running out of memory changes nothing.
@@ -151,13 +153,13 @@ pub const Places = struct {
         self.arena = arena;
     }
 
-    /// The history renumbered its commands. `new_ids[old]` is the new number, or `gone`.
+    /// The history renumbered its commands. `new_ids[old]` is the new number, or `none`.
     pub fn remap(self: *Places, new_ids: []const u32) void {
         for (self.list.items) |*p| {
             var kept: usize = 0;
             for (p.uses.items) |u| {
                 const id = new_ids[u.id];
-                if (id == gone) continue;
+                if (id == none) continue;
                 p.uses.items[kept] = .{ .id = id, .w = u.w, .last_seq = u.last_seq };
                 kept += 1;
             }
@@ -167,29 +169,23 @@ pub const Places = struct {
 
     /// Finds the folders you use most with `needle` in their name, ignoring case.
     /// Fills `out`, best first, and returns how many. The paths are valid until the next `bump`.
-    pub fn jump(self: *const Places, needle: []const u8, seq: u64, out: []Spot) usize {
+    pub fn jump(self: *const Places, needle: []const u8, seq: u32, out: []Spot) usize {
         if (needle.len == 0 or out.len == 0) return 0;
         var n: usize = 0;
         for (self.list.items) |*p| {
             const name = std.fs.path.basename(p.path);
-            const at = indexOfIgnoreCase(name, needle) orelse continue;
+            const at = std.ascii.findIgnoreCase(name, needle) orelse continue;
             // A name that starts with it is a better match.
             const w = p.weight(seq) * @as(f32, if (at == 0) 2 else 1);
-            if (n == out.len and w <= out[n - 1].w) continue;
-            var i: usize = @min(n, out.len - 1);
-            while (i > 0 and out[i - 1].w < w) : (i -= 1) out[i] = out[i - 1];
-            out[i] = .{ .path = p.path, .w = w };
-            if (n < out.len) n += 1;
+            n = table.keepHeaviest(Spot, out, n, .{ .path = p.path, .w = w });
         }
         return n;
     }
 };
 
-fn indexOfIgnoreCase(haystack: []const u8, needle: []const u8) ?usize {
-    if (needle.len > haystack.len) return null;
-    var i: usize = 0;
-    while (i + needle.len <= haystack.len) : (i += 1) {
-        if (std.ascii.eqlIgnoreCase(haystack[i .. i + needle.len], needle)) return i;
-    }
-    return null;
+test "a count fades to a small rest and not to zero" {
+    try std.testing.expectEqual(@as(f32, 1), fade(0, 5));
+    try std.testing.expectEqual(@as(f32, 0.5), fade(5, 5));
+    try std.testing.expectEqual(@exp2(@as(f32, -120)), fade(600, 5));
+    try std.testing.expectEqual(@as(f32, 0x1p-120), fade(std.math.maxInt(u32), 5));
 }

@@ -8,14 +8,18 @@ const EnvMap = std.process.Environ.Map;
 const posix = std.posix;
 
 const Daemon = @import("../daemon.zig").Daemon;
+const Format = @import("../history/import.zig").Format;
+const Known = @import("../history/import.zig").Known;
+const Lines = @import("../history/lines.zig").Lines;
 const History = @import("../history.zig").History;
 const menu = @import("../menu.zig");
-const private_file = @import("../paths.zig").private_file;
 const platform = @import("../platform.zig");
 const redact = @import("../redact.zig");
 const wire = @import("../wire.zig");
 const Paths = @import("../paths.zig").Paths;
 const plugin = @import("../plugin.zig");
+const files = @import("../files.zig");
+const TestDir = @import("../test_dir.zig").TestDir;
 
 /// Max lines in our own history file.
 const max_lines = 20_000;
@@ -36,7 +40,7 @@ pub fn onExecuted(d: *Daemon, exit_text: []const u8, cwd_esc: []const u8, cmd_es
     const cwd = try wire.unescape(arena, cwd_esc);
     const cmd = try wire.unescape(arena, cmd_esc);
     // Never store a command with a secret in it.
-    const kept = History.wanted(cmd) and std.mem.eql(u8, try redact.redact(arena, cmd), cmd);
+    const kept = History.wanted(cmd) and !try redact.hasSecret(arena, cmd);
     const root = menu.projectRoot(io, cwd);
 
     d.history_mutex.lockUncancelable(io);
@@ -58,10 +62,23 @@ pub fn onExecuted(d: *Daemon, exit_text: []const u8, cwd_esc: []const u8, cmd_es
     }
 }
 
+/// One line of our own file.
 const Line = struct {
     cwd: []const u8,
     cmd: []const u8,
     session: []const u8,
+
+    /// Null for a line that isn't a command.
+    fn parse(arena: Allocator, line: []const u8) Allocator.Error!?Line {
+        if (line.len == 0) return null;
+        const f = wire.split(line);
+        if (f.len < 2) return null;
+        return .{
+            .cwd = try wire.unescape(arena, f.get(0)),
+            .cmd = std.mem.trimEnd(u8, try wire.unescape(arena, f.get(1)), " \t\r\n"),
+            .session = f.get(2),
+        };
+    }
 };
 
 /// HISTFILE from the zsh plugin, or null when it isn't the full history.
@@ -81,27 +98,23 @@ pub fn loadHistory(d: *Daemon) !void {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
+    // Only for one line.
+    var line_arena = std.heap.ArenaAllocator.init(gpa);
+    defer line_arena.deinit();
+
     // Our own file. It also has the folder and the shell.
-    var ours: std.ArrayList(Line) = .empty;
-    // How often each command is in it.
-    var counts: std.StringHashMapUnmanaged(u32) = .empty;
-    if (readTail(io, gpa, d.paths.history_file, max_bytes)) |file| {
-        const text = file.text;
-        defer gpa.free(text);
-        const kept = tail(text, max_lines);
-        var lines = std.mem.splitScalar(u8, kept, '\n');
-        while (lines.next()) |line| {
-            if (line.len == 0) continue;
-            const f = wire.split(line);
-            if (f.len < 2) continue;
-            const cmd = std.mem.trimEnd(u8, try wire.unescape(arena, f.get(1)), " \t\r\n");
-            try ours.append(arena, .{ .cwd = try wire.unescape(arena, f.get(0)), .cmd = cmd, .session = try arena.dupe(u8, f.get(2)) });
-            const count = try counts.getOrPutValue(arena, cmd, 0);
-            count.value_ptr.* += 1;
+    shorten(io, gpa, d.paths.history_file) catch {};
+    var ours: ?Lines = Lines.open(io, gpa, d.paths.history_file, max_bytes) catch null;
+    defer if (ours) |*lines| lines.deinit();
+    var known: Known = .{};
+    defer known.deinit(gpa);
+    if (ours) |*lines| {
+        while (try lines.next()) |text| {
+            _ = line_arena.reset(.retain_capacity);
+            if (try Line.parse(line_arena.allocator(), text)) |line| try known.add(gpa, line.cmd);
         }
-        // The file got too big, so keep the newest part.
-        if (kept.len < text.len or file.cut) rewrite(io, d.paths.history_file, kept) catch {};
-    } else |_| {}
+        try lines.rewind();
+    }
 
     d.history.beginLoad();
     defer d.history.endLoad();
@@ -109,7 +122,7 @@ pub fn loadHistory(d: *Daemon) !void {
     // Load the shell's own history first, it goes further back.
     // Skip the runs that our file has too, so nothing counts twice.
     if (platform.is_windows) {
-        try loadPowerShell(d, &counts);
+        try loadPowerShell(d, &known);
     } else {
         // Without a path from a plugin, use the one we saved.
         var bash_buf: [Io.Dir.max_path_bytes]u8 = undefined;
@@ -123,17 +136,11 @@ pub fn loadHistory(d: *Daemon) !void {
             if (saved.len > 0) break :given saved;
             break :given std.fmt.bufPrint(&zsh_buf, "{s}/.zsh_history", .{d.paths.home}) catch "";
         };
-        if (zsh_file.len > 0) {
-            if (readTail(io, gpa, zsh_file, max_bytes)) |zsh| {
-                defer gpa.free(zsh.text);
-                try d.history.importZsh(zsh.text, &counts);
-            } else |_| {}
+        if (std.fs.path.isAbsolute(zsh_file)) {
+            try importFile(d, zsh_file, .zsh, &known);
         }
         if (std.fs.path.isAbsolute(bash_file) and !std.mem.eql(u8, bash_file, zsh_file)) {
-            if (readTail(io, gpa, bash_file, max_bytes)) |bash| {
-                defer gpa.free(bash.text);
-                try d.history.importBash(bash.text, &counts);
-            } else |_| {}
+            try importFile(d, bash_file, .bash, &known);
         }
     }
 
@@ -141,54 +148,82 @@ pub fn loadHistory(d: *Daemon) !void {
     var last_of: std.StringHashMapUnmanaged(?u32) = .empty;
     var roots: std.StringHashMapUnmanaged([]const u8) = .empty;
     var last_any: ?u32 = null;
-    for (ours.items) |line| {
+    var epoch = d.history.epoch;
+    while (if (ours) |*lines| try lines.next() else null) |text| {
+        _ = line_arena.reset(.retain_capacity);
+        const line = try Line.parse(line_arena.allocator(), text) orelse continue;
         const root = try roots.getOrPut(arena, line.cwd);
-        if (!root.found_existing) root.value_ptr.* = menu.projectRoot(io, line.cwd);
+        if (!root.found_existing) {
+            root.key_ptr.* = try arena.dupe(u8, line.cwd);
+            root.value_ptr.* = menu.projectRoot(io, root.key_ptr.*);
+        }
         const prev = if (line.session.len > 0) last_of.get(line.session) orelse null else last_any;
         const id = try d.history.record(.{ .cmd = line.cmd, .cwd = line.cwd, .root = root.value_ptr.*, .prev = prev });
+        if (d.history.epoch != epoch) {
+            // The history dropped its older half, so the numbers we hold are wrong now.
+            epoch = d.history.epoch;
+            last_of.clearRetainingCapacity();
+        }
         last_any = id;
-        if (line.session.len > 0) try last_of.put(arena, line.session, id);
+        if (line.session.len > 0) {
+            const last = try last_of.getOrPut(arena, line.session);
+            if (!last.found_existing) last.key_ptr.* = try arena.dupe(u8, line.session);
+            last.value_ptr.* = id;
+        }
     }
+}
 
-    if (platform.is_windows) {
-        d.history_file = openToAppend(io, d.paths.history_file) catch null;
-        return;
+/// Opens our own file, to add each command that runs. Also when loading failed.
+pub fn openFile(d: *Daemon) void {
+    d.history_file = openToAppend(d.io, d.paths.history_file) catch null;
+}
+
+/// A file that isn't there is fine.
+fn importFile(d: *Daemon, path: []const u8, format: Format, known: *Known) !void {
+    var lines = Lines.open(d.io, d.gpa, path, max_bytes) catch return;
+    defer lines.deinit();
+    try d.history.import(&lines, format, known);
+}
+
+/// Keeps only the newest part of our own file when it got too big.
+fn shorten(io: Io, gpa: Allocator, path: []const u8) !void {
+    var n: usize = 0;
+    {
+        var lines = try Lines.open(io, gpa, path, max_bytes);
+        defer lines.deinit();
+        while (try lines.next()) |_| n += 1;
+        // One more, because there's an empty line after the last newline.
+        if (n <= max_lines + 1 and !lines.isCut()) return;
     }
-    const path_z = try gpa.dupeSentinel(u8, d.paths.history_file, 0);
-    defer gpa.free(path_z);
-    const fd = posix.openat(cwd.handle, path_z, .{
+    const file = try readTail(io, gpa, path, max_bytes);
+    defer gpa.free(file.text);
+    const kept = tail(file.text, max_lines);
+    if (kept.len < file.text.len or file.cut) try files.writePrivate(io, path, kept, true);
+}
+
+fn loadPowerShell(d: *Daemon, known: *Known) !void {
+    var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const path = Io.Dir.cwd().readFile(d.io, d.paths.zsh_histfile, &buf) catch return;
+    if (!std.fs.path.isAbsolute(path)) return;
+    try importFile(d, path, .powershell, known);
+}
+
+fn openToAppend(io: Io, path: []const u8) !Io.File {
+    if (platform.is_windows) {
+        // Only the daemon writes to this file, so we can start at its end.
+        const file = try Io.Dir.cwd().createFile(io, path, .{ .truncate = false });
+        errdefer file.close(io);
+        var writer: Io.File.Writer = .initStreaming(file, io, &.{});
+        try writer.seekTo(try file.length(io));
+        return file;
+    }
+    const fd = try posix.openat(Io.Dir.cwd().handle, path, .{
         .ACCMODE = .WRONLY,
         .CREAT = true,
         .APPEND = true,
         .CLOEXEC = true,
-    }, 0o600) catch return;
-    d.history_file = .{ .handle = fd, .flags = .{ .nonblocking = false } };
-}
-
-fn loadPowerShell(d: *Daemon, counts: *std.StringHashMapUnmanaged(u32)) !void {
-    var buf: [Io.Dir.max_path_bytes]u8 = undefined;
-    const path = Io.Dir.cwd().readFile(d.io, d.paths.zsh_histfile, &buf) catch return;
-    if (!std.fs.path.isAbsolute(path)) return;
-    const file = readTail(d.io, d.gpa, path, max_bytes) catch return;
-    defer d.gpa.free(file.text);
-    try d.history.importPowerShell(file.text, counts);
-}
-
-/// Only the daemon writes to this file, so we can start at its end.
-fn openToAppend(io: Io, path: []const u8) !Io.File {
-    const file = try Io.Dir.cwd().createFile(io, path, .{ .truncate = false });
-    errdefer file.close(io);
-    var writer: Io.File.Writer = .initStreaming(file, io, &.{});
-    try writer.seekTo(try file.length(io));
-    return file;
-}
-
-/// Atomic, so a crash can't leave half a file.
-pub fn rewrite(io: Io, path: []const u8, data: []const u8) !void {
-    var file = try Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true, .permissions = private_file });
-    defer file.deinit(io);
-    try file.file.writePositionalAll(io, data, 0);
-    try file.replace(io);
+    }, 0o600);
+    return .{ .handle = fd, .flags = .{ .nonblocking = false } };
 }
 
 const Tail = struct {
@@ -247,6 +282,21 @@ test "the history file of a macOS Terminal tab isn't the zsh history" {
     try testing.expectEqualStrings("/Users/me/.my_history", zshHistfile(&env).?);
 }
 
+test "a new line goes to the end of the history file" {
+    const io = testing.io;
+    var dir = try TestDir.init();
+    defer dir.deinit();
+    const path = try dir.path("history");
+    // The first time there is no file yet.
+    for ([_][]const u8{ "one\n", "two\n" }) |line| {
+        const file = try openToAppend(io, path);
+        defer file.close(io);
+        try file.writeStreamingAll(io, line);
+    }
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("one\ntwo\n", try Io.Dir.cwd().readFile(io, path, &buf));
+}
+
 test "the daemon keeps its history after a restart" {
     if (!platform.is_windows) return error.SkipZigTest;
     const io = testing.io;
@@ -267,7 +317,7 @@ test "the daemon keeps its history after a restart" {
     for (0..2) |round| {
         try paths.makeStateDir(io);
         try plugin.write(io, &paths, gpa);
-        try plugin.writeOne(io, paths.zsh_histfile, try std.fmt.allocPrint(arena, "{s}/ps.txt", .{root}), gpa);
+        try files.writeChanged(gpa, io, paths.zsh_histfile, try std.fmt.allocPrint(arena, "{s}/ps.txt", .{root}));
         var d: Daemon = .{
             .gpa = gpa,
             .io = io,
@@ -284,6 +334,7 @@ test "the daemon keeps its history after a restart" {
         defer d.sessions.deinit(gpa);
         defer d.stats.deinit(gpa);
         try loadHistory(&d);
+        openFile(&d);
         defer d.history_file.?.close(io);
         // The line with the password isn't imported.
         try testing.expectEqual(1 + round * 2, d.history.entries.items.len);

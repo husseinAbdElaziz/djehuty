@@ -2,7 +2,7 @@ const specs = @import("../specs.zig");
 const Cmd = specs.Cmd;
 
 pub const make: Cmd = .{ .name = "make", .desc = "Run targets from a Makefile", .opts = &.{
-    .{ .names = &.{ "-j", "--jobs" }, .desc = "Number of jobs to run at once", .takes_arg = true },
+    .{ .names = &.{ "-j", "--jobs" }, .desc = "Number of jobs to run at once" },
     .{ .names = &.{ "-f", "--file", "--makefile" }, .desc = "Makefile to read", .takes_arg = true },
     .{ .names = &.{ "-C", "--directory" }, .desc = "Change to this folder first", .takes_arg = true },
     .{ .names = &.{ "-n", "--dry-run", "--just-print" }, .desc = "Print commands, do not run them" },

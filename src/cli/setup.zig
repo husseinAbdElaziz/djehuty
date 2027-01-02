@@ -4,6 +4,7 @@ const std = @import("std");
 const testing = std.testing;
 const Io = std.Io;
 
+const config = @import("../config.zig");
 const llm = @import("../llm.zig");
 const platform = @import("../platform.zig");
 const plugin = @import("../plugin.zig");
@@ -15,7 +16,7 @@ const settings = @import("settings.zig");
 
 const eql = std.mem.eql;
 const Paths = @import("../paths.zig").Paths;
-pub const Pairs = std.ArrayList([2][]const u8);
+const Pairs = std.ArrayList([2][]const u8);
 
 /// The start file of the shell, where the plugin line goes.
 pub fn rcPath(ctx: *const Ctx, shell: Shell) ![]const u8 {
@@ -44,7 +45,7 @@ pub fn rcHas(ctx: *const Ctx, rc: []const u8, needle: []const u8) bool {
 /// The shell that called us, or the login shell.
 /// If zsh is already set up we keep it, even with another login shell.
 /// Null for shells we don't support, like fish.
-pub fn targetShell(ctx: *const Ctx) !?Shell {
+fn targetShell(ctx: *const Ctx) !?Shell {
     if (Shell.named(ctx.env)) |shell| return shell;
     if (rcLoadsUs(ctx, try rcPath(ctx, .zsh), .zsh)) return .zsh;
     const login = loginShell(ctx);
@@ -97,8 +98,7 @@ fn ownCommand(ctx: *const Ctx) ![]const u8 {
 /// In single quotes, so the shell doesn't run anything in the path.
 fn quotePath(ctx: *const Ctx, path: []const u8) ![]const u8 {
     const home = ctx.paths.home;
-    const under_home = home.len > 1 and std.mem.startsWith(u8, path, home) and
-        (path.len == home.len or path[home.len] == '/');
+    const under_home = home.len > 1 and (std.mem.eql(u8, path, home) or platform.below(path, home) != null);
     const tail = if (under_home) path[home.len..] else path;
     const quoted = try std.mem.replaceOwned(u8, ctx.arena, tail, "'", "'\\''");
     return std.fmt.allocPrint(ctx.arena, "{s}'{s}'", .{ if (under_home) "\"$HOME\"" else "", quoted });
@@ -128,18 +128,7 @@ pub fn run(ctx: *const Ctx) !void {
         return ctx.fail("run 'djehuty init' in a terminal. For scripts: eval \"$(djehuty init {s})\"", .{name});
     }
 
-    var pairs: Pairs = .empty;
-    const needs_key = try askModel(ctx, &pairs) orelse return;
-    if (needs_key.len > 0) {
-        try askKey(ctx, shell, needs_key);
-    } else {
-        try ctx.print("\n2/3  No API key needed.\n", .{});
-    }
-
-    try config_file.update(ctx, pairs.items);
-    plugin.write(ctx.io, &ctx.paths, ctx.gpa) catch |err|
-        return ctx.fail("can't write {s}: {s}", .{ ctx.paths.pluginFile(shell), @errorName(err) });
-
+    if (!try askAndSave(ctx, shell)) return;
     try askRc(ctx, shell);
 
     // Some systems load it by default, so the user may not know about it.
@@ -160,9 +149,26 @@ pub fn run(ctx: *const Ctx) !void {
     , .{ ctx.paths.config_file, name });
 }
 
+/// Questions 1 and 2. Then saves the config and writes the plugin.
+/// False when the input ended.
+pub fn askAndSave(ctx: *const Ctx, shell: Shell) !bool {
+    var pairs: Pairs = .empty;
+    const needs_key = try askModel(ctx, &pairs) orelse return false;
+    if (needs_key.len > 0) {
+        try askKey(ctx, shell, needs_key);
+    } else {
+        try ctx.print("\n2/3  No API key needed.\n", .{});
+    }
+
+    try config_file.update(ctx, pairs.items);
+    plugin.write(ctx.io, &ctx.paths, ctx.gpa) catch |err|
+        return ctx.fail("can't write {s}: {s}", .{ ctx.paths.pluginFile(shell), @errorName(err) });
+    return true;
+}
+
 /// Question 1. Fills `pairs` with the config to save.
 /// Returns the provider that needs a key ("" for none), or null when the input ended.
-pub fn askModel(ctx: *const Ctx, pairs: *Pairs) !?[]const u8 {
+fn askModel(ctx: *const Ctx, pairs: *Pairs) !?[]const u8 {
     try ctx.print(
         \\Djehuty setup. 3 questions.
         \\
@@ -231,9 +237,20 @@ else
     \\  5) Claude Code      - the claude program on this computer, no API key
 ;
 
+/// The variable that holds the key of `name`. The config file can name another one.
+fn keyEnv(ctx: *const Ctx, name: []const u8) ![]const u8 {
+    var diag: config.Diag = .{};
+    const text = (config_file.readText(ctx) catch null) orelse "";
+    const cfg = config.parse(ctx.arena, text, &diag) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        error.InvalidConfig => config.Config{ .providers = &config.builtin },
+    };
+    return if (cfg.find(name)) |p| p.api_key_env else "";
+}
+
 /// Question 2: the API key for `name`.
-pub fn askKey(ctx: *const Ctx, shell: Shell, name: []const u8) !void {
-    const env_name: []const u8 = if (eql(u8, name, "anthropic")) "ANTHROPIC_API_KEY" else "OPENAI_API_KEY";
+fn askKey(ctx: *const Ctx, shell: Shell, name: []const u8) !void {
+    const env_name = try keyEnv(ctx, name);
     const has_env = if (ctx.env.get(env_name)) |v| v.len > 0 else false;
     if (!platform.is_mac) {
         // There's no Keychain here, the key comes from the environment.

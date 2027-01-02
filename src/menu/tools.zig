@@ -28,3 +28,20 @@ pub fn isFileTool(root: []const u8) bool {
         "zsh",  "ln",    "scp", "rsync", "eza",  "lsd",   "subl",  "zed",
     }, root);
 }
+
+/// Tools that need a folder that is there. "mkdir" makes a new one.
+pub fn needsFolder(root: []const u8) bool {
+    if (platform.is_windows and inList(&.{ "Set-Location", "sl" }, root)) return true;
+    return inList(&.{ "cd", "pushd", "rmdir" }, root);
+}
+
+/// Tools that only read files, so the file has to be there.
+/// "open" isn't here because it also takes apps and links, and "unzip" can create a folder.
+pub fn readsFile(root: []const u8) bool {
+    if (platform.is_windows and inList(&.{ "Get-Content", "Get-ChildItem", "Remove-Item", "gc", "dir", "type", "del", "notepad" }, root)) return true;
+    return inList(&.{
+        "ls",     "ll", "la",   "eza", "lsd",  "tree", "cat",  "bat",  "less", "more", "head", "tail", "wc",
+        "file",   "du", "stat", "vim", "nvim", "vi",   "nano", "code", "subl", "zed",  "rm",   "diff", "chmod",
+        "source",
+    }, root);
+}

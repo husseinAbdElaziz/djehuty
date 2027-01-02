@@ -12,7 +12,7 @@ const owner = @import("owner.zig");
 /// Only the owner may read or write these.
 /// On Windows the folders in your profile are already closed to other users.
 pub const private_file: Io.File.Permissions = if (platform.is_windows) .default_file else @fromBackingInt(0o600);
-pub const private_dir: Io.File.Permissions = if (platform.is_windows) .default_dir else @fromBackingInt(0o700);
+const private_dir: Io.File.Permissions = if (platform.is_windows) .default_dir else @fromBackingInt(0o700);
 
 pub const Paths = struct {
     home: []const u8,
@@ -117,10 +117,18 @@ pub const Paths = struct {
     pub fn makeStateDir(self: *const Paths, io: Io) !void {
         const cwd = Io.Dir.cwd();
         try cwd.createDirPath(io, self.state_dir);
-        if (platform.is_windows) return if (owner.isMine(self.state_dir)) {} else error.UnsafeStateDir;
-        cwd.setFilePermissions(io, self.state_dir, private_dir, .{}) catch return error.UnsafeStateDir;
+        if (!platform.is_windows) cwd.setFilePermissions(io, self.state_dir, private_dir, .{}) catch return error.UnsafeStateDir;
+        // root can change any folder, so look at the owner too.
+        if (!owner.isMine(self.state_dir)) return error.UnsafeStateDir;
     }
 };
+
+/// The address of the socket. Fails when the path is too long for the system.
+pub fn socketAddress(path: []const u8) error{NameTooLong}!Io.net.UnixAddress {
+    // Zig allows 108 bytes everywhere, but a Mac has room for 104, with the 0 at the end.
+    if (!platform.is_windows and path.len >= @sizeOf(@FieldType(std.posix.sockaddr.un, "path"))) return error.NameTooLong;
+    return Io.net.UnixAddress.init(path);
+}
 
 /// A folder from the environment, with "/" and without one at the end.
 fn windowsDir(arena: Allocator, env: *const EnvMap, name: []const u8) Allocator.Error!?[]const u8 {
@@ -167,6 +175,13 @@ test "default and xdg paths" {
     try env.put("HOME", "");
     p = try Paths.init(arena, &env);
     try std.testing.expectEqualStrings("/.local/state/djehuty/history.tsv", p.history_file);
+}
+
+test "a socket path that doesn't fit is refused" {
+    if (platform.is_windows) return error.SkipZigTest;
+    const long: [@sizeOf(@FieldType(std.posix.sockaddr.un, "path"))]u8 = @splat('/');
+    try testing.expectError(error.NameTooLong, socketAddress(&long));
+    _ = try socketAddress(long[1..]);
 }
 
 test "the files live in the folders of the user" {

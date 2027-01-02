@@ -7,14 +7,16 @@ const net = Io.net;
 const Allocator = std.mem.Allocator;
 const timeout = @import("timeout.zig");
 const owner = @import("owner.zig");
+const socketAddress = @import("paths.zig").socketAddress;
 const platform = @import("platform.zig");
+const wire = @import("wire.zig");
 
 pub const Error = error{ NotRunning, Timeout, BadReply, OutOfMemory, Canceled };
 
 pub fn connect(io: Io, socket: []const u8) Error!net.Stream {
     // Don't trust a socket made by another user.
     if (!owner.isMine(socket)) return error.NotRunning;
-    const addr = net.UnixAddress.init(socket) catch return error.NotRunning;
+    const addr = socketAddress(socket) catch return error.NotRunning;
     return addr.connect(io) catch |err| switch (err) {
         error.Canceled => error.Canceled,
         else => error.NotRunning,
@@ -55,14 +57,14 @@ pub fn request(gpa: Allocator, io: Io, socket: []const u8, line: []const u8, tim
     defer stream.close(io);
     try writeLine(io, stream, line);
 
-    const rbuf = try gpa.alloc(u8, 64 * 1024);
+    const rbuf = try gpa.alloc(u8, wire.max_line);
     defer gpa.free(rbuf);
     var r = stream.reader(io, rbuf);
     const reply = try readLineTimeout(io, &r.interface, timeout_ms);
     return gpa.dupe(u8, reply);
 }
 
-pub fn isRunning(gpa: Allocator, io: Io, socket: []const u8) bool {
+fn isRunning(gpa: Allocator, io: Io, socket: []const u8) bool {
     const reply = request(gpa, io, socket, "v", 250) catch return false;
     gpa.free(reply);
     return true;

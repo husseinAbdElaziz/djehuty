@@ -36,6 +36,9 @@ const Snapshot = struct {
     arena: std.heap.ArenaAllocator,
     path: []const u8,
     stamp: Stamp,
+    /// False when we read it right after it changed.
+    /// One more change could hide behind the same stamp then, so we read it once more later.
+    settled: bool,
     used: u64 = 0,
     /// Rough memory use.
     bytes: usize = 0,
@@ -103,7 +106,7 @@ pub const FsCache = struct {
             self.mutex.lockUncancelable(io);
             defer self.mutex.unlock(io);
             if (self.slots.get(path)) |snap| {
-                if (settled and std.meta.eql(snap.stamp, stamp)) {
+                if (settled and snap.settled and std.meta.eql(snap.stamp, stamp)) {
                     self.tick += 1;
                     snap.used = self.tick;
                     _ = snap.refs.fetchAdd(1, .monotonic);
@@ -113,7 +116,7 @@ pub const FsCache = struct {
             }
         }
         // New or changed. Reading can be slow, so do it outside the lock.
-        const fresh = load(self.gpa, io, path, stamp, want_dir) orelse {
+        const fresh = load(self.gpa, io, path, stamp, settled, want_dir) orelse {
             if (notAllowed(io, path, want_dir)) noteDenied(arena, held, path, want_dir);
             return null;
         };
@@ -176,10 +179,10 @@ fn noteDenied(arena: Allocator, held: *Held, path: []const u8, is_dir: bool) voi
     held.denied = arena.dupe(u8, dir) catch "";
 }
 
-fn load(gpa: Allocator, io: Io, path: []const u8, stamp: Stamp, want_dir: bool) ?*Snapshot {
+fn load(gpa: Allocator, io: Io, path: []const u8, stamp: Stamp, settled: bool, want_dir: bool) ?*Snapshot {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     const arena = arena_state.allocator();
-    const snap = loadInto(arena, io, path, stamp, want_dir) catch {
+    const snap = loadInto(arena, io, path, stamp, settled, want_dir) catch {
         arena_state.deinit();
         return null;
     };
@@ -189,9 +192,9 @@ fn load(gpa: Allocator, io: Io, path: []const u8, stamp: Stamp, want_dir: bool) 
     return snap;
 }
 
-fn loadInto(arena: Allocator, io: Io, path: []const u8, stamp: Stamp, want_dir: bool) !*Snapshot {
+fn loadInto(arena: Allocator, io: Io, path: []const u8, stamp: Stamp, settled: bool, want_dir: bool) !*Snapshot {
     const snap = try arena.create(Snapshot);
-    snap.* = .{ .arena = undefined, .path = try arena.dupe(u8, path), .stamp = stamp };
+    snap.* = .{ .arena = undefined, .path = try arena.dupe(u8, path), .stamp = stamp, .settled = settled };
     if (want_dir) {
         snap.items = scanDir(arena, io, path) orelse return error.Unreadable;
     } else {
@@ -200,6 +203,7 @@ fn loadInto(arena: Allocator, io: Io, path: []const u8, stamp: Stamp, want_dir: 
     return snap;
 }
 
+/// The names in a folder, sorted without looking at upper and lower case.
 /// Null when the folder can't be read.
 pub fn scanDir(arena: Allocator, io: Io, path: []const u8) ?[]const DirItem {
     var folder = Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return null;
@@ -219,6 +223,12 @@ pub fn scanDir(arena: Allocator, io: Io, path: []const u8) ?[]const DirItem {
         const name = arena.dupe(u8, entry.name) catch return null;
         out.append(arena, .{ .name = name, .is_dir = is_dir }) catch return null;
     }
+    // Sorted here once, and not for every key press in the menu.
+    std.mem.sort(DirItem, out.items, {}, struct {
+        fn lt(_: void, a: DirItem, b: DirItem) bool {
+            return std.ascii.lessThanIgnoreCase(a.name, b.name);
+        }
+    }.lt);
     return out.items;
 }
 
@@ -315,6 +325,13 @@ test "a file that changed a moment ago is read again" {
     const again = (try f.file("a.txt")).?;
     try testing.expectEqualStrings("one", again);
     try testing.expect(first.ptr != again.ptr);
+
+    // Later the stamp is still the same, but a second change could hide behind it.
+    // So it's read one more time, and only then kept.
+    f.cache.settle_ns = 0;
+    const later = (try f.file("a.txt")).?;
+    try testing.expect(again.ptr != later.ptr);
+    try testing.expect(later.ptr == (try f.file("a.txt")).?.ptr);
 }
 
 test "a folder that is missing or closed is not one that macOS refused" {

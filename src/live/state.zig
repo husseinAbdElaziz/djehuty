@@ -15,8 +15,6 @@ const wire = @import("../wire.zig");
 /// Longer lines aren't worth a request.
 pub const max_line = 2000;
 const max_rows = 64;
-/// Separates the parts of a row. See `reply` in src/daemon/suggest.zig.
-const row_sep = "\x02";
 
 pub const Row = struct {
     kind: u8,
@@ -206,7 +204,7 @@ pub const State = struct {
         var fba: std.heap.FixedBufferAllocator = .init(&self.store);
         while (fields.next()) |field| {
             if (self.n_rows == max_rows) break;
-            var parts = std.mem.splitSequence(u8, field, row_sep);
+            var parts = std.mem.splitScalar(u8, field, wire.row_sep);
             const kind = parts.first();
             if (kind.len != 1) continue;
             const row_text = clean(fba.allocator(), parts.next() orelse continue) orelse break;

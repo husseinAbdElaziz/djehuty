@@ -14,12 +14,7 @@ pub fn isQuote(c: u8) bool {
     return c == '"' or c == '\'';
 }
 
-pub fn inList(list: []const []const u8, word: []const u8) bool {
-    for (list) |w| {
-        if (std.mem.eql(u8, w, word)) return true;
-    }
-    return false;
-}
+pub const inList = @import("../shell_words.zig").inList;
 
 pub fn lineStart(s: []const u8, pos: usize) usize {
     return if (std.mem.lastIndexOfScalar(u8, s[0..pos], '\n')) |nl| nl + 1 else 0;
@@ -27,6 +22,14 @@ pub fn lineStart(s: []const u8, pos: usize) usize {
 
 pub fn lineEnd(s: []const u8, start: usize) usize {
     return std.mem.indexOfScalarPos(u8, s, start, '\n') orelse s.len;
+}
+
+pub const key_start = "-----BEGIN ";
+
+/// True when a private key starts at `i`.
+pub fn isKeyStart(s: []const u8, i: usize) bool {
+    if (!std.mem.startsWith(u8, s[i..], key_start)) return false;
+    return std.mem.indexOf(u8, s[i..lineEnd(s, i)], "PRIVATE KEY") != null;
 }
 
 /// "$NAME", "${NAME}" and "$(command)" only point to a secret.

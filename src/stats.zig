@@ -10,7 +10,7 @@ const Allocator = std.mem.Allocator;
 
 /// Where a suggestion came from. The messages and the file use the same names.
 pub const Source = enum { history, reuse, next, spec, smart, menu, list, ai };
-pub const sources = [_]Source{ .history, .reuse, .next, .spec, .smart, .menu, .list, .ai };
+pub const sources = std.enums.values(Source);
 
 pub const Count = struct {
     /// Commands where grey text from this source was on screen.

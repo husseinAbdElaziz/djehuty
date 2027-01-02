@@ -17,7 +17,7 @@ const isName = help_text.isName;
 const spec_file = @import("learn/spec_file.zig");
 const menu = @import("../menu.zig");
 const platform = @import("../platform.zig");
-const plugin = @import("../plugin.zig");
+const files = @import("../files.zig");
 const specs = @import("../specs.zig");
 const wire = @import("../wire.zig");
 
@@ -30,7 +30,7 @@ const max_subs = 2;
 const give_up: Io.Duration = .fromSeconds(3);
 
 /// These run another program, so we never repeat a line that starts with one.
-const never = [_][]const u8{ "sudo", "doas", "su", "env", "time", "nice", "nohup", "exec", "command", "builtin", "noglob", "nocorrect", "watch", "xargs", "timeout" };
+const never = specs.wrappers ++ [_][]const u8{ "su", "nice", "watch", "xargs", "timeout" };
 
 pub const HelpCmd = struct {
     tool: []const u8,
@@ -40,7 +40,7 @@ pub const HelpCmd = struct {
 };
 
 /// "tool --help" and "tool sub --help". Null for anything else.
-pub fn helpCmd(cmd: []const u8) ?HelpCmd {
+fn helpCmd(cmd: []const u8) ?HelpCmd {
     var words = std.mem.tokenizeScalar(u8, cmd, ' ');
     const tool = words.next() orelse return null;
     if (!isName(tool) or menu.inList(&never, tool)) return null;
@@ -56,8 +56,10 @@ pub fn helpCmd(cmd: []const u8) ?HelpCmd {
 
 /// `prog_esc` is the program behind the first word of the command.
 /// The shell sends it only for a help command, and not for an alias or a function.
-pub fn onExecuted(d: *Daemon, cwd_esc: []const u8, cmd_esc: []const u8, prog_esc: []const u8) void {
+pub fn onExecuted(d: *Daemon, exit_text: []const u8, cwd_esc: []const u8, cmd_esc: []const u8, prog_esc: []const u8) void {
     if (platform.is_windows or prog_esc.len == 0 or !d.cfg.learn) return;
+    // We run the same help command again. Only when it worked, so nothing that failed or was stopped runs twice.
+    if (!std.mem.eql(u8, exit_text, "0")) return;
     start(d, cwd_esc, cmd_esc, prog_esc) catch {};
 }
 
@@ -124,8 +126,8 @@ fn askMan(d: *Daemon, tool: []const u8) void {
 
 /// False when we asked for this tool before. With `mark` it counts as asked from now on.
 fn firstAsk(d: *Daemon, id: u64, mark: bool) bool {
-    d.learn_mutex.lockUncancelable(d.io);
-    defer d.learn_mutex.unlock(d.io);
+    d.asked_mutex.lockUncancelable(d.io);
+    defer d.asked_mutex.unlock(d.io);
     const asked = d.man_asked[0..@min(d.man_asked_n, d.man_asked.len)];
     if (std.mem.indexOfScalar(u64, asked, id) != null) return false;
     if (mark) {
@@ -187,14 +189,18 @@ fn run(d: *Daemon, job: *Job) void {
 
     d.learn_mutex.lockUncancelable(io);
     defer d.learn_mutex.unlock(io);
-    const old = Io.Dir.cwd().readFileAlloc(io, file, arena, .limited(max_file)) catch "";
+    const old = Io.Dir.cwd().readFileAlloc(io, file, arena, .limited(max_file + 1)) catch |err| switch (err) {
+        error.FileNotFound => "",
+        // We can't read what we learned before, so don't write over it.
+        else => return,
+    };
     // The help of the tool came first, and it is better than the man page.
     if (job.man and old.len > 0) return;
     var new = spec_file.merge(arena, old, job.path, help) catch return;
     if (job.man) new = std.mem.concat(arena, u8, &.{ new, spec_file.from_man ++ "\n" }) catch return;
     if (new.len > max_file) return;
     Io.Dir.cwd().createDirPath(io, d.paths.specs_dir) catch {};
-    plugin.writeOne(io, file, new, d.gpa) catch {};
+    files.writeChanged(d.gpa, io, file, new) catch {};
 }
 
 /// True when we already read this help, and the program didn't change since.
@@ -204,7 +210,7 @@ fn upToDate(arena: Allocator, io: Io, file: []const u8, prog: []const u8, path: 
     const theirs = Io.Dir.cwd().statFile(io, prog, .{}) catch return false;
     // An upgrade can bring a program with an old date, so look at both times.
     if (@max(theirs.mtime.nanoseconds, theirs.ctime.nanoseconds) > ours.mtime.nanoseconds) return false;
-    const text = Io.Dir.cwd().readFileAlloc(io, file, arena, .limited(max_file)) catch return false;
+    const text = Io.Dir.cwd().readFileAlloc(io, file, arena, .limited(max_file + 1)) catch return false;
     return spec_file.hasRows(text, path);
 }
 

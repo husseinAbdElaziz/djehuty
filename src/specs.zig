@@ -5,6 +5,7 @@
 const std = @import("std");
 const testing = std.testing;
 const platform = @import("platform.zig");
+const inList = @import("shell_words.zig").inList;
 
 pub const Opt = struct {
     /// All spellings, for example "-m" and "--message".
@@ -24,25 +25,11 @@ pub const Cmd = struct {
 
 pub const commands: []const Cmd = @import("specs/all.zig").commands;
 
-pub const max_hints = 5;
-
-pub const Hint = struct {
-    name: []const u8,
-    desc: []const u8,
-};
-
 pub const Result = struct {
     /// Text to add after the cursor, or empty.
     ghost: []const u8 = "",
-    hints: [max_hints]Hint = undefined,
-    hint_count: usize = 0,
-
-    fn addHint(self: *Result, name: []const u8, desc: []const u8) void {
-        if (self.hint_count < max_hints) {
-            self.hints[self.hint_count] = .{ .name = name, .desc = desc };
-            self.hint_count += 1;
-        }
-    }
+    /// How many names of the spec start with the typed word.
+    matches: usize = 0,
 };
 
 fn findCmd(list: []const Cmd, name: []const u8) ?*const Cmd {
@@ -135,13 +122,7 @@ fn trailingWord(segment: []const u8) []const u8 {
 }
 
 /// Words that go before the real command, like "sudo".
-fn isWrapper(word: []const u8) bool {
-    const list = [_][]const u8{ "sudo", "doas", "env", "time", "nohup", "exec", "command", "builtin", "noglob", "nocorrect" };
-    for (list) |w| {
-        if (std.mem.eql(u8, w, word)) return true;
-    }
-    return false;
-}
+pub const wrappers = [_][]const u8{ "sudo", "doas", "env", "time", "nohup", "exec", "command", "builtin", "noglob", "nocorrect" };
 
 /// Redirects like ">out.txt", "2>&1", "<in" and "&>log". Null for a normal word.
 /// True when the file name is the next word, like after a lone ">".
@@ -170,7 +151,7 @@ pub fn contextIn(list: []const Cmd, buffer: []const u8) Context {
     // Skip what comes before the command: "sudo", "time", "VAR=value".
     // While you type one of these, it's a command name like any other.
     while (std.mem.indexOfScalar(u8, first, '=') != null or
-        (isWrapper(first) and (words.peek() != null or ends_with_space)))
+        (inList(&wrappers, first) and (words.peek() != null or ends_with_space)))
     {
         first = words.next() orelse return ctx;
     }
@@ -185,6 +166,8 @@ pub fn contextIn(list: []const Cmd, buffer: []const u8) Context {
     ctx.cmd = findCmd(list, first);
     ctx.where = .argument;
     var skip_next = false;
+    // The word before was a flag we don't know, so this one can be its value.
+    var after_flag = false;
     while (words.next()) |word| {
         const is_last = words.peek() == null and !ends_with_space;
         if (is_last) {
@@ -205,18 +188,24 @@ pub fn contextIn(list: []const Cmd, buffer: []const u8) Context {
             if (word.len > 0 and word[0] != '-') ctx.args += 1;
             continue;
         };
+        const maybe_value = after_flag;
+        after_flag = false;
         if (word.len > 0 and word[0] == '-') {
             // "--flag=value" has its value inside.
             if (std.mem.indexOfScalar(u8, word, '=') != null) continue;
-            if (findOpt(cmd.opts, word)) |o| skip_next = o.takes_arg;
+            if (findOpt(cmd.opts, word)) |o| skip_next = o.takes_arg else after_flag = true;
             continue;
         }
-        if (findCmd(cmd.subs, word)) |sub| {
-            ctx.cmd = sub;
-            ctx.args = 0;
-        } else {
-            ctx.args += 1;
+        // A sub-command comes first. After another word it's free text: "claude explain the auth".
+        if (ctx.args == 0) {
+            if (findCmd(cmd.subs, word)) |sub| {
+                ctx.cmd = sub;
+                continue;
+            }
+            // Still before the sub-command: the value of a flag, or "+nightly" for cargo.
+            if (cmd.subs.len > 0 and (maybe_value or word[0] == '+')) continue;
         }
+        ctx.args += 1;
     }
     if (skip_next) ctx.where = .flag_value;
     return ctx;
@@ -226,7 +215,7 @@ pub fn complete(buffer: []const u8) Result {
     return completeIn(commands, buffer);
 }
 
-pub fn completeIn(list: []const Cmd, buffer: []const u8) Result {
+fn completeIn(list: []const Cmd, buffer: []const u8) Result {
     var result: Result = .{};
     const ctx = contextIn(list, buffer);
     if (ctx.where != .argument) return result;
@@ -238,7 +227,7 @@ pub fn completeIn(list: []const Cmd, buffer: []const u8) Result {
             for (o.names) |n| {
                 if (n.len > partial.len and std.mem.startsWith(u8, n, partial)) {
                     if (result.ghost.len == 0 and partial.len >= 2) result.ghost = n[partial.len..];
-                    result.addHint(n, o.desc);
+                    result.matches += 1;
                     break;
                 }
             }
@@ -252,12 +241,10 @@ pub fn completeIn(list: []const Cmd, buffer: []const u8) Result {
         if (!std.mem.startsWith(u8, s.name, partial)) continue;
         if (s.name.len == partial.len) {
             // Already complete.
-            result.ghost = "";
-            result.hint_count = 0;
-            return result;
+            return .{};
         }
         if (result.ghost.len == 0 and partial.len >= 1) result.ghost = s.name[partial.len..];
-        result.addHint(s.name, s.desc);
+        result.matches += 1;
     }
     return result;
 }
@@ -285,39 +272,37 @@ const test_cmds = [_]Cmd{
     },
 };
 
-test "sub-command ghost and hints" {
+test "the start of a sub-command gets the rest as ghost" {
     const r = completeIn(&test_cmds, "git st");
     try std.testing.expectEqualStrings("atus", r.ghost);
-    try std.testing.expectEqual(@as(usize, 2), r.hint_count);
-    try std.testing.expectEqualStrings("status", r.hints[0].name);
-    try std.testing.expectEqualStrings("stash", r.hints[1].name);
+    try std.testing.expectEqual(@as(usize, 2), r.matches);
 }
 
 test "space after the command lists sub-commands without a ghost" {
     const r = completeIn(&test_cmds, "git ");
     try std.testing.expectEqualStrings("", r.ghost);
-    try std.testing.expectEqual(@as(usize, 4), r.hint_count);
+    try std.testing.expectEqual(@as(usize, 4), r.matches);
 }
 
 test "nested sub-command" {
     const r = completeIn(&test_cmds, "git stash p");
     try std.testing.expectEqualStrings("op", r.ghost);
-    try std.testing.expectEqual(@as(usize, 2), r.hint_count);
+    try std.testing.expectEqual(@as(usize, 2), r.matches);
 }
 
 test "flags" {
     var r = completeIn(&test_cmds, "git commit --a");
     try std.testing.expectEqualStrings("mend", r.ghost);
-    try std.testing.expectEqual(@as(usize, 2), r.hint_count);
+    try std.testing.expectEqual(@as(usize, 2), r.matches);
     // One dash isn't enough for grey text, but the menu shows up.
     r = completeIn(&test_cmds, "git commit -");
     try std.testing.expectEqualStrings("", r.ghost);
-    try std.testing.expectEqual(@as(usize, 3), r.hint_count);
+    try std.testing.expectEqual(@as(usize, 3), r.matches);
 }
 
 test "nothing while typing a flag value" {
     var r = completeIn(&test_cmds, "git commit -m ");
-    try std.testing.expectEqual(@as(usize, 0), r.hint_count);
+    try std.testing.expectEqual(@as(usize, 0), r.matches);
     r = completeIn(&test_cmds, "git commit -m fi");
     try std.testing.expectEqualStrings("", r.ghost);
 }
@@ -364,12 +349,12 @@ test "words in front of the command are skipped" {
 
 test "unknown command and complete words give nothing" {
     var r = completeIn(&test_cmds, "foo ba");
-    try std.testing.expectEqual(@as(usize, 0), r.hint_count);
+    try std.testing.expectEqual(@as(usize, 0), r.matches);
     r = completeIn(&test_cmds, "git status");
     try std.testing.expectEqualStrings("", r.ghost);
-    try std.testing.expectEqual(@as(usize, 0), r.hint_count);
+    try std.testing.expectEqual(@as(usize, 0), r.matches);
     r = completeIn(&test_cmds, "gi");
-    try std.testing.expectEqual(@as(usize, 0), r.hint_count);
+    try std.testing.expectEqual(@as(usize, 0), r.matches);
 }
 
 test "context" {
@@ -396,6 +381,17 @@ test "context" {
     try std.testing.expectEqual(@as(usize, 0), contextIn(&test_cmds, "git checkout ").args);
     try std.testing.expectEqual(@as(usize, 1), contextIn(&test_cmds, "git checkout -q origin ma").args);
     try std.testing.expectEqual(@as(usize, 2), contextIn(&test_cmds, "git checkout a b ").args);
+
+    // After a plain word the rest is free text, so "stash" is no sub-command here.
+    const free = contextIn(&test_cmds, "git fix the stash ");
+    try std.testing.expectEqualStrings("git", free.cmd.?.name);
+    try std.testing.expectEqual(@as(usize, 3), free.args);
+    // A flag we don't know, with or without a value, and "+nightly" don't count as a word.
+    for ([_][]const u8{ "git --no-pager stash ", "git --work-tree /x stash ", "git +nightly stash " }) |line| {
+        const found = contextIn(&test_cmds, line);
+        try std.testing.expectEqualStrings("stash", found.cmd.?.name);
+        try std.testing.expectEqual(@as(usize, 0), found.args);
+    }
 
     try std.testing.expectEqual(Where.nothing, contextIn(&test_cmds, "").where);
     try std.testing.expectEqual(Where.nothing, contextIn(&test_cmds, "echo 'open").where);
@@ -438,7 +434,7 @@ test "a sub-command only comes first" {
     // After another word it's free text, like "claude fix the lo".
     const r = completeIn(&test_cmds, "git notaword st");
     try testing.expectEqualStrings("", r.ghost);
-    try testing.expectEqual(@as(usize, 0), r.hint_count);
+    try testing.expectEqual(@as(usize, 0), r.matches);
 }
 
 test "a backslash is part of a path, and a backtick escapes" {

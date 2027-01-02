@@ -1,6 +1,10 @@
 //! Known token shapes, like "ghp_..." and "sk-...", and JWTs.
 
 const std = @import("std");
+const helpers = @import("test_helpers.zig");
+const expectRedacted = helpers.expectRedacted;
+const gh_token = helpers.gh_token;
+const jwt = helpers.jwt;
 
 const Body = enum {
     /// Letters and digits only.
@@ -169,4 +173,38 @@ pub fn tokenAt(s: []const u8, i: usize, fresh: usize) ?usize {
         break;
     }
     return jwtEnd(s, i);
+}
+
+test "known token prefixes" {
+    try expectRedacted(
+        "curl -H x-api-key:sk-ant-api03-abcdefghijklmnopqrstuvwxyz https://x",
+        "curl -H x-api-key:[REDACTED] https://x",
+    );
+    try expectRedacted("export GH=ghp_0123456789abcdefghijklmnopqrstuvwxyz", "export GH=[REDACTED]");
+    try expectRedacted("AKIAIOSFODNN7EXAMPLE is my key", "[REDACTED] is my key");
+}
+
+test "short look-alikes are kept" {
+    try expectRedacted("sk-learn is a library", "sk-learn is a library");
+    try expectRedacted("ls ghp_", "ls ghp_");
+}
+
+test "jwt" {
+    try expectRedacted(
+        "t eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF123_-x end",
+        "t [REDACTED] end",
+    );
+}
+
+test "scan: known tokens in odd places" {
+    try expectRedacted("login('hf_AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGh')", "login('[REDACTED]')");
+    try expectRedacted("-" ++ gh_token, "-[REDACTED]");
+    try expectRedacted("\x1b[32m" ++ gh_token ++ "\x1b[0m", "\x1b[32m[REDACTED]\x1b[0m");
+    try expectRedacted("\x1b[31mpassword=hunter2", "\x1b[31mpassword=[REDACTED]");
+    try expectRedacted("a\\nsk-ant-api03-abcdefghijklmnopqrstuvwxyz", "a\\n[REDACTED]");
+    try expectRedacted("x%20" ++ jwt, "x%20[REDACTED]");
+    try expectRedacted("xoxe.xoxp-1-abcdef0123456789", "xoxe.[REDACTED]");
+    try expectRedacted("vault login hvs.CAESIabcdefghij0123456789", "vault login [REDACTED]");
+    try expectRedacted("echo dckr_pat_abcDEF0123456789xyz | docker login -u bob --password-stdin", "echo [REDACTED] | docker login -u bob --password-stdin");
+    try expectRedacted("Bearer ya29.a0AbCdEf0123456789-xyz", "Bearer [REDACTED]");
 }

@@ -11,6 +11,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const history = @import("history.zig");
+const Lines = @import("history/lines.zig").Lines;
 const readers = @import("history/readers.zig");
 const History = history.History;
 const redact = @import("redact.zig");
@@ -24,12 +25,12 @@ const Keys = struct {
 
 /// The old rule, only here to compare.
 fn newestMatch(h: *const History, prefix: []const u8) []const u8 {
-    var best: ?*const history.Entry = null;
-    for (h.entries.items) |*e| {
-        if (e.cmd.len <= prefix.len or !std.mem.startsWith(u8, e.cmd, prefix)) continue;
-        if (best == null or e.last_seq > best.?.last_seq) best = e;
+    var best: ?u32 = null;
+    for (h.entries.items, 0..) |e, id| {
+        if (e.len <= prefix.len or !std.mem.startsWith(u8, h.texts().of(@intCast(id)), prefix)) continue;
+        if (best == null or e.last_seq > h.entries.items[best.?].last_seq) best = @intCast(id);
     }
-    const rest = (best orelse return "").cmd[prefix.len..];
+    const rest = h.texts().of(best orelse return "")[prefix.len..];
     return rest[0 .. std.mem.indexOfScalar(u8, rest, '\n') orelse rest.len];
 }
 
@@ -91,13 +92,12 @@ pub fn main(init: std.process.Init) !u8 {
 
     // The commands in the order they ran, without the ones with a secret. Same as in the daemon.
     var cmds: std.ArrayList([]const u8) = .empty;
-    var reader = readers.ZshReader.init(text);
+    var lines = Lines.ofText(text);
+    var reader = readers.ZshReader.init(&lines);
     defer reader.deinit(gpa);
     while (try reader.next(gpa)) |cmd| {
         if (!History.wanted(cmd)) continue;
-        const clean = try redact.redact(gpa, cmd);
-        defer gpa.free(clean);
-        if (std.mem.eql(u8, clean, cmd)) try cmds.append(arena, try arena.dupe(u8, cmd));
+        if (!try redact.hasSecret(gpa, cmd)) try cmds.append(arena, try arena.dupe(u8, cmd));
     }
     const n = cmds.items.len;
     if (n < 100) {

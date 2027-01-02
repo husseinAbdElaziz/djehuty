@@ -2,8 +2,8 @@
 
 const std = @import("std");
 
-/// Where a text came from.
-pub const Source = enum { history, reuse, next, spec, smart, menu, list, ai };
+/// Where a text came from. The same names as in the daemon.
+pub const Source = @import("../stats.zig").Source;
 
 pub const Counts = struct {
     shown: [n_sources]u32 = @splat(0),

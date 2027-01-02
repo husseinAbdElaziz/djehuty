@@ -7,35 +7,44 @@ const testing = std.testing;
 const Allocator = std.mem.Allocator;
 const sanitize = @import("sanitize.zig");
 
-pub const max_fields = 8;
+const max_fields = 8;
 pub const max_line = 64 * 1024;
+/// Separates the parts of a menu row. `escape` drops this byte, so no part can have it.
+pub const row_sep = 0x02;
 
 /// Adds `s` to `out` as one safe field.
 /// Control bytes are dropped, so model output can't send escape codes to the terminal.
 pub fn escape(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) Allocator.Error!void {
-    try out.ensureUnusedCapacity(gpa, s.len + 8);
     const start = out.items.len;
-    for (s) |c| {
-        switch (c) {
-            '\\' => try out.appendSlice(gpa, "\\\\"),
-            // Keep them for now, they become "\t" and "\n" below.
-            '\t', '\n' => try out.append(gpa, c),
-            0...8, 11...31, 127 => {},
-            else => try out.append(gpa, c),
-        }
+    try out.appendSlice(gpa, s);
+    const kept = sanitize.inPlace(out.items[start..]).len;
+    out.items.len = start + kept;
+    var extra: usize = 0;
+    for (out.items[start..]) |c| extra += @intFromBool(isSpecial(c));
+    if (extra == 0) return;
+    _ = try out.addManyAsSlice(gpa, extra);
+    // Fill from the end, so each byte moves only once.
+    const text = out.items;
+    var from = start + kept;
+    var to = text.len;
+    while (from > start) {
+        from -= 1;
+        const c = text[from];
+        to -= 1;
+        text[to] = switch (c) {
+            '\t' => 't',
+            '\n' => 'n',
+            else => c,
+        };
+        if (!isSpecial(c)) continue;
+        to -= 1;
+        text[to] = '\\';
     }
-    // Drop the multi-byte controls too, then write tabs and newlines as text.
-    const cleaned = sanitize.inPlace(out.items[start..]);
-    out.items.len = start + cleaned.len;
-    var i = start;
-    while (i < out.items.len) : (i += 1) {
-        const c = out.items[i];
-        if (c == '\t' or c == '\n') {
-            out.items[i] = '\\';
-            try out.insert(gpa, i + 1, if (c == '\t') 't' else 'n');
-            i += 1;
-        }
-    }
+}
+
+/// A byte that is written as two inside a field.
+fn isSpecial(c: u8) bool {
+    return c == '\\' or c == '\t' or c == '\n';
 }
 
 /// Adds a tab, then `s` as the next field.
@@ -48,7 +57,8 @@ pub fn field(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) Allocator.E
 pub fn unescape(gpa: Allocator, s: []const u8) Allocator.Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
-    try out.ensureTotalCapacity(gpa, s.len);
+    // Exactly this much, so a fixed buffer of the same size is enough.
+    try out.ensureTotalCapacityPrecise(gpa, s.len);
     var i: usize = 0;
     while (i < s.len) : (i += 1) {
         const c = s[i];

@@ -21,6 +21,9 @@ pub const escape = if (is_windows) '`' else '\\';
 // Inside djehuty a Windows path has "/" too, like "C:/Users/me".
 // Only what you type and what we put on the line can have "\".
 
+/// How the name of a program file can end on Windows: "Code.cmd" is "code".
+pub const program_endings = [_][]const u8{ ".exe", ".cmd", ".bat", ".com", ".ps1" };
+
 /// True for a full path. On Windows it has to start with a drive: a path to another
 /// computer ("//server/x") would send your Windows login there, just by looking at it.
 pub inline fn isFullPath(path: []const u8) bool {
@@ -30,6 +33,14 @@ pub inline fn isFullPath(path: []const u8) bool {
 
 pub inline fn isSlash(c: u8) bool {
     return c == '/' or (is_windows and c == '\\');
+}
+
+/// The part of `path` inside the folder `dir`, after the slash. Null when it isn't in there.
+pub fn below(path: []const u8, dir: []const u8) ?[]const u8 {
+    if (dir.len == 0 or !std.mem.startsWith(u8, path, dir)) return null;
+    const rest = path[dir.len..];
+    if (isSlash(dir[dir.len - 1])) return if (rest.len > 0) rest else null;
+    return if (rest.len > 1 and isSlash(rest[0])) rest[1..] else null;
 }
 
 pub inline fn findSlash(text: []const u8, from: usize) ?usize {
@@ -52,4 +63,16 @@ pub inline fn slashFor(typed: []const u8) u8 {
 pub inline fn plainSlashes(path: []u8) []u8 {
     if (is_windows) std.mem.replaceScalar(u8, path, '\\', '/');
     return path;
+}
+
+test "a path is inside a folder only after a slash" {
+    const expect = std.testing.expect;
+    try std.testing.expectEqualStrings("b/c", below("/a/b/c", "/a").?);
+    try std.testing.expectEqualStrings("b", below("/a/b", "/a/").?);
+    try std.testing.expectEqualStrings("a", below("/a", "/").?);
+    // Not the folder itself, and not a folder that only starts with the same letters.
+    try expect(below("/a", "/a") == null);
+    try expect(below("/a/", "/a") == null);
+    try expect(below("/ab/c", "/a") == null);
+    try expect(below("/a/b", "") == null);
 }

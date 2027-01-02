@@ -117,7 +117,7 @@ mytool add --help      # the flags of "mytool add"
 
 Only `--help` counts. `-h` and `help` start nothing, because `du -h` and `tee help` do something else.
 
-- After your help command ends, the daemon runs the same line once more in the background, in the same folder, and reads the output. It gets 3 seconds.
+- After your help command ends without an error, the daemon runs the same line once more in the background, in the same folder, and reads the output. It gets 3 seconds.
 - It does this once, and again only after the tool itself changed, like after an upgrade.
 - It never repeats a line with `sudo`, a pipe, a path or quotes.
 - It skips an alias or a shell function, because they can run another program.
@@ -425,7 +425,7 @@ With the default settings nothing leaves your machine. There is no account and n
 
 - A cloud provider gets only what you send with Ctrl-G, `djehuty cmd`, `ask`, `explain` or `chat`. Everything else you type stays on your machine.
 - With `privacy.cloud_suggestions` on, it also gets what you type, the folder path and your last 5 commands.
-- With `privacy.cloud_changes` on too, it gets your git changes when you write a commit message or name a new branch: up to 24,000 bytes, with the file names. Files like `.env`, `*.pem` and `id_rsa` are sent by name only. Nothing is sent early, like right after `git add .`.
+- With `privacy.cloud_changes` on too, it gets your git changes when you write a commit message or name a new branch: up to 24,000 bytes, with the file names. Files like `.env`, `*.pem` and `id_rsa` are sent by name only, also with `privacy.redact` off. Nothing is sent early, like right after `git add .`.
 - Without it, a cloud model never gets your file names or your changes.
 - It never gets the name of the current branch. With `djehuty cmd` and Ctrl-G it doesn't get the folder either.
 - When you pick a cloud provider, `djehuty init` and `djehuty config set provider` tell you what is off, and how to turn it on.
@@ -459,7 +459,7 @@ This is about folders you didn't create, like a clone or an unpacked archive.
 - Commands that contain a secret, and commands that start with a space, aren't stored.
 - Each command is saved with its folder, so Djehuty knows what you run where. The file stays on your machine.
 - The socket, the history and the config are readable only by you.
-- Control bytes are removed from model output, so it can't send escape codes to your terminal.
+- Control bytes and invisible letters are removed from model output, so it can't send escape codes to your terminal or hide text from you.
 
 ## Performance
 
@@ -722,6 +722,7 @@ Run `djehuty doctor` first, it tells you what is wrong.
 | --- | --- |
 | No suggestions | `djehuty doctor`, then `djehuty daemon restart` |
 | macOS: no folders or branches in the menu in one folder, like `~/Desktop` | It fixes itself in zsh, see [File permissions on macOS](#file-permissions-on-macos). In bash, run `djehuty daemon restart` in that terminal. |
+| `djehuty: needs zsh 5.9 or newer` | Your zsh is too old, so the plugin isn't loaded. Update zsh, or use [bash](#bash). |
 | Nothing happens in bash | `bash --version` must report 4.4 or newer. See [bash](#bash). |
 | Nothing happens in PowerShell | Run `djehuty doctor` in that window. The `window` line tells you why. In the old PowerShell 5.1, type `pwsh` first. |
 | bash: Alt-G works, but nothing shows while you type | Your home folder may not allow programs (`noexec`). Or an old try failed: `rm ~/.local/state/djehuty/live.tries`, then open a new terminal. |
@@ -765,7 +766,7 @@ On Windows, stop the daemon, delete the Djehuty lines from `$PROFILE`, and close
 
 ## Limitations
 
-- Only zsh, [bash](#bash) 4.4 or newer and [PowerShell](#powershell) 7.4 or newer (on Windows) are supported.
+- Only zsh 5.9 or newer, [bash](#bash) 4.4 or newer and [PowerShell](#powershell) 7.4 or newer (on Windows) are supported.
 - The Apple on-device model needs macOS 26 or newer.
 - The shell draws the menu under the cursor line. It isn't a floating window.
 - Only 35 tools have built-in subcommands and flags. The others need a man page or their help, see [Learning from the help of a tool](#learning-from-the-help-of-a-tool). This doesn't work on Windows yet.
@@ -785,7 +786,8 @@ Djehuty is written in [Zig](https://ziglang.org) 0.17.1 and has no third-party d
 | `src/llm/` | The AI providers and the HTTP code they share |
 | `src/history/`, `src/redact/`, `src/config/` | The parts of the file with the same name |
 | `src/specs/` | Completion data, one file per tool |
-| `src/tests.zig` | The list of files with unit tests. The tests are at the end of each code file. |
+| `src/tests.zig` | The list of files with unit tests. The tests are at the end of each code file. A test fails when a file with tests is missing from the list. |
+| `src/files.zig`, `src/shell_words.zig` | Shared helpers: safe file reads and writes, and the words of a command line |
 | `shell/zsh/` | The zsh plugin, in four parts |
 | `shell/djehuty.bash` | The bash plugin |
 | `shell/djehuty.ps1` | The PowerShell plugin |

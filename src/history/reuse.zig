@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const history = @import("../history.zig");
 const History = history.History;
 const Query = history.Query;
+const escaped = @import("../shell_words.zig").escaped;
 const shape = @import("shape.zig");
 const helpers = @import("test_helpers.zig");
 const runAll = helpers.runAll;
@@ -18,7 +19,7 @@ pub const Usual = struct {
     head: std.ArrayList(u8) = .empty,
     rest: ?[]const u8 = null,
     /// Valid until the history changes.
-    seq: u64 = 0,
+    seq: u32 = 0,
     epoch: u32 = 0,
     known: bool = false,
 };
@@ -46,7 +47,7 @@ pub fn reuse(self: *History, arena: Allocator, line: []const u8, q: Query) Alloc
 fn lastRest(self: *const History, head: []const u8, q: Query) ?[]const u8 {
     const prev = q.prev orelse return null;
     if (prev >= self.entries.items.len) return null;
-    const f = shape.fit(self.entries.items[prev].cmd, head) orelse return null;
+    const f = shape.fit(self.texts().of(prev), head) orelse return null;
     return if (shape.alike(f.old, f.new)) f.rest else null;
 }
 
@@ -76,12 +77,13 @@ fn findUsualRest(self: *const History, head: []const u8) ?[]const u8 {
     if (second == head.len) return null;
     const r = self.range(head[0..second]);
     const ids = self.order.items[r.lo..r.hi];
+    const texts = self.texts();
     // Find the ending that more than half of them share, in one pass.
     var usual: []const u8 = "";
     var lead: usize = 0;
     var all: usize = 0;
     for (ids) |id| {
-        const f = shape.fit(self.entries.items[id].cmd, head) orelse continue;
+        const f = shape.fit(texts.of(id), head) orelse continue;
         all += 1;
         if (lead == 0) {
             usual = f.rest;
@@ -98,7 +100,7 @@ fn findUsualRest(self: *const History, head: []const u8) ?[]const u8 {
     var changed: []const u8 = "";
     var many_words = false;
     for (ids) |id| {
-        const f = shape.fit(self.entries.items[id].cmd, head) orelse continue;
+        const f = shape.fit(texts.of(id), head) orelse continue;
         if (!std.mem.eql(u8, usual, f.rest)) continue;
         same += 1;
         if (changed.len == 0) changed = f.old;
@@ -118,7 +120,7 @@ fn goesOn(arena: Allocator, line: []const u8, word: []const u8, rest: []const u8
     var end = line.len;
     while (end < full.len) {
         while (end < full.len and full[end] == ' ') end += 1;
-        while (end < full.len and full[end] != ' ') end += 1;
+        while (end < full.len and (full[end] != ' ' or escaped(full, end))) end += 1;
         if (!check.ok(full[0..end])) return null;
     }
     return more;
@@ -211,11 +213,7 @@ test "a reused word that can not work here is skipped" {
     defer h.deinit();
     const prev = try runAll(&h, &.{"cp one.md docs/ -v"});
     var unused: u8 = 0;
-    const check: history.Check = .{ .ctx = &unused, .func = noDocs };
+    const check: history.Check = .{ .ctx = &unused, .func = helpers.noDocs };
     try testing.expectEqualStrings("docs/ -v", try reused(&h, "cp once.md ", .{ .prev = prev }));
     try testing.expectEqualStrings("", try reused(&h, "cp once.md ", .{ .prev = prev, .check = check }));
-}
-
-fn noDocs(_: *anyopaque, line: []const u8) bool {
-    return std.mem.indexOf(u8, line, "docs") == null;
 }

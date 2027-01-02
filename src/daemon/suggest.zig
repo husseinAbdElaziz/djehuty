@@ -11,7 +11,7 @@ const history = @import("../history.zig");
 const menu = @import("../menu.zig");
 const platform = @import("../platform.zig");
 const sanitize = @import("../sanitize.zig");
-const shell_words = @import("../menu/shell_words.zig");
+const shell_words = @import("../shell_words.zig");
 const specs = @import("../specs.zig");
 const wire = @import("../wire.zig");
 const ai = @import("ai.zig");
@@ -20,6 +20,7 @@ const tab = @import("tab.zig");
 const commit = @import("commit.zig");
 const learn = @import("learn.zig");
 const Checker = @import("check.zig").Checker;
+const Source = @import("../stats.zig").Source;
 const Daemon = daemon.Daemon;
 const Conn = daemon.Conn;
 
@@ -32,7 +33,8 @@ const max_files_told = 30;
 
 pub const Ghost = struct {
     text: []const u8 = "",
-    source: []const u8 = "",
+    /// Null when there's no text.
+    source: ?Source = null,
     /// The command is known, so the model has nothing to add.
     known: bool = false,
 };
@@ -89,13 +91,13 @@ pub fn onSuggest(
                 d.history_mutex.lockUncancelable(io);
                 defer d.history_mutex.unlock(io);
                 q.prev = d.sessions.last(session, d.history.epoch);
-                if (d.history.next(q)) |cmd| ghost = .{ .text = try arena.dupe(u8, cmd), .source = "next" };
+                if (d.history.next(q)) |cmd| ghost = .{ .text = try arena.dupe(u8, cmd), .source = .next };
             }
             // Don't ask the model about an empty line.
             ghost.known = true;
         } else {
             const spec = specs.complete(expanded);
-            ghost.known = spec.hint_count > 0;
+            ghost.known = spec.matches > 0;
             // The menu reads the disk, so build it before we lock the history.
             if (hints) list = try buildMenu(d, arena, src, expanded);
             var spots: [max_jumps]history.Spot = undefined;
@@ -104,10 +106,10 @@ pub fn onSuggest(
                 d.history_mutex.lockUncancelable(io);
                 defer d.history_mutex.unlock(io);
                 q.prev = d.sessions.last(session, d.history.epoch);
-                if (d.history.predict(buffer, q)) |rest| ghost = .{ .text = try arena.dupe(u8, rest), .source = "history", .known = ghost.known };
+                if (d.history.predict(buffer, q)) |rest| ghost = .{ .text = try arena.dupe(u8, rest), .source = .history, .known = ghost.known };
                 // Maybe it's an old line with one word changed. Then it ends the same way.
                 if (ghost.text.len == 0) {
-                    if (try d.history.reuse(arena, buffer, q)) |rest| ghost = .{ .text = try arena.dupe(u8, rest), .source = "reuse", .known = ghost.known };
+                    if (try d.history.reuse(arena, buffer, q)) |rest| ghost = .{ .text = try arena.dupe(u8, rest), .source = .reuse, .known = ghost.known };
                 }
                 if (hints) {
                     if (list.url.len > 0) try menu.addUrls(arena, &list, &d.history, q);
@@ -120,15 +122,15 @@ pub fn onSuggest(
             }
             if (n_spots > 0) try menu.addJumps(arena, &list, src, spots[0..n_spots]);
 
-            if (ghost.text.len == 0 and spec.ghost.len > 0) ghost = .{ .text = spec.ghost, .source = "spec", .known = ghost.known };
+            if (ghost.text.len == 0 and spec.ghost.len > 0) ghost = .{ .text = spec.ghost, .source = .spec, .known = ghost.known };
             // A sure guess is also the grey text, like the current branch after "git push origin".
             if (ghost.text.len == 0 and list.strong) {
                 const first = list.items[0].text;
-                if (first.len > list.token_len) ghost = .{ .text = first[list.token_len..], .source = "smart", .known = ghost.known };
+                if (first.len > list.token_len) ghost = .{ .text = first[list.token_len..], .source = .smart, .known = ghost.known };
             }
             // All rows continue the same way: "cat REA" can only be "README.md".
             if (ghost.text.len == 0 and list.token_len <= buffer.len) {
-                if (menu.commonRest(&list, buffer[buffer.len - list.token_len ..])) |rest| ghost = .{ .text = rest, .source = "menu", .known = ghost.known };
+                if (menu.commonRest(&list, buffer[buffer.len - list.token_len ..])) |rest| ghost = .{ .text = rest, .source = .menu, .known = ghost.known };
             }
         }
     }
@@ -156,7 +158,7 @@ pub fn onSuggest(
     // Nothing from the history or the menu, so try the model. Check its last answer first.
     const provider = if (ghost.text.len == 0 and !ghost.known and wantsModel(d, buffer, flags)) d.aiAllowed() else null;
     if (provider != null) {
-        if (conn.ai.reuse(conn, arena, buffer)) |rest| ghost = .{ .text = rest, .source = "ai" };
+        if (conn.ai.reuse(conn, arena, buffer)) |rest| ghost = .{ .text = rest, .source = .ai };
     }
 
     const format: Format = if (std.mem.indexOfScalar(u8, flags, 'p') == null)
@@ -166,7 +168,7 @@ pub fn onSuggest(
     else switch (d.cfg.tab) {
         .shell => .rows,
         .suggest => .rows_tab,
-        .word => .{ .rows_word = try tab.text(arena, buffer, ghost.text, std.mem.eql(u8, ghost.source, "menu"), list) },
+        .word => .{ .rows_word = try tab.text(arena, buffer, ghost.text, ghost.source == .menu, list) },
     };
     conn.sendLine(try reply(arena, seq, ghost, list, format));
     // Tell the shell which folder macOS refused, it restarts us if it can open it itself.
@@ -206,9 +208,6 @@ fn wantsModel(d: *const Daemon, buffer: []const u8, flags: []const u8) bool {
     return std.mem.indexOfScalar(u8, buffer, '\n') == null;
 }
 
-/// Separates the parts of a row. `wire.escape` drops this byte, so no part can have it.
-const row_sep = 0x02;
-
 /// How the plugin wants the menu.
 pub const Format = union(enum) {
     /// Four fields per row, for older plugins.
@@ -226,7 +225,7 @@ pub fn reply(arena: Allocator, seq: u64, ghost: Ghost, list: menu.Menu, format: 
     var out: std.ArrayList(u8) = .empty;
     try out.print(arena, "s\t{d}", .{seq});
     try wire.field(arena, &out, ghost.text);
-    try wire.field(arena, &out, ghost.source);
+    try wire.field(arena, &out, if (ghost.source) |source| @tagName(source) else "");
     try wire.field(arena, &out, switch (format) {
         .old => "",
         .rows => "p",
@@ -243,7 +242,7 @@ pub fn reply(arena: Allocator, seq: u64, ghost: Ghost, list: menu.Menu, format: 
             // zsh is slow with many small fields, so one field per row is much faster.
             try out.appendSlice(arena, &.{ '\t', @backingInt(item.kind) });
             for (parts) |part| {
-                try out.append(arena, row_sep);
+                try out.append(arena, wire.row_sep);
                 try wire.escape(arena, &out, part);
             }
         } else {
@@ -260,8 +259,8 @@ fn buildMenu(d: *Daemon, arena: Allocator, src_in: menu.Sources, expanded: []con
     var src = src_in;
     if (menu.needsGitStatus(specs.commands, expanded)) {
         src.git_status = d.git.get(d.gpa, arena, io, src.cwd);
-    } else if (expanded.len <= 8 and std.mem.startsWith(u8, expanded, "git ")) {
-        // "git add " may come next, so start git now.
+    } else if (expanded.len <= 8 and std.mem.startsWith(u8, expanded, "git ") and menu.mayShowChanged(std.mem.trim(u8, expanded[4..], " "))) {
+        // "git add " may come next, so start git now. Not for "git push".
         d.git.warm(d.gpa, io, src.cwd);
     }
     // A tool without a spec can have one that we read from its help text.
@@ -309,7 +308,7 @@ test "the answer line, for a plugin of today and one from before" {
         .{ .kind = .folder, .text = "src/", .desc = "fol\x02der" },
     };
     const list: menu.Menu = .{ .items = &items, .token_len = 2 };
-    const ghost: Ghost = .{ .text = " file", .source = "menu" };
+    const ghost: Ghost = .{ .text = " file", .source = .menu };
 
     // The old format: four fields per row.
     try testing.expectEqualStrings(

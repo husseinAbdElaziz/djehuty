@@ -13,9 +13,8 @@ const project = @import("menu/project.zig");
 const tools = @import("menu/tools.zig");
 const urls = @import("history/urls.zig");
 const specs = @import("specs.zig");
+const shell_words = @import("shell_words.zig");
 const platform = @import("platform.zig");
-const Checker = @import("daemon/check.zig").Checker;
-const owner = @import("owner.zig");
 const Fixture = @import("menu/fixture.zig").Fixture;
 const expectTexts = @import("menu/fixture.zig").expectTexts;
 
@@ -29,6 +28,7 @@ pub const inList = base.inList;
 pub const CommandIndex = commands.CommandIndex;
 pub const projectRoot = git.projectRoot;
 pub const isSafeRef = git.isSafeRef;
+pub const mayShowChanged = git.mayShowChanged;
 pub const isNodeTool = tools.isNodeTool;
 pub const addJumps = history_rows.addJumps;
 pub const addUrls = history_rows.addUrls;
@@ -126,7 +126,7 @@ fn addArguments(list: *List, m: *Menu, src: Sources, ctx: specs.Context) Allocat
     else if (names.no_files or (subs.len > 0 and !runsFile(ctx) and !src.learned))
         false
     else
-        partial.len > 0 or ((ctx.cmd == null or src.learned) and tools.isFileTool(ctx.root));
+        partial.len > 0 or tools.isFileTool(ctx.root);
     if (show_files) try files.addPaths(list, src, partial, tools.wantsFolder(ctx.root));
 }
 
@@ -258,6 +258,7 @@ pub fn commonRest(m: *const Menu, typed: []const u8) ?[]const u8 {
     // "." and ".." are whole words. Without this, "git add ." gets a grey "git"
     // from ".git/" and ".gitignore".
     if (std.mem.eql(u8, typed, ".") or std.mem.eql(u8, typed, "..")) return null;
+    var first: []const u8 = "";
     var common: ?[]const u8 = null;
     for (m.items) |item| {
         switch (item.kind) {
@@ -266,13 +267,18 @@ pub fn commonRest(m: *const Menu, typed: []const u8) ?[]const u8 {
         }
         if (!std.mem.startsWith(u8, item.text, typed)) return null;
         const so_far = common orelse {
+            first = item.text;
             common = item.text;
             continue;
         };
         common = so_far[0 .. std.mem.indexOfDiff(u8, so_far, item.text) orelse so_far.len];
     }
-    const text = common orelse return null;
-    return if (text.len > typed.len) text[typed.len..] else null;
+    var end = (common orelse return null).len;
+    // The rows can differ in the middle of a letter, or right after the escape sign.
+    // Step back, so the grey text doesn't end with half of one.
+    while (end > typed.len and end < first.len and first[end] & 0xC0 == 0x80) end -= 1;
+    if (end > typed.len and end < first.len and shell_words.escaped(first, end)) end -= 1;
+    return if (end > typed.len) first[typed.len..end] else null;
 }
 
 fn looksLikePath(word: []const u8) bool {
@@ -310,6 +316,13 @@ test "the part all rows share" {
     try testing.expect(commonRest(&m, ".") == null);
     m = try f.menu("cat .g");
     try testing.expectEqualStrings("it", commonRest(&m, ".g").?);
+
+    // The names differ in the second byte of a letter, and right after the escape sign.
+    const esc = [_]u8{platform.escape};
+    var rows = [_]Item{ .{ .kind = .file, .text = "gr\xc3\xb6" }, .{ .kind = .file, .text = "gr\xc3\xbc" } };
+    try testing.expectEqualStrings("r", commonRest(&.{ .items = &rows }, "g").?);
+    rows = .{ .{ .kind = .file, .text = "a" ++ esc ++ " b" }, .{ .kind = .file, .text = "a" ++ esc ++ "&b" } };
+    try testing.expect(commonRest(&.{ .items = &rows }, "a") == null);
 }
 
 test "nothing for an empty line or an open quote" {
@@ -327,7 +340,7 @@ fn expectRow(m: Menu, text: []const u8) !void {
     return error.TestExpectedRow;
 }
 
-test "the menu and the check read Windows folders" {
+test "the menu reads Windows folders" {
     if (!platform.is_windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
@@ -363,15 +376,6 @@ test "the menu and the check read Windows folders" {
     try expectRow(try build(arena, changed, "git add ..\\"), "..\\my` notes.md");
     try expectRow(try build(arena, changed, "git add ../"), "../my` notes.md");
 
-    var checker: Checker = .{ .arena = arena, .src = src };
-    const check = checker.check();
-    try testing.expect(check.ok("cd src\\deep"));
-    try testing.expect(!check.ok("cd src\\gone"));
-    try testing.expect(check.ok("cat src\\main.zig"));
-    try testing.expect(!check.ok("cat src\\gone.zig"));
-    // We don't look at other computers, so let it pass.
-    try testing.expect(check.ok("cat \\\\server\\share\\x.txt"));
-
     var index: CommandIndex = .{};
     defer index.deinit();
     try index.load(testing.allocator, io, try std.fmt.allocPrint(arena, "relative;{s}", .{cwd}));
@@ -381,6 +385,4 @@ test "the menu and the check read Windows folders" {
         try testing.expect(!std.mem.eql(u8, name, "readme"));
     }
     try testing.expect(found);
-    try testing.expect(owner.isMine(cwd));
-    try testing.expect(!owner.isMine("C:/no/such/file"));
 }

@@ -1,6 +1,8 @@
 //! The value after a name like DB_PASSWORD, "Authorization" or --token.
 
 const std = @import("std");
+const helpers = @import("test_helpers.zig");
+const expectRedacted = helpers.expectRedacted;
 const Allocator = std.mem.Allocator;
 const Name = @import("names.zig").Name;
 const Output = @import("output.zig").Output;
@@ -47,11 +49,22 @@ pub fn hide(out: *Output, start: usize, w: usize, name: Name) Allocator.Error!?u
     const input = out.input;
     if (xmlValue(input, start, w)) |from| return hideXml(out, start, from);
     const v = findValue(input, start, w, name) orelse return null;
+    // A private key has its own rule, which hides all its lines.
+    if (scan.isKeyStart(input, v.at + @intFromBool(isQuote(input[v.at])))) return null;
+    if (closesText(input, v)) return null;
     if (v.at + 1 < input.len and input[v.at] == '\\' and isQuote(input[v.at + 1])) return hideEscaped(out, v);
     if (name.kind == .line and v.sep != .space) return hideHeader(out, v);
     if (isQuote(input[v.at])) return hideQuoted(out, v);
     if (v.arrow) return null;
     return hideWord(out, v);
+}
+
+/// True when the quote at the value only closes the text we are in, and nothing follows it.
+/// Like in: grep "password:" src/
+fn closesText(input: []const u8, v: Value) bool {
+    if (v.outer == 0 or input[v.at] != v.outer) return false;
+    const after = v.at + 1;
+    return after == input.len or std.mem.indexOfScalar(u8, " \t\r\n),;]}|&>", input[after]) != null;
 }
 
 /// Finds where the value after the name input[start..w] starts.
@@ -151,11 +164,12 @@ fn hideHeader(out: *Output, v: Value) Allocator.Error!?usize {
         try out.keepThenMask(v.start, v.at + 1);
         return close;
     }
+    // Without quotes around the header, it goes to the end of the line: Cookie: sid="abc"; b=c
     var end = v.at;
     while (end < v.limit) : (end += 1) {
         const c = input[end];
         if (c == '\r') break;
-        if (if (v.outer != 0) c == v.outer else isQuote(c)) break;
+        if (v.outer != 0 and c == v.outer) break;
     }
     try out.keepThenMask(v.start, v.at);
     return end;
@@ -271,4 +285,100 @@ fn startsWithAny(text: []const u8, list: []const []const u8) bool {
         if (std.mem.startsWith(u8, text, start)) return true;
     }
     return false;
+}
+
+test "name=value pairs" {
+    try expectRedacted("DB_PASSWORD=hunter2 ./run.sh", "DB_PASSWORD=[REDACTED] ./run.sh");
+    try expectRedacted("export API_KEY=\"abc def\"", "export API_KEY=\"[REDACTED]\"");
+    try expectRedacted("password: s3cret\nuser: bob", "password: [REDACTED]\nuser: bob");
+    try expectRedacted("{\"client_secret\": \"xyz\"}", "{\"client_secret\": \"[REDACTED]\"}");
+}
+
+test "variable references are kept" {
+    try expectRedacted("TOKEN=$GITHUB_TOKEN gh api", "TOKEN=$GITHUB_TOKEN gh api");
+}
+
+test "flags" {
+    try expectRedacted("mysql --password hunter2 -u bob", "mysql --password [REDACTED] -u bob");
+    try expectRedacted("tool --token=abc123 run", "tool --token=[REDACTED] run");
+    try expectRedacted("tool --token --verbose", "tool --token --verbose");
+}
+
+test "authorization header" {
+    try expectRedacted(
+        "curl -H \"Authorization: Bearer abc.def\" https://x",
+        "curl -H \"Authorization: [REDACTED]\" https://x",
+    );
+}
+
+test "scan: a secret with odd characters is hidden to its end" {
+    try expectRedacted("DB_PASSWORD=ab&cd;efSECRETTAIL", "DB_PASSWORD=[REDACTED]");
+    try expectRedacted("password: ab'cdSECRETTAIL", "password: [REDACTED]");
+    try expectRedacted("export PASSWORD=ab\\ cdSECRETTAIL", "export PASSWORD=[REDACTED]");
+    try expectRedacted("password=$'ab\\'cdSECRETTAIL'", "password=[REDACTED]");
+    try expectRedacted("DB_PASSWORD=ab(cd ./deploy.sh", "DB_PASSWORD=[REDACTED] ./deploy.sh");
+    try expectRedacted("tool --password=ab[cd{ef run", "tool --password=[REDACTED] run");
+    try expectRedacted("export DB_PASSWORD='ab'\\''cdSECRETTAIL'", "export DB_PASSWORD=[REDACTED]");
+    try expectRedacted("password = 'ab\\'cdSECRETTAIL'", "password = '[REDACTED]'");
+    try expectRedacted("password: 'ab''cdSECRETTAIL'", "password: [REDACTED]");
+}
+
+test "scan: a text in quotes that starts with $ is the secret itself" {
+    try expectRedacted("PASSWORD='$ecret123'", "PASSWORD='[REDACTED]'");
+    try expectRedacted("sshpass -p '$ecret123' ssh bob@host", "sshpass -p '[REDACTED]' ssh bob@host");
+    try expectRedacted("{\"password\": \"$ecret123\"}", "{\"password\": \"[REDACTED]\"}");
+    try expectRedacted("curl -u 'bob:$ecret123' https://x", "curl -u 'bob:[REDACTED]' https://x");
+    try expectRedacted("password: $ecret123", "password: [REDACTED]");
+}
+
+test "scan: more names that hold a secret" {
+    try expectRedacted("PGPASSWORD=hunter2 psql -h db -U admin", "PGPASSWORD=[REDACTED] psql -h db -U admin");
+    try expectRedacted("SSHPASS=hunter2 sshpass -e ssh bob@host", "SSHPASS=[REDACTED] sshpass -e ssh bob@host");
+    try expectRedacted("DB_PASS=hunter2 ./run.sh", "DB_PASS=[REDACTED] ./run.sh");
+    try expectRedacted("tool --pass hunter2", "tool --pass [REDACTED]");
+    try expectRedacted("ngrok config add-authtoken 2abcDEF3ghiJKL4", "ngrok config add-authtoken [REDACTED]");
+    try expectRedacted("secretKey: abc123", "secretKey: [REDACTED]");
+    try expectRedacted("export SECRET_KEY_BASE=abc123def", "export SECRET_KEY_BASE=[REDACTED]");
+    try expectRedacted("DB_PASSWORD_PROD=hunter2 ./deploy.sh", "DB_PASSWORD_PROD=[REDACTED] ./deploy.sh");
+    try expectRedacted("client-key-data: LS0tLS1CRUdJTg==", "client-key-data: [REDACTED]");
+    try expectRedacted("API_TOKEN_2=abc123", "API_TOKEN_2=[REDACTED]");
+}
+
+test "scan: more ways to write name and value" {
+    try expectRedacted(
+        "curl -H \"X-API-Key: 0123abcd4567\" https://api.example.com/v1/users",
+        "curl -H \"X-API-Key: [REDACTED]\" https://api.example.com/v1/users",
+    );
+    try expectRedacted("{\"Authorization\": \"Bearer abc.def\"}", "{\"Authorization\": \"[REDACTED]\"}");
+    try expectRedacted("Cookie: 'sid=abc123'", "Cookie: '[REDACTED]'");
+    try expectRedacted(
+        "curl -d \"{\\\"user\\\":\\\"bob\\\",\\\"password\\\":\\\"hunter2\\\"}\" https://x/login",
+        "curl -d \"{\\\"user\\\":\\\"bob\\\",\\\"password\\\":\\\"[REDACTED]\\\"}\" https://x/login",
+    );
+    try expectRedacted("'password' => 'hunter2',", "'password' => '[REDACTED]',");
+    try expectRedacted(":password => \"hunter2\"", ":password => \"[REDACTED]\"");
+    try expectRedacted("<password>hunter2</password>", "<password>[REDACTED]</password>");
+    try expectRedacted("PASSWORD ?= hunter2", "PASSWORD ?= [REDACTED]");
+    try expectRedacted("password ||= \"hunter2\"", "password ||= \"[REDACTED]\"");
+}
+
+test "a header without quotes around it is hidden to the end of its line" {
+    try expectRedacted("Cookie: sid=\"s3cr3tvalue\"; theme=dark\nHost: x", "Cookie: [REDACTED]\nHost: x");
+    try expectRedacted(
+        "Authorization: Digest username=\"bob\", response=\"6629fae49393a05397450978507c4ef1\"",
+        "Authorization: [REDACTED]",
+    );
+}
+
+test "a quote that only closes the text is no value" {
+    const keep = [_][]const u8{
+        "grep -rn \"password:\" src/",
+        "grep -c 'token:'",
+        "read -sp \"Password: \" pw",
+        "grep \"Authorization:\" access.log | wc -l",
+        "print(\"password: \" + x)\nprint(\"hello\")",
+    };
+    for (keep) |text| try expectRedacted(text, text);
+    // A value right after the quote is still hidden.
+    try expectRedacted("can't log in with password='hunter2'", "can't log in with password='[REDACTED]'");
 }

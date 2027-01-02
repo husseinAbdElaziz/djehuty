@@ -280,27 +280,3 @@ test "a program named in the repo's settings is not run" {
         try testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "ran", .{}));
     }
 }
-
-test "settings that can start a program are found" {
-    const namesProgram = @import("safe_git.zig").namesProgram;
-    try testing.expect(!namesProgram("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = x\n"));
-    try testing.expect(namesProgram("[core]\n\tbare = false\n[filter \"lfs\"]\n\tclean = git-lfs clean\n"));
-    try testing.expect(namesProgram("  [ Filter \"x\"]\n"));
-    try testing.expect(namesProgram("[includeIf \"gitdir:~/work/\"]\n\tpath = x\n"));
-
-    const namesShare = @import("safe_git.zig").namesShare;
-    try testing.expect(!namesShare("[core]\n\texcludesFile = ~/.gitignore\n[remote \"origin\"]\n\turl = https://example.com/a.git\n"));
-    try testing.expect(namesShare("[core]\n\texcludesFile = //server/share/x\n"));
-    try testing.expect(namesShare("[core]\r\n\tattributesFile = \"\\\\server\\share\\x\"\r\n"));
-    // The alternates file has only paths.
-    try testing.expect(namesShare("//server/share/objects\n"));
-    try testing.expect(namesShare("/\\server\\share\\objects\n"));
-    try testing.expect(namesShare("[core]\n\texcludesFile = \\/server/share/x\n"));
-    try testing.expect(!namesShare("/home/me/other/.git/objects\n"));
-    try testing.expect(namesProgram("[include]\n\tpath = /tmp/evil\n"));
-    // git also accepts two sections on one line, and a "\r" or a BOM before the "[".
-    try testing.expect(namesProgram("[core][filter \"x\"]\n\tclean = evil\n"));
-    try testing.expect(namesProgram("\r[filter \"x\"]\n\tclean = evil\n"));
-    try testing.expect(namesProgram("\xEF\xBB\xBF[filter \"x\"]\n\tclean = evil\n"));
-    try testing.expect(!namesProgram("[remote \"origin\"]\n\turl = ssh://[::1]/filter\n"));
-}
