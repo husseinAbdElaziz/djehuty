@@ -68,7 +68,7 @@ pub fn onEvent(stream: *http.Stream, event: sse.Event) anyerror!bool {
         stream.complete = true;
         return true;
     }
-    const parsed = http.parseEvent(Chunk, stream.gpa, event.data) orelse return false;
+    const parsed = try http.parseEvent(Chunk, stream.gpa, event.data) orelse return false;
     defer parsed.deinit();
 
     if (parsed.value.@"error") |e| {
@@ -95,13 +95,17 @@ pub fn generate(
     sink: llm.Sink,
     diag: *llm.Diag,
 ) anyerror!void {
-    const key = try llm.resolveKey(arena, engine.env, p);
+    const key = llm.resolveKey(arena, engine.env, p) catch |err| switch (err) {
+        // A local server works without a key.
+        error.KeychainFailed => if (p.isLocal()) null else return err,
+        error.OutOfMemory => return err,
+    };
     if (key == null and !p.isLocal()) {
         diag.set("{s}: no API key. {s}", .{ p.name, try llm.keyHint(arena, .of(engine.env), p.name, p.api_key_env) });
         return error.ProviderFailed;
     }
 
-    const model = if (req.fast) p.suggestModel() else p.model;
+    const model = req.modelOf(p);
     const body = try buildBody(arena, p, model, req);
     const url = try std.fmt.allocPrint(arena, "{s}/chat/completions", .{p.base_url});
 

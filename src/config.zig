@@ -51,7 +51,7 @@ pub const Provider = struct {
     }
 };
 
-pub fn isLocalUrl(url: []const u8) bool {
+fn isLocalUrl(url: []const u8) bool {
     var rest = url;
     if (std.mem.indexOf(u8, rest, "://")) |i| rest = rest[i + 3 ..];
     if (std.mem.indexOfAny(u8, rest, "/?#")) |i| rest = rest[0..i];
@@ -72,7 +72,7 @@ pub const default_provider = if (platform.is_mac) "apple" else "none";
 
 /// No tools and no saved session, so claude can only answer.
 /// Safe mode skips the user's CLAUDE.md, hooks and plugins, and starts faster.
-pub const claude_command = "claude -p --tools \"\" --no-session-persistence --model haiku --safe-mode";
+const claude_command = "claude -p --tools \"\" --no-session-persistence --model haiku --safe-mode";
 
 /// What Tab does when no row of the menu is picked.
 pub const Tab = enum {
@@ -114,7 +114,7 @@ pub const Config = struct {
     /// Off by default, because a cloud provider gets that text too.
     project_notes: bool = false,
 
-    providers: []Provider = &.{},
+    providers: []const Provider = &.{},
 
     pub fn find(self: *const Config, name: []const u8) ?*const Provider {
         for (self.providers) |*p| {

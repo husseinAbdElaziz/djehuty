@@ -199,10 +199,10 @@ const bun_subs: []const Cmd = &.{
         } },
         .{ .name = "pack", .desc = "Make a tarball of this workspace", .opts = &.{
             .{ .names = &.{"--dry-run"}, .desc = "Do all but write the tarball" },
-            .{ .names = &.{"--destination"}, .desc = "Folder to save the tarball in" },
-            .{ .names = &.{"--filename"}, .desc = "Name of the tarball" },
+            .{ .names = &.{"--destination"}, .desc = "Folder to save the tarball in", .takes_arg = true },
+            .{ .names = &.{"--filename"}, .desc = "Name of the tarball", .takes_arg = true },
             .{ .names = &.{"--ignore-scripts"}, .desc = "Skip the pack and prepare scripts" },
-            .{ .names = &.{"--gzip-level"}, .desc = "gzip level, 0 to 9" },
+            .{ .names = &.{"--gzip-level"}, .desc = "gzip level, 0 to 9", .takes_arg = true },
             .{ .names = &.{"--quiet"}, .desc = "Only print the tarball file name" },
         } },
         .{ .name = "trust", .desc = "Run scripts of untrusted deps and trust them", .opts = &.{

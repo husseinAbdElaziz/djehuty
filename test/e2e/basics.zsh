@@ -6,6 +6,11 @@ has "init zsh prints the plugin" "$($DJ init zsh)" "_dj_on_redraw"
 $DJ version >&- 2>$T/closed.err; rc=$?
 [[ $rc == 1 && "$(<$T/closed.err)" == *"can't write the output"* ]] && ok "output that can not be written is an error" || bad "output that can not be written is an error" "rc=$rc $(<$T/closed.err)"
 zsh -n =($DJ init zsh) && ok "plugin has valid zsh syntax" || bad "plugin has valid zsh syntax"
+# Errors are hidden, like in the line that setup adds to the start file.
+out=$(zsh -fic 'ZSH_VERSION=5.8.1; eval "$(djehuty init zsh)" 2>/dev/null; print loaded=${+_DJ_LOADED}' 2>&1 </dev/null)
+has "an old zsh is told what the plugin needs" "$out" "needs zsh 5.9 or newer. This is zsh 5.8.1."
+# The line after the plugin still runs, like the rest of a start file.
+has "an old zsh skips the plugin, not what comes after it" "$out" "loaded=0"
 
 print "config"
 has "config show gives defaults" "$($DJ config show)" "provider: $DEFAULT_PROVIDER"

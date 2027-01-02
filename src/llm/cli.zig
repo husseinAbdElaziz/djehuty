@@ -3,12 +3,41 @@
 //! so djehuty doesn't need an API key.
 
 const std = @import("std");
+const posix = std.posix;
 const Allocator = std.mem.Allocator;
 
 const config = @import("../config.zig");
 const llm = @import("../llm.zig");
 const apple = @import("apple.zig");
 const platform = @import("../platform.zig");
+
+/// The group of the program that runs now, for `onSignal`. 0 when there is none.
+var running: std.atomic.Value(i32) = .init(0);
+
+/// Stops the whole group, because the shell can start more than one program: "a | b".
+fn stop(io: std.Io, child: *std.process.Child) void {
+    if (!platform.is_windows) {
+        running.store(0, .release);
+        if (child.id) |pid| posix.kill(-pid, .KILL) catch {};
+    }
+    child.kill(io);
+}
+
+/// The program has its own group, so Ctrl-C in the terminal doesn't reach it. We pass it on.
+/// Only for a command in the terminal, the daemon has its own way to stop.
+pub fn passSignalsOn() void {
+    if (platform.is_windows) return;
+    // RESETHAND: `onSignal` runs once, so the `raise` in it ends us.
+    const act: posix.Sigaction = .{ .handler = .{ .handler = onSignal }, .mask = posix.sigemptyset(), .flags = posix.SA.RESETHAND };
+    for ([_]posix.SIG{ .INT, .TERM, .HUP, .QUIT }) |sig| posix.sigaction(sig, &act, null);
+}
+
+fn onSignal(sig: posix.SIG) callconv(.c) void {
+    const group = running.load(.acquire);
+    if (group != 0) posix.kill(-group, sig) catch {};
+    // Now it ends us too, so the shell sees that we were stopped.
+    posix.raise(sig) catch {};
+}
 
 pub fn generate(
     engine: *llm.Engine,
@@ -25,6 +54,8 @@ pub fn generate(
         .argv = if (platform.is_windows) try windowsArgv(engine, arena) else &.{ "/bin/sh", "-c", p.command },
         .environ_map = if (platform.is_windows) &windows_env else null,
         .create_no_window = platform.is_windows,
+        // Its own group, so we can stop everything it starts. See `stop`.
+        .pgid = if (platform.is_windows) null else 0,
         .stdin = .pipe,
         .stdout = .pipe,
         // stderr isn't part of the answer.
@@ -34,7 +65,8 @@ pub fn generate(
         return error.ProviderFailed;
     };
     // Also stops the program when the request is canceled.
-    defer child.kill(io);
+    defer stop(io, &child);
+    if (!platform.is_windows) running.store(child.id.?, .release);
 
     // The program gets one text: the instructions, then the conversation.
     var wbuf: [4096]u8 = undefined;

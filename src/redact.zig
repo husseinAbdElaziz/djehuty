@@ -20,6 +20,7 @@ const lineEnd = scan.lineEnd;
 const tokenAt = @import("redact/tokens.zig").tokenAt;
 const urls = @import("redact/urls.zig");
 const values = @import("redact/values.zig");
+const expectRedacted = @import("redact/test_helpers.zig").expectRedacted;
 
 /// Returns a copy of `input` with the secrets replaced. Caller frees.
 pub fn redact(gpa: Allocator, input: []const u8) Allocator.Error![]u8 {
@@ -58,6 +59,8 @@ pub fn redactPlain(gpa: Allocator, input: []const u8) Allocator.Error![]u8 {
         if (tokenAt(input, i, fresh)) |end| {
             try out.add(mask);
             i = end;
+            // What's glued to the token can be a name: "<token>_password=x".
+            fresh = end;
             continue;
         }
 
@@ -78,15 +81,12 @@ pub fn redactPlain(gpa: Allocator, input: []const u8) Allocator.Error![]u8 {
     return out.text.toOwnedSlice(gpa);
 }
 
-const key_start = "-----BEGIN ";
-
 /// Hides a private key, up to the end of its END line.
 fn hideKeyBlock(out: *Output, i: usize) Allocator.Error!?usize {
     const input = out.input;
-    if (!std.mem.startsWith(u8, input[i..], key_start)) return null;
-    if (std.mem.indexOf(u8, input[i..lineEnd(input, i)], "PRIVATE KEY") == null) return null;
+    if (!scan.isKeyStart(input, i)) return null;
     try out.add(mask);
-    const last_line = std.mem.indexOfPos(u8, input, i + key_start.len, "-----END ") orelse return input.len;
+    const last_line = std.mem.indexOfPos(u8, input, i + scan.key_start.len, "-----END ") orelse return input.len;
     return lineEnd(input, last_line);
 }
 
@@ -108,7 +108,7 @@ fn wordEnd(input: []const u8, start: usize, fresh: usize) usize {
     var w = start + 1;
     while (w < input.len and isWordChar(input[w])) : (w += 1) {
         if (tokenAt(input, w, fresh) != null) break;
-        if (std.mem.startsWith(u8, input[w..], key_start)) break;
+        if (std.mem.startsWith(u8, input[w..], scan.key_start)) break;
     }
     return w;
 }
@@ -128,68 +128,11 @@ fn hideAfterWord(out: *Output, start: usize, w: usize) Allocator.Error!?usize {
     return if (name.kind == .none) null else values.hide(out, start, w, name);
 }
 
-fn expectRedacted(input: []const u8, want: []const u8) !void {
-    const gpa = testing.allocator;
-    const got = try redact(gpa, input);
-    defer gpa.free(got);
-    try testing.expectEqualStrings(want, got);
-    // Running it twice changes nothing.
-    const again = try redact(gpa, got);
-    defer gpa.free(again);
-    try testing.expectEqualStrings(want, again);
-}
-
-test "known token prefixes" {
-    try expectRedacted(
-        "curl -H x-api-key:sk-ant-api03-abcdefghijklmnopqrstuvwxyz https://x",
-        "curl -H x-api-key:[REDACTED] https://x",
-    );
-    try expectRedacted("export GH=ghp_0123456789abcdefghijklmnopqrstuvwxyz", "export GH=[REDACTED]");
-    try expectRedacted("AKIAIOSFODNN7EXAMPLE is my key", "[REDACTED] is my key");
-}
-
-test "short look-alikes are kept" {
-    try expectRedacted("sk-learn is a library", "sk-learn is a library");
-    try expectRedacted("ls ghp_", "ls ghp_");
-}
-
-test "name=value pairs" {
-    try expectRedacted("DB_PASSWORD=hunter2 ./run.sh", "DB_PASSWORD=[REDACTED] ./run.sh");
-    try expectRedacted("export API_KEY=\"abc def\"", "export API_KEY=\"[REDACTED]\"");
-    try expectRedacted("password: s3cret\nuser: bob", "password: [REDACTED]\nuser: bob");
-    try expectRedacted("{\"client_secret\": \"xyz\"}", "{\"client_secret\": \"[REDACTED]\"}");
-}
-
-test "variable references are kept" {
-    try expectRedacted("TOKEN=$GITHUB_TOKEN gh api", "TOKEN=$GITHUB_TOKEN gh api");
-}
-
-test "flags" {
-    try expectRedacted("mysql --password hunter2 -u bob", "mysql --password [REDACTED] -u bob");
-    try expectRedacted("tool --token=abc123 run", "tool --token=[REDACTED] run");
-    try expectRedacted("tool --token --verbose", "tool --token --verbose");
-}
-
-test "authorization header" {
-    try expectRedacted(
-        "curl -H \"Authorization: Bearer abc.def\" https://x",
-        "curl -H \"Authorization: [REDACTED]\" https://x",
-    );
-}
-
-test "url credentials" {
-    try expectRedacted(
-        "git clone https://bob:hunter2@github.com/a/b.git",
-        "git clone https://bob:[REDACTED]@github.com/a/b.git",
-    );
-    try expectRedacted("curl http://localhost:8080/x", "curl http://localhost:8080/x");
-}
-
-test "jwt" {
-    try expectRedacted(
-        "t eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF123_-x end",
-        "t [REDACTED] end",
-    );
+/// True when `text` has a secret in it. The history never keeps such a command.
+pub fn hasSecret(gpa: Allocator, text: []const u8) Allocator.Error!bool {
+    const clean = try redact(gpa, text);
+    defer gpa.free(clean);
+    return !std.mem.eql(u8, clean, text);
 }
 
 test "private key block" {
@@ -197,6 +140,22 @@ test "private key block" {
         "before\n-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----\nafter",
         "before\n[REDACTED]\nafter",
     );
+}
+
+test "a private key after a name is hidden to its last line" {
+    const key = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----";
+    // What `printenv` prints.
+    try expectRedacted("DEPLOY_KEY=" ++ key ++ "\nHOME=/home/bob", "DEPLOY_KEY=[REDACTED]\nHOME=/home/bob");
+    try expectRedacted("private_key: " ++ key, "private_key: [REDACTED]");
+    try expectRedacted("+DEPLOY_KEY=" ++ key, "+DEPLOY_KEY=[REDACTED]");
+    // The quote doesn't close on its line. The last line of the key is hidden whole.
+    try expectRedacted("SSH_KEY=\"" ++ key ++ "\"", "SSH_KEY=\"[REDACTED]");
+    // A certificate is no secret, but after such a name we still hide its first word.
+    try expectRedacted("TLS_KEY=-----BEGIN CERTIFICATE-----", "TLS_KEY=[REDACTED] CERTIFICATE-----");
+}
+
+test "a name that is glued to a token is still a name" {
+    try expectRedacted("AKIAIOSFODNN7EXAMPLE_password=hunter2", "[REDACTED]_password=[REDACTED]");
 }
 
 test "plain text is unchanged" {
@@ -264,121 +223,6 @@ test "review: harmless text that used to be damaged" {
         "mysql -u root -p mydb",
     };
     for (keep) |text| try expectRedacted(text, text);
-}
-
-const gh_token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
-const stripe_key = "sk_live_51H8xQ2eZvKYlo2C0aBcDeFgHiJkLmNoP";
-const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF123_-x";
-
-test "scan: a key as the user name" {
-    try expectRedacted("curl https://api.stripe.com/v1/charges -u " ++ stripe_key ++ ":", "curl https://api.stripe.com/v1/charges -u [REDACTED]:");
-    try expectRedacted("curl -u " ++ gh_token ++ ":x-oauth-basic https://x", "curl -u [REDACTED]:[REDACTED] https://x");
-    try expectRedacted("git clone https://" ++ gh_token ++ ":x-oauth-basic@github.com/a/b.git", "git clone https://[REDACTED]:[REDACTED]@github.com/a/b.git");
-    try expectRedacted(
-        "git clone https://0123456789abcdef0123456789abcdef01234567:@github.com/a/b.git",
-        "git clone https://[REDACTED]:@github.com/a/b.git",
-    );
-}
-
-test "scan: password flags of well known tools" {
-    try expectRedacted("curl https://api.example.com/v1 \\\n  -u admin:hunter2", "curl https://api.example.com/v1 \\\n  -u admin:[REDACTED]");
-    try expectRedacted("mysql -uroot -p'hunter2' shop", "mysql -uroot -p'[REDACTED]' shop");
-    try expectRedacted("sshpass -p\"hunter2\" ssh bob@host", "sshpass -p\"[REDACTED]\" ssh bob@host");
-    try expectRedacted("curl -uadmin:hunter2 https://x", "curl -uadmin:[REDACTED] https://x");
-    try expectRedacted("curl -u bob:'hunter2 x' https://x", "curl -u bob:[REDACTED] https://x");
-    try expectRedacted("curl -u bob:\"hunter2\" https://x", "curl -u bob:[REDACTED] https://x");
-    try expectRedacted("curl -u \"bob:hunter2\" https://x", "curl -u \"bob:[REDACTED]\" https://x");
-    try expectRedacted(
-        "test: [\"CMD\", \"mysqladmin\", \"ping\", \"-uroot\", \"-phunter2\"]",
-        "test: [\"CMD\", \"mysqladmin\", \"ping\", \"-uroot\", \"-p[REDACTED]\"]",
-    );
-    try expectRedacted("mongosh -u admin -p hunter2", "mongosh -u admin -p [REDACTED]");
-    try expectRedacted("redis-cli -h cache.prod -a hunter2 ping", "redis-cli -h cache.prod -a [REDACTED] ping");
-    try expectRedacted("http -a bob:hunter2 https://x", "http -a bob:[REDACTED] https://x");
-    try expectRedacted("oc login -u kubeadmin -p hunter2 https://api:6443", "oc login -u kubeadmin -p [REDACTED] https://api:6443");
-    try expectRedacted("docker login -u bob -phunter2", "docker login -u bob -p[REDACTED]");
-    try expectRedacted("docker --config ./ci login -u bob -p hunter2", "docker --config ./ci login -u bob -p [REDACTED]");
-    try expectRedacted("sqlcmd -U sa -P hunter2", "sqlcmd -U sa -P [REDACTED]");
-    try expectRedacted("ldapsearch -D cn=admin -w hunter2", "ldapsearch -D cn=admin -w [REDACTED]");
-    try expectRedacted("curl -U bob:hunter2 https://x", "curl -U bob:[REDACTED] https://x");
-    try expectRedacted("curl --proxy-user bob:hunter2 https://x", "curl --proxy-user bob:[REDACTED] https://x");
-    try expectRedacted("tool -password hunter2 run", "tool -password [REDACTED] run");
-    try expectRedacted("consul acl token list -token abc12345", "consul acl token list -token [REDACTED]");
-}
-
-test "scan: a secret with odd characters is hidden to its end" {
-    try expectRedacted("DB_PASSWORD=ab&cd;efSECRETTAIL", "DB_PASSWORD=[REDACTED]");
-    try expectRedacted("password: ab'cdSECRETTAIL", "password: [REDACTED]");
-    try expectRedacted("export PASSWORD=ab\\ cdSECRETTAIL", "export PASSWORD=[REDACTED]");
-    try expectRedacted("password=$'ab\\'cdSECRETTAIL'", "password=[REDACTED]");
-    try expectRedacted("DB_PASSWORD=ab(cd ./deploy.sh", "DB_PASSWORD=[REDACTED] ./deploy.sh");
-    try expectRedacted("tool --password=ab[cd{ef run", "tool --password=[REDACTED] run");
-    try expectRedacted("export DB_PASSWORD='ab'\\''cdSECRETTAIL'", "export DB_PASSWORD=[REDACTED]");
-    try expectRedacted("password = 'ab\\'cdSECRETTAIL'", "password = '[REDACTED]'");
-    try expectRedacted("password: 'ab''cdSECRETTAIL'", "password: [REDACTED]");
-}
-
-test "scan: a text in quotes that starts with $ is the secret itself" {
-    try expectRedacted("PASSWORD='$ecret123'", "PASSWORD='[REDACTED]'");
-    try expectRedacted("sshpass -p '$ecret123' ssh bob@host", "sshpass -p '[REDACTED]' ssh bob@host");
-    try expectRedacted("{\"password\": \"$ecret123\"}", "{\"password\": \"[REDACTED]\"}");
-    try expectRedacted("curl -u 'bob:$ecret123' https://x", "curl -u 'bob:[REDACTED]' https://x");
-    try expectRedacted("password: $ecret123", "password: [REDACTED]");
-}
-
-test "scan: more names that hold a secret" {
-    try expectRedacted("PGPASSWORD=hunter2 psql -h db -U admin", "PGPASSWORD=[REDACTED] psql -h db -U admin");
-    try expectRedacted("SSHPASS=hunter2 sshpass -e ssh bob@host", "SSHPASS=[REDACTED] sshpass -e ssh bob@host");
-    try expectRedacted("DB_PASS=hunter2 ./run.sh", "DB_PASS=[REDACTED] ./run.sh");
-    try expectRedacted("tool --pass hunter2", "tool --pass [REDACTED]");
-    try expectRedacted("ngrok config add-authtoken 2abcDEF3ghiJKL4", "ngrok config add-authtoken [REDACTED]");
-    try expectRedacted("secretKey: abc123", "secretKey: [REDACTED]");
-    try expectRedacted("export SECRET_KEY_BASE=abc123def", "export SECRET_KEY_BASE=[REDACTED]");
-    try expectRedacted("DB_PASSWORD_PROD=hunter2 ./deploy.sh", "DB_PASSWORD_PROD=[REDACTED] ./deploy.sh");
-    try expectRedacted("client-key-data: LS0tLS1CRUdJTg==", "client-key-data: [REDACTED]");
-    try expectRedacted("API_TOKEN_2=abc123", "API_TOKEN_2=[REDACTED]");
-}
-
-test "scan: more ways to write name and value" {
-    try expectRedacted(
-        "curl -H \"X-API-Key: 0123abcd4567\" https://api.example.com/v1/users",
-        "curl -H \"X-API-Key: [REDACTED]\" https://api.example.com/v1/users",
-    );
-    try expectRedacted("{\"Authorization\": \"Bearer abc.def\"}", "{\"Authorization\": \"[REDACTED]\"}");
-    try expectRedacted("Cookie: 'sid=abc123'", "Cookie: '[REDACTED]'");
-    try expectRedacted(
-        "curl -d \"{\\\"user\\\":\\\"bob\\\",\\\"password\\\":\\\"hunter2\\\"}\" https://x/login",
-        "curl -d \"{\\\"user\\\":\\\"bob\\\",\\\"password\\\":\\\"[REDACTED]\\\"}\" https://x/login",
-    );
-    try expectRedacted("'password' => 'hunter2',", "'password' => '[REDACTED]',");
-    try expectRedacted(":password => \"hunter2\"", ":password => \"[REDACTED]\"");
-    try expectRedacted("<password>hunter2</password>", "<password>[REDACTED]</password>");
-    try expectRedacted("PASSWORD ?= hunter2", "PASSWORD ?= [REDACTED]");
-    try expectRedacted("password ||= \"hunter2\"", "password ||= \"[REDACTED]\"");
-}
-
-test "scan: known tokens in odd places" {
-    try expectRedacted("login('hf_AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGh')", "login('[REDACTED]')");
-    try expectRedacted("-" ++ gh_token, "-[REDACTED]");
-    try expectRedacted("\x1b[32m" ++ gh_token ++ "\x1b[0m", "\x1b[32m[REDACTED]\x1b[0m");
-    try expectRedacted("\x1b[31mpassword=hunter2", "\x1b[31mpassword=[REDACTED]");
-    try expectRedacted("a\\nsk-ant-api03-abcdefghijklmnopqrstuvwxyz", "a\\n[REDACTED]");
-    try expectRedacted("x%20" ++ jwt, "x%20[REDACTED]");
-    try expectRedacted("xoxe.xoxp-1-abcdef0123456789", "xoxe.[REDACTED]");
-    try expectRedacted("vault login hvs.CAESIabcdefghij0123456789", "vault login [REDACTED]");
-    try expectRedacted("echo dckr_pat_abcDEF0123456789xyz | docker login -u bob --password-stdin", "echo [REDACTED] | docker login -u bob --password-stdin");
-    try expectRedacted("Bearer ya29.a0AbCdEf0123456789-xyz", "Bearer [REDACTED]");
-}
-
-test "scan: passwords in URLs" {
-    try expectRedacted("psql postgres://admin:123/abc@db/app", "psql postgres://admin:[REDACTED]@db/app");
-    try expectRedacted("psql \"postgres://bob:pa'ss@db.example.com/app\"", "psql \"postgres://bob:[REDACTED]@db.example.com/app\"");
-    try expectRedacted("psql postgres://bob:pa<ss@host/db", "psql postgres://bob:[REDACTED]@host/db");
-    try expectRedacted(
-        "\"dsn\":\"postgres:\\/\\/bob:hunter2@db.internal\\/app\"",
-        "\"dsn\":\"postgres:\\/\\/bob:[REDACTED]@db.internal\\/app\"",
-    );
-    try expectRedacted("next=https%3A%2F%2Fbob%3Ahunter2%40host%2Fdb", "next=https%3A%2F%2Fbob%3A[REDACTED]%40host%2Fdb");
 }
 
 test "scan: a private key that a diff removes" {

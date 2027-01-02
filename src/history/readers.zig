@@ -3,13 +3,14 @@
 const std = @import("std");
 const testing = std.testing;
 const Allocator = std.mem.Allocator;
+const Lines = @import("lines.zig").Lines;
 
 pub const ZshReader = struct {
-    lines: std.mem.SplitIterator(u8, .scalar),
+    lines: *Lines,
     cmd: std.ArrayList(u8) = .empty,
 
-    pub fn init(text: []const u8) ZshReader {
-        return .{ .lines = std.mem.splitScalar(u8, text, '\n') };
+    pub fn init(lines: *Lines) ZshReader {
+        return .{ .lines = lines };
     }
 
     pub fn deinit(self: *ZshReader, gpa: Allocator) void {
@@ -19,7 +20,7 @@ pub const ZshReader = struct {
     /// Null at the end. The text is valid until the next call.
     pub fn next(self: *ZshReader, gpa: Allocator) Allocator.Error!?[]const u8 {
         self.cmd.clearRetainingCapacity();
-        while (self.lines.next()) |raw| {
+        while (try self.lines.next()) |raw| {
             var line = raw;
             if (self.cmd.items.len == 0) line = afterTimestamp(line) orelse line;
             // A backslash at the end means the command continues on the next line.
@@ -38,13 +39,13 @@ pub const ZshReader = struct {
 /// With HISTTIMEFORMAT there's a line like "#1700000000" before each command,
 /// and a command can have many lines. Without it, each line is one command.
 pub const BashReader = struct {
-    lines: std.mem.SplitIterator(u8, .scalar),
+    lines: *Lines,
     cmd: std.ArrayList(u8) = .empty,
     /// True when the file has timestamps.
     timed: bool = false,
 
-    pub fn init(text: []const u8) BashReader {
-        return .{ .lines = std.mem.splitScalar(u8, text, '\n') };
+    pub fn init(lines: *Lines) BashReader {
+        return .{ .lines = lines };
     }
 
     pub fn deinit(self: *BashReader, gpa: Allocator) void {
@@ -54,7 +55,7 @@ pub const BashReader = struct {
     /// Null at the end. The text is valid until the next call.
     pub fn next(self: *BashReader, gpa: Allocator) Allocator.Error!?[]const u8 {
         self.cmd.clearRetainingCapacity();
-        while (self.lines.next()) |line| {
+        while (try self.lines.next()) |line| {
             if (isTimeLine(line)) {
                 self.timed = true;
                 if (self.cmd.items.len > 0) return self.cmd.items;
@@ -79,11 +80,11 @@ pub const BashReader = struct {
 
 /// In a command with many lines, each line except the last one ends with a "`".
 pub const PowerShellReader = struct {
-    lines: std.mem.SplitIterator(u8, .scalar),
+    lines: *Lines,
     cmd: std.ArrayList(u8) = .empty,
 
-    pub fn init(text: []const u8) PowerShellReader {
-        return .{ .lines = std.mem.splitScalar(u8, text, '\n') };
+    pub fn init(lines: *Lines) PowerShellReader {
+        return .{ .lines = lines };
     }
 
     pub fn deinit(self: *PowerShellReader, gpa: Allocator) void {
@@ -93,7 +94,7 @@ pub const PowerShellReader = struct {
     /// Null at the end. The text is valid until the next call.
     pub fn next(self: *PowerShellReader, gpa: Allocator) Allocator.Error!?[]const u8 {
         self.cmd.clearRetainingCapacity();
-        while (self.lines.next()) |raw| {
+        while (try self.lines.next()) |raw| {
             const line = std.mem.trimEnd(u8, raw, "\r");
             if (!std.mem.endsWith(u8, line, "`")) {
                 try self.cmd.appendSlice(gpa, line);
@@ -123,20 +124,31 @@ fn afterTimestamp(line: []const u8) ?[]const u8 {
 
 /// zsh stores some bytes as 0x83 followed by the byte xor 32.
 fn appendUnmeta(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) Allocator.Error!void {
-    var i: usize = 0;
-    while (i < s.len) : (i += 1) {
-        if (s[i] == 0x83 and i + 1 < s.len) {
-            i += 1;
-            try out.append(gpa, s[i] ^ 32);
-        } else {
-            try out.append(gpa, s[i]);
-        }
+    try out.ensureUnusedCapacity(gpa, s.len);
+    var rest = s;
+    // Most lines have no such byte, so they are copied in one go.
+    while (std.mem.indexOfScalar(u8, rest, 0x83)) |at| {
+        // Nothing comes after it, so it's a plain byte.
+        if (at + 1 == rest.len) break;
+        out.appendSliceAssumeCapacity(rest[0..at]);
+        out.appendAssumeCapacity(rest[at + 1] ^ 32);
+        rest = rest[at + 2 ..];
     }
+    out.appendSliceAssumeCapacity(rest);
+}
+
+test "zsh bytes after 0x83 are turned back" {
+    const gpa = testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try appendUnmeta(gpa, &out, "echo caf\xc3\x83\x89 \x83\xa3x\x83");
+    try testing.expectEqualStrings("echo caf\xc3\xa9 \x83x\x83", out.items);
 }
 
 test "bash history with times: a time is no command, and many lines stay one command" {
     const gpa = testing.allocator;
-    var reader = BashReader.init("#1700000000\nls -la\n#1700000001\nfor i in 1 2; do\n\necho $i\ndone\n#1700000002\nmake\n");
+    var lines = Lines.ofText("#1700000000\nls -la\n#1700000001\nfor i in 1 2; do\n\necho $i\ndone\n#1700000002\nmake\n");
+    var reader = BashReader.init(&lines);
     defer reader.deinit(gpa);
     try testing.expectEqualStrings("ls -la", (try reader.next(gpa)).?);
     try testing.expectEqualStrings("for i in 1 2; do\n\necho $i\ndone", (try reader.next(gpa)).?);
@@ -146,7 +158,8 @@ test "bash history with times: a time is no command, and many lines stay one com
 
 test "a PowerShell history file keeps commands with many lines together" {
     const gpa = testing.allocator;
-    var reader = PowerShellReader.init("git status\r\nforeach ($i in 1..2) {`\r\n  $i`\r\n}\r\nls");
+    var lines = Lines.ofText("git status\r\nforeach ($i in 1..2) {`\r\n  $i`\r\n}\r\nls");
+    var reader = PowerShellReader.init(&lines);
     defer reader.deinit(gpa);
     try testing.expectEqualStrings("git status", (try reader.next(gpa)).?);
     try testing.expectEqualStrings("foreach ($i in 1..2) {\n  $i\n}", (try reader.next(gpa)).?);

@@ -74,7 +74,9 @@ pub const Daemon = struct {
     stats_mutex: Io.Mutex = .init,
     /// One writer at a time for the files in `specs_dir`.
     learn_mutex: Io.Mutex = .init,
-    /// The tools whose man page we already asked for. Guarded by `learn_mutex`.
+    /// The tools whose man page we already asked for. Guarded by `asked_mutex`.
+    /// A key press reads this, so it must not wait for `learn_mutex` and a file.
+    asked_mutex: Io.Mutex = .init,
     man_asked: [256]u64 = undefined,
     man_asked_n: usize = 0,
 
@@ -157,7 +159,7 @@ pub fn run(
         try io.sleep(.fromMilliseconds(100), .awake);
     }
 
-    const addr = net.UnixAddress.init(paths.socket) catch return error.SetupFailed;
+    const addr = paths_mod.socketAddress(paths.socket) catch return error.SetupFailed;
     cwd.deleteFile(io, paths.socket) catch {};
     var server = try addr.listen(io, .{});
     defer cwd.deleteFile(io, paths.socket) catch {};
@@ -188,6 +190,7 @@ pub fn run(
     errdefer d.group.cancel(io);
 
     store.loadHistory(&d) catch {};
+    store.openFile(&d);
     counts.load(&d);
     defer if (d.history_file) |f| f.close(io);
     // Read PATH now, so it's ready before the first key press.
@@ -231,6 +234,8 @@ pub fn run(
     cwd.deleteFile(io, paths.socket) catch {};
     // A task can be stuck in a call we can't interrupt, so exit anyway.
     if (std.Thread.spawn(.{}, exitLater, .{})) |t| t.detach() else |_| {}
+    // A task that missed the cancel sees this after its current message.
+    stop_flag.store(true, .release);
     accept_task.cancel(io);
     d.group.cancel(io);
 }
@@ -346,14 +351,16 @@ fn handle(d: *Daemon, stream: net.Stream) void {
     defer conn.close();
 
     while (true) {
-        // A line that's too long ends the connection.
-        const line = (reader.interface.takeDelimiter('\n') catch return) orelse return;
+        // A line that's too long ends the connection. So does one without its end: it was cut.
+        const whole = reader.interface.takeDelimiterInclusive('\n') catch return;
+        const line = whole[0 .. whole.len - 1];
         // The shell only shows the answer to its newest line, so skip the older ones.
         if (std.mem.startsWith(u8, line, "s\t") and wire.suggestWaits(reader.interface.buffered())) continue;
         dispatch(&conn, line) catch |err| switch (err) {
             error.Quit => return,
-            error.OutOfMemory => continue,
+            error.OutOfMemory => {},
         };
+        if (stop_flag.load(.acquire)) return;
     }
 }
 
@@ -365,7 +372,7 @@ fn dispatch(conn: *Conn, line: []const u8) error{ Quit, OutOfMemory }!void {
         try suggest.onSuggest(conn, f.get(1), f.get(2), f.get(3), f.get(4), f.get(5), f.get(6));
     } else if (std.mem.eql(u8, op, "x")) {
         try store.onExecuted(d, f.get(1), f.get(2), f.get(3), f.get(4));
-        learn.onExecuted(d, f.get(2), f.get(3), f.get(5));
+        learn.onExecuted(d, f.get(1), f.get(2), f.get(3), f.get(5));
     } else if (std.mem.eql(u8, op, "k")) {
         try counts.onCounts(d, f.get(1), f.get(2));
     } else if (std.mem.eql(u8, op, "v")) {

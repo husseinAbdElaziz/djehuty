@@ -8,6 +8,7 @@ const client = @import("../client.zig");
 const daemon = @import("../daemon.zig");
 const platform = @import("../platform.zig");
 const plugin = @import("../plugin.zig");
+const files = @import("../files.zig");
 const Shell = @import("../shell.zig").Shell;
 const zshHistfile = @import("../daemon/store.zig").zshHistfile;
 const wire = @import("../wire.zig");
@@ -68,7 +69,7 @@ fn rememberHistfiles(ctx: *const Ctx) !void {
 fn remember(ctx: *const Ctx, file: []const u8, path: []const u8) !void {
     if (!std.fs.path.isAbsolute(path)) return;
     try ctx.paths.makeStateDir(ctx.io);
-    try plugin.writeOne(ctx.io, file, path, ctx.gpa);
+    try files.writeChanged(ctx.gpa, ctx.io, file, path);
 }
 
 pub fn daemonCmd(ctx: *const Ctx) !void {
@@ -193,7 +194,7 @@ fn bench(ctx: *const Ctx) !void {
     const stream = client.connect(ctx.io, ctx.paths.socket) catch return ctx.fail(not_running, .{});
     defer stream.close(ctx.io);
     var wbuf: [1024]u8 = undefined;
-    const rbuf = try ctx.arena.alloc(u8, 64 * 1024);
+    const rbuf = try ctx.arena.alloc(u8, wire.max_line);
     var w = stream.writer(ctx.io, &wbuf);
     var r = stream.reader(ctx.io, rbuf);
 

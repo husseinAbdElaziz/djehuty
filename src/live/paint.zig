@@ -144,7 +144,7 @@ const Letters = struct {
     }
 };
 
-pub fn cells(text: []const u8) usize {
+fn cells(text: []const u8) usize {
     var n: usize = 0;
     var it: Letters = .{ .text = text };
     while (it.next()) |letter| n += letter.cells;

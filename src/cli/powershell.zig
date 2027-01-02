@@ -9,7 +9,6 @@ const platform = @import("../platform.zig");
 const plugin = @import("../plugin.zig");
 const Shell = @import("../shell.zig").Shell;
 const windows = @import("../windows.zig");
-const config_file = @import("config_file.zig");
 const Ctx = @import("ctx.zig").Ctx;
 const settings = @import("settings.zig");
 const setup = @import("setup.zig");
@@ -59,18 +58,7 @@ pub fn run(ctx: *const Ctx) !void {
     const shell = try find(ctx);
     if (!ctx.stdinIsTty()) return ctx.fail("run 'djehuty init' in a terminal", .{});
 
-    var pairs: setup.Pairs = .empty;
-    const needs_key = try setup.askModel(ctx, &pairs) orelse return;
-    if (needs_key.len > 0) {
-        try setup.askKey(ctx, .powershell, needs_key);
-    } else {
-        try ctx.print("\n2/3  No API key needed.\n", .{});
-    }
-
-    try config_file.update(ctx, pairs.items);
-    plugin.write(ctx.io, &ctx.paths, ctx.gpa) catch |err|
-        return ctx.fail("can't write {s}: {s}", .{ ctx.paths.plugin_file, @errorName(err) });
-
+    if (!try setup.askAndSave(ctx, .powershell)) return;
     try askProfile(ctx, shell.profile);
     if (!shell.runs_scripts) {
         try ctx.print("\nPowerShell doesn't run scripts yet. Turn it on: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned\n", .{});
@@ -91,7 +79,7 @@ fn pathLine(ctx: *const Ctx) ![]const u8 {
 }
 
 /// PowerShell also ends a text at a curly quote, so those are doubled too.
-pub fn doubleQuotes(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+fn doubleQuotes(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
     var out = text;
     for ([_][]const u8{ "'", "\u{2018}", "\u{2019}", "\u{201A}", "\u{201B}" }) |quote| {
         const twice = try std.mem.concat(arena, u8, &.{ quote, quote });

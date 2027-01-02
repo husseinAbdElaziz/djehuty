@@ -106,7 +106,8 @@ pub fn main(init: std.process.Init) !u8 {
     var err_buf: [2048]u8 = undefined;
     var err_writer: Io.File.Writer = .initStreaming(.stderr(), io, &err_buf);
     const in_buf = try arena.alloc(u8, 64 * 1024);
-    var in_reader = Io.File.stdin().reader(io, in_buf);
+    // Streaming mode, so "< file" goes on where the shell stopped reading.
+    var in_reader = Io.File.stdin().readerStreaming(io, in_buf);
 
     const raw_args = try init.minimal.args.toSlice(arena);
     const args = try arena.alloc([]const u8, raw_args.len);
@@ -127,10 +128,10 @@ pub fn main(init: std.process.Init) !u8 {
     const command = if (args.len > 1) args[1] else "help";
     var code: u8 = if (dispatch(&ctx, command)) 0 else |err| switch (err) {
         error.Reported => 1,
-        // The reader is gone, like in `djehuty ask ... | head`.
-        error.WriteFailed, error.BrokenPipe => 0,
         error.Canceled => 130,
         else => blk: {
+            // The reader is gone, like in `djehuty ask ... | head`.
+            if (err == error.BrokenPipe or (err == error.WriteFailed and out_writer.err != null)) break :blk 0;
             ctx.err.print("djehuty: {s}\n", .{@errorName(err)}) catch {};
             break :blk 1;
         },

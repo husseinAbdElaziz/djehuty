@@ -6,10 +6,16 @@ const Allocator = std.mem.Allocator;
 const base = @import("base.zig");
 const List = base.List;
 const Sources = base.Sources;
-const isSafe = @import("shell_words.zig").isSafe;
+const shell_words = @import("../shell_words.zig");
 const sanitize = @import("../sanitize.zig");
 const Fixture = @import("fixture.zig").Fixture;
 const expectTexts = @import("fixture.zig").expectTexts;
+
+/// A name that needs no escaping and that the tool can't take for an option.
+/// These files can come from a clone, and "ssh -oProxyCommand=..." runs a program.
+fn isSafeName(name: []const u8) bool {
+    return shell_words.isSafe(name) and !shell_words.looksLikeOption(name);
+}
 
 pub fn addSshHosts(list: *List, src: Sources, partial: []const u8) Allocator.Error!void {
     const arena = list.arena;
@@ -21,7 +27,7 @@ pub fn addSshHosts(list: *List, src: Sources, partial: []const u8) Allocator.Err
         if (!std.ascii.eqlIgnoreCase(key, "host")) continue;
         while (words.next()) |host| {
             // Skip patterns like "*.corp".
-            if (!isSafe(host)) continue;
+            if (!isSafeName(host)) continue;
             if (list.fits(host, partial)) try list.add(.{ .kind = .host, .text = host, .desc = "ssh host" });
         }
     }
@@ -39,7 +45,7 @@ pub fn addMakeTargets(list: *List, src: Sources, partial: []const u8) Allocator.
         // "NAME := value" is a variable.
         if (colon + 1 < line.len and line[colon + 1] == '=') continue;
         const name = line[0..colon];
-        if (!isSafe(name) or std.mem.indexOfAny(u8, name, "%=") != null) continue;
+        if (!isSafeName(name) or std.mem.indexOfAny(u8, name, "%=") != null) continue;
         if (list.fits(name, partial)) try list.add(.{ .kind = .script, .text = name, .desc = "make target" });
     }
 }
@@ -56,7 +62,7 @@ pub fn addScripts(list: *List, src: Sources, partial: []const u8) Allocator.Erro
     while (it.next()) |kv| {
         const name = kv.key_ptr.*;
         if (!list.fits(name, partial)) continue;
-        if (!isSafe(name)) continue;
+        if (!isSafeName(name)) continue;
         const body = if (kv.value_ptr.* == .string) kv.value_ptr.string else "";
         try list.add(.{ .kind = .script, .text = name, .desc = sanitize.cut(body, 60) });
     }
@@ -65,7 +71,7 @@ pub fn addScripts(list: *List, src: Sources, partial: []const u8) Allocator.Erro
 test "ssh hosts and make targets" {
     var f = try Fixture.init();
     defer f.deinit();
-    try f.write(".ssh/config", "Host prod-db staging\n  HostName 10.0.0.1\nHost *.corp\n  User x\nhost=bastion\n");
+    try f.write(".ssh/config", "Host prod-db staging\n  HostName 10.0.0.1\nHost *.corp\n  User x\nhost=bastion\nHost -oProxyCommand\n");
     try f.write("Makefile", "CC := gcc\n.PHONY: all\nall: build\nbuild:\n\tgcc x.c\n%.o: %.c\n\tcc\ntest: build\n");
     try expectTexts(try f.menu("ssh "), &.{ "prod-db", "staging", "bastion" });
     try expectTexts(try f.menu("ssh pr"), &.{"prod-db"});

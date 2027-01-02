@@ -5,6 +5,10 @@ const testing = std.testing;
 const Allocator = std.mem.Allocator;
 const redact = @import("../../redact.zig").redact;
 const sanitize = @import("../../sanitize.zig");
+const file_kind = @import("file_kind.zig");
+const holdsSecrets = file_kind.holdsSecrets;
+const isNoise = file_kind.isNoise;
+const weightOf = file_kind.weightOf;
 
 pub const Size = struct {
     max_told: usize,
@@ -16,9 +20,28 @@ pub const Size = struct {
     /// A cloud model can read more files.
     pub const large: Size = .{ .max_told = 24_000, .share_of = 8 };
 };
+/// What the model may not read.
+pub const Hide = enum {
+    /// The Apple model reads it all.
+    nothing,
+    /// The text of key files like `.env`.
+    key_files,
+    /// Also passwords, tokens and keys in the other files.
+    secrets,
+
+    /// `redacts` is the `privacy.redact` setting. Key files are hidden without it too.
+    pub fn of(sees_secrets: bool, redacts: bool) Hide {
+        if (sees_secrets) return .nothing;
+        return if (redacts) .secrets else .key_files;
+    }
+};
+
 /// With less space than this we only list the file names.
 const min_room = 200;
 const max_line = 200;
+/// A line is cut to this before we look for secrets in it.
+/// One line of 400 KB, like a minified file, takes the secret filter seconds.
+const max_scanned = 10 * max_line;
 
 /// One changed file, as "git diff -p" printed it.
 const File = struct {
@@ -33,11 +56,10 @@ const File = struct {
     weight: usize = 0,
 };
 
-/// `hide` removes secrets.
 /// The model writes about what it reads first, so the biggest change goes first,
 /// and code counts more than docs and tests.
 /// Each file gets a share of the space, so one big file doesn't hide the others.
-pub fn trim(arena: Allocator, raw: []const u8, size: Size, hide: bool) Allocator.Error![]const u8 {
+pub fn trim(arena: Allocator, raw: []const u8, size: Size, hide: Hide) Allocator.Error![]const u8 {
     const mark = "diff --git ";
     const start = if (std.mem.startsWith(u8, raw, mark))
         0
@@ -47,34 +69,57 @@ pub fn trim(arena: Allocator, raw: []const u8, size: Size, hide: bool) Allocator
         raw.len;
 
     var files: std.ArrayList(File) = .empty;
-    var added: usize = 0;
-    var deleted: usize = 0;
     var parts = std.mem.splitSequence(u8, raw[start..], "\n" ++ mark);
     while (parts.next()) |part| {
         const file = readFile(if (std.mem.startsWith(u8, part, mark)) part[mark.len..] else part) orelse continue;
-        added += file.added;
-        deleted += file.deleted;
         try files.append(arena, file);
     }
-    if (files.items.len == 0) return "";
+    return write(arena, files.items, size, hide);
+}
+
+/// The same for "git diff --numstat": only the names and how many lines changed.
+/// For a change that is too big to read.
+pub fn trimStat(arena: Allocator, raw: []const u8, size: Size) Allocator.Error![]const u8 {
+    var files: std.ArrayList(File) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, raw, '\n');
+    while (lines.next()) |line| {
+        var cols = std.mem.splitScalar(u8, line, '\t');
+        // A binary file has "-" for both numbers.
+        const added = std.fmt.parseInt(usize, cols.first(), 10) catch 0;
+        const deleted = std.fmt.parseInt(usize, cols.next() orelse continue, 10) catch 0;
+        const name = cols.rest();
+        if (name.len == 0) continue;
+        try files.append(arena, .{ .name = name, .text = "", .added = added, .deleted = deleted, .weight = (added + deleted) * weightOf(name) });
+    }
+    return write(arena, files.items, size, .nothing);
+}
+
+fn write(arena: Allocator, files: []File, size: Size, hide: Hide) Allocator.Error![]const u8 {
+    if (files.len == 0) return "";
     // Files with the same weight keep git's order.
-    std.mem.sort(File, files.items, {}, struct {
+    std.mem.sort(File, files, {}, struct {
         fn first(_: void, a: File, b: File) bool {
             return a.weight > b.weight;
         }
     }.first);
+    var added: usize = 0;
+    var deleted: usize = 0;
+    for (files) |file| {
+        added += file.added;
+        deleted += file.deleted;
+    }
 
     var out: std.ArrayList(u8) = .empty;
     try out.print(arena, "{d} file{s} changed, {d} insertions(+), {d} deletions(-)\n", .{
-        files.items.len, if (files.items.len == 1) "" else "s", added, deleted,
+        files.len, if (files.len == 1) "" else "s", added, deleted,
     });
-    for (files.items, 0..) |file, i| {
+    for (files, 0..) |file, i| {
         const room = size.max_told -| out.items.len;
         if (room < min_room) {
-            try alsoChanged(arena, &out, files.items[i..], room);
+            try alsoChanged(arena, &out, files[i..], room);
             break;
         }
-        try oneFile(arena, &out, file, room / @min(files.items.len - i, size.share_of), hide);
+        try oneFile(arena, &out, file, room / @min(files.len - i, size.share_of), hide);
     }
     return out.items;
 }
@@ -103,16 +148,8 @@ fn readFile(part: []const u8) ?File {
     return file;
 }
 
-/// How much a changed line in this file counts.
-fn weightOf(name: []const u8) usize {
-    if (isNoise(name)) return 0;
-    if (isDocs(name)) return 3;
-    if (isTest(name)) return 1;
-    return 10;
-}
-
 /// Writes the file name, what happened to it, and the changed lines that fit in `room`.
-fn oneFile(arena: Allocator, out: *std.ArrayList(u8), file: File, room: usize, hide: bool) Allocator.Error!void {
+fn oneFile(arena: Allocator, out: *std.ArrayList(u8), file: File, room: usize, hide: Hide) Allocator.Error!void {
     const begin = out.items.len;
     try out.appendSlice(arena, "\nFile: ");
     try out.appendSlice(arena, sanitize.cut(file.name, max_line));
@@ -121,9 +158,9 @@ fn oneFile(arena: Allocator, out: *std.ArrayList(u8), file: File, room: usize, h
 
     // The text of a deleted file or of a lock file says nothing about the change.
     // A new key in a key file has no line that says it's a key.
-    const skip_text = file.gone or isNoise(file.name) or (hide and holdsSecrets(file.name));
-    // Hide secrets before any cut. Half a secret is hard to find.
-    const body = if (hide and !skip_text) try redact(arena, file.text) else file.text;
+    const skip_text = file.gone or isNoise(file.name) or (hide != .nothing and holdsSecrets(file.name));
+    // Hide secrets before the cut to what we show. Half a secret is hard to find.
+    const body = if (hide == .secrets and !skip_text) try redact(arena, try shortLines(arena, file.text)) else file.text;
     var in_text = false;
     var lines = std.mem.splitScalar(u8, body, '\n');
     while (lines.next()) |line| {
@@ -161,6 +198,30 @@ fn oneFile(arena: Allocator, out: *std.ArrayList(u8), file: File, room: usize, h
     }
 }
 
+/// `text` with no line longer than `max_scanned`. We show far less of a line than that.
+fn shortLines(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    // Most diffs have no long line, and then we copy nothing.
+    if (!hasLongLine(text)) return text;
+    var out: std.ArrayList(u8) = .empty;
+    try out.ensureTotalCapacity(arena, text.len);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var first = true;
+    while (lines.next()) |line| {
+        if (!first) out.appendAssumeCapacity('\n');
+        first = false;
+        out.appendSliceAssumeCapacity(sanitize.cut(line, max_scanned));
+    }
+    return out.items;
+}
+
+fn hasLongLine(text: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (line.len > max_scanned) return true;
+    }
+    return false;
+}
+
 /// Lists the names of the files that didn't fit, while there's `room`.
 fn alsoChanged(arena: Allocator, out: *std.ArrayList(u8), files: []const File, room: usize) Allocator.Error!void {
     const lead = "\nAlso changed: ";
@@ -179,54 +240,6 @@ fn alsoChanged(arena: Allocator, out: *std.ArrayList(u8), files: []const File, r
     if (shown == 0) return;
     if (shown < files.len) try out.print(arena, " and {d} more", .{files.len - shown});
     try out.append(arena, '\n');
-}
-
-fn isNoise(name: []const u8) bool {
-    for ([_][]const u8{ ".lock", "-lock.json", "-lock.yaml", "go.sum", ".min.js" }) |end| {
-        if (std.mem.endsWith(u8, name, end)) return true;
-    }
-    return false;
-}
-
-/// Files that are made to hold keys and passwords.
-fn holdsSecrets(name: []const u8) bool {
-    const base = std.fs.path.basenamePosix(name);
-    for ([_][]const u8{ ".env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".netrc", "_netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd", "credentials", "secrets." }) |start| {
-        if (std.ascii.startsWithIgnoreCase(base, start)) return true;
-    }
-    for ([_][]const u8{ ".env", ".pem", ".key", ".p8", ".p12", ".pfx", ".jks", ".keystore", ".ppk", ".tfvars" }) |end| {
-        if (std.ascii.endsWithIgnoreCase(base, end)) return true;
-    }
-    return false;
-}
-
-fn isTest(name: []const u8) bool {
-    const base = std.fs.path.basenamePosix(name);
-    var dirs = std.mem.tokenizeScalar(u8, name[0 .. name.len - base.len], '/');
-    while (dirs.next()) |dir| {
-        for ([_][]const u8{ "test", "tests", "__tests__", "spec", "e2e" }) |known| {
-            if (std.ascii.eqlIgnoreCase(dir, known)) return true;
-        }
-    }
-    for ([_][]const u8{ ".test.", "_test.", ".spec.", "_spec." }) |mid| {
-        if (std.mem.indexOf(u8, base, mid) != null) return true;
-    }
-    if (std.mem.startsWith(u8, base, "test_")) return true;
-    // "LoginTest.java", "LoginTests.cs"
-    const stem = base[0 .. std.mem.lastIndexOfScalar(u8, base, '.') orelse base.len];
-    return std.mem.endsWith(u8, stem, "Test") or std.mem.endsWith(u8, stem, "Tests");
-}
-
-fn isDocs(name: []const u8) bool {
-    const base = std.fs.path.basenamePosix(name);
-    var dirs = std.mem.tokenizeScalar(u8, name[0 .. name.len - base.len], '/');
-    while (dirs.next()) |dir| {
-        if (std.ascii.eqlIgnoreCase(dir, "docs") or std.ascii.eqlIgnoreCase(dir, "doc")) return true;
-    }
-    for ([_][]const u8{ ".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc" }) |end| {
-        if (std.ascii.endsWithIgnoreCase(base, end)) return true;
-    }
-    return std.ascii.eqlIgnoreCase(base, "LICENSE") or std.ascii.eqlIgnoreCase(base, "CHANGELOG");
 }
 
 test "the changes are cut down for the model" {
@@ -278,7 +291,7 @@ test "the changes are cut down for the model" {
         \\File: yarn.lock (+1 -0)
         \\
     ;
-    try testing.expectEqualStrings(want, try trim(arena, raw, .small, false));
+    try testing.expectEqualStrings(want, try trim(arena, raw, .small, .nothing));
 
     // New and renamed files are marked.
     const more =
@@ -306,10 +319,10 @@ test "the changes are cut down for the model" {
         \\rename from a.txt
         \\rename to b.txt
         \\
-    , try trim(arena, more, .small, false));
+    , try trim(arena, more, .small, .nothing));
 
-    try testing.expectEqualStrings("", try trim(arena, "", .small, false));
-    try testing.expectEqualStrings("", try trim(arena, "warning: not a diff\n", .small, false));
+    try testing.expectEqualStrings("", try trim(arena, "", .small, .nothing));
+    try testing.expectEqualStrings("", try trim(arena, "warning: not a diff\n", .small, .nothing));
 }
 
 /// The diff of one file with `lines` new lines.
@@ -331,6 +344,37 @@ fn order(arena: Allocator, text: []const u8) ![]const u8 {
     return names.items;
 }
 
+test "a change that is too big to read is told by its file names" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const raw = "3\t0\tREADME.md\n-\t-\tlogo.png\n120\t40\tsrc/auth.ts\n";
+    try testing.expectEqualStrings(
+        \\3 files changed, 123 insertions(+), 40 deletions(-)
+        \\
+        \\File: src/auth.ts (+120 -40)
+        \\
+        \\File: README.md (+3 -0)
+        \\
+        \\File: logo.png
+        \\
+    , try trimStat(arena, raw, .small));
+    try testing.expectEqualStrings("", try trimStat(arena, "", .small));
+}
+
+test "a very long line is cut before we look for secrets" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const short = "+one\n+two\n";
+    // Nothing to cut, so it's the same memory.
+    try testing.expectEqual(short.ptr, (try shortLines(arena, short)).ptr);
+    const long: [max_scanned + 500]u8 = @splat('x');
+    const text = try shortLines(arena, "+a\n" ++ long ++ "\n+b");
+    try testing.expectEqual(@as(usize, 3 + max_scanned + 3), text.len);
+    try testing.expect(std.mem.endsWith(u8, text, "x\n+b"));
+}
+
 test "the main file comes first" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
@@ -344,7 +388,7 @@ test "the main file comes first" {
     try addedFile(arena, &raw, "src/app.ts", 10);
     try testing.expectEqualStrings(
         "src/app.ts src/app.test.ts README.md package-lock.json ",
-        try order(arena, try trim(arena, raw.items, .small, false)),
+        try order(arena, try trim(arena, raw.items, .small, .nothing)),
     );
 
     // With the same size: code, then docs, then tests. Equal ones keep git's order.
@@ -354,14 +398,14 @@ test "the main file comes first" {
     }
     try testing.expectEqualStrings(
         "src/specs_data.zig CHANGELOG docs/guide.html FooTest.java spec/user_spec.rb tests/a.py ",
-        try order(arena, try trim(arena, raw.items, .small, false)),
+        try order(arena, try trim(arena, raw.items, .small, .nothing)),
     );
 
     // Much more docs than code, so the commit is about the docs.
     raw = .empty;
     try addedFile(arena, &raw, "README.md", 200);
     try addedFile(arena, &raw, "src/version.ts", 1);
-    try testing.expectEqualStrings("README.md src/version.ts ", try order(arena, try trim(arena, raw.items, .small, false)));
+    try testing.expectEqualStrings("README.md src/version.ts ", try order(arena, try trim(arena, raw.items, .small, .nothing)));
 }
 
 test "a big change stays small" {
@@ -371,7 +415,7 @@ test "a big change stays small" {
 
     var raw: std.ArrayList(u8) = .empty;
     for (0..20) |n| try addedFile(arena, &raw, try std.fmt.allocPrint(arena, "src/file{d}.ts", .{n}), 300);
-    const text = try trim(arena, raw.items, .small, false);
+    const text = try trim(arena, raw.items, .small, .nothing);
     try testing.expect(text.len <= Size.small.max_told + 100);
     try testing.expect(std.mem.startsWith(u8, text, "20 files changed, 6000 insertions(+), 0 deletions(-)\n"));
     // The first file gets a third of the space, so a big one can't take it all.
@@ -387,13 +431,13 @@ test "a big change stays small" {
     // A single file gets all the space.
     raw = .empty;
     try addedFile(arena, &raw, "src/big.ts", 1000);
-    const alone = try trim(arena, raw.items, .small, false);
+    const alone = try trim(arena, raw.items, .small, .nothing);
     try testing.expect(alone.len > Size.small.max_told - 100 and alone.len <= Size.small.max_told + 100);
 
     // A very long line is cut too.
     const long: [5000]u8 = @splat('x');
     const one = try std.mem.concat(arena, u8, &.{ "diff --git a/min.css b/min.css\n@@ -1 +1 @@\n+", &long, "\n" });
-    try testing.expect((try trim(arena, one, .small, false)).len < 300);
+    try testing.expect((try trim(arena, one, .small, .nothing)).len < 300);
 }
 
 test "secrets are hidden before the text is cut" {
@@ -407,7 +451,7 @@ test "secrets are hidden before the text is cut" {
         "diff --git a/a.ts b/a.ts\n@@ -1 +1,2 @@\n+",                                    &pad,                                                                " ghp_0123456789abcdefghijklmnopqrstuvwxyz\n+password = \"hunter2\"\n",
         "diff --git a/certs/site.pem b/certs/site.pem\n@@ -2 +2 @@\n-MIIold\n+MIInew\n", "diff --git a/.env.local b/.env.local\n@@ -1 +1 @@\n+PLAIN=value\n",
     });
-    const text = try trim(arena, raw, .large, true);
+    const text = try trim(arena, raw, .large, .secrets);
     for ([_][]const u8{ "ghp_", "hunter2", "MII", "PLAIN" }) |secret| {
         try testing.expect(std.mem.indexOf(u8, text, secret) == null);
     }
@@ -417,6 +461,25 @@ test "secrets are hidden before the text is cut" {
     }
 }
 
+test "a key file goes by name only, also when secrets are not hidden" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const raw = "diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n+password = \"hunter2\"\n" ++
+        "diff --git a/.env b/.env\n@@ -1 +1 @@\n+PLAIN=value\n";
+    const text = try trim(arena, raw, .large, .key_files);
+    try testing.expect(std.mem.indexOf(u8, text, "File: .env") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "PLAIN") == null);
+    try testing.expect(std.mem.indexOf(u8, text, "hunter2") != null);
+    // The Apple model reads it all.
+    try testing.expect(std.mem.indexOf(u8, try trim(arena, raw, .small, .nothing), "PLAIN") != null);
+
+    try testing.expectEqual(Hide.nothing, Hide.of(true, true));
+    try testing.expectEqual(Hide.secrets, Hide.of(false, true));
+    try testing.expectEqual(Hide.key_files, Hide.of(false, false));
+}
+
 test "a cloud model reads more files" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
@@ -424,8 +487,8 @@ test "a cloud model reads more files" {
 
     var raw: std.ArrayList(u8) = .empty;
     for (0..40) |n| try addedFile(arena, &raw, try std.fmt.allocPrint(arena, "src/file{d}.ts", .{n}), 300);
-    const small = try trim(arena, raw.items, .small, true);
-    const large = try trim(arena, raw.items, .large, true);
+    const small = try trim(arena, raw.items, .small, .secrets);
+    const large = try trim(arena, raw.items, .large, .secrets);
     try testing.expect(large.len <= Size.large.max_told + 100);
     try testing.expect(std.mem.count(u8, large, "\nFile: ") > 3 * std.mem.count(u8, small, "\nFile: "));
 }

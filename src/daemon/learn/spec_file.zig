@@ -11,13 +11,15 @@ const Help = help_text.Help;
 const isFlag = help_text.isFlag;
 const isName = help_text.isName;
 const menu = @import("../../menu.zig");
-const shell_words = @import("../../menu/shell_words.zig");
+const shell_words = @import("../../shell_words.zig");
 const specs = @import("../../specs.zig");
 const wire = @import("../../wire.zig");
 
 /// A row that says: the top rows of this file come from the man page.
 /// The help of the tool replaces them, and takes this row away.
 pub const from_man = "m";
+/// More sub-commands than we ever learn for one row.
+const max_depth = 4;
 
 pub fn hasRows(text: []const u8, path: []const u8) bool {
     var found = false;
@@ -85,13 +87,18 @@ pub fn load(arena: Allocator, tool: []const u8, text: []const u8) Allocator.Erro
     var lines = std.mem.tokenizeScalar(u8, text, '\n');
     row: while (lines.next()) |line| {
         const f = wire.split(line);
-        var node = &root;
+        const is_sub = std.mem.eql(u8, f.get(0), "s");
+        if (!is_sub and !std.mem.eql(u8, f.get(0), "f")) continue;
+        // Check the whole path first, so a broken row adds nothing.
         var path = std.mem.tokenizeScalar(u8, f.get(1), ' ');
-        while (path.next()) |name| {
-            if (!isName(name)) continue :row;
-            node = try node.child(arena, name);
+        var depth: usize = 0;
+        while (path.next()) |name| : (depth += 1) {
+            if (depth == max_depth or !isName(name)) continue :row;
         }
-        if (std.mem.eql(u8, f.get(0), "s")) {
+        path.reset();
+        var node = &root;
+        while (path.next()) |name| node = try node.child(arena, name);
+        if (is_sub) {
             if (!isName(f.get(2))) continue;
             const sub = try node.child(arena, f.get(2));
             if (f.get(3).len > 0) sub.desc = try clean(arena, f.get(3));
@@ -103,7 +110,7 @@ pub fn load(arena: Allocator, tool: []const u8, text: []const u8) Allocator.Erro
             }
             if (names.items.len == 0) continue;
             try node.opts.append(arena, .{ .names = names.items, .desc = try clean(arena, f.get(4)), .takes_arg = std.mem.eql(u8, f.get(2), "1") });
-        } else continue;
+        }
         rows += 1;
     }
     if (rows == 0) return null;
@@ -118,6 +125,19 @@ test "a help we already read is not run again" {
     // Rows from the man page don't count for the top, because the help is better.
     try testing.expect(!hasRows("f\t\t0\t--force\t\nm\n", ""));
     try testing.expect(hasRows("f\t\t0\t--force\t\nm\nf\tadd\t0\t-x\t\n", "add"));
+}
+
+test "a row with a very deep path is skipped" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const text = "s\ta b c d e\tdeep\t\ns\ta b\tok\t\nx\tnew kind\tzz\t\n";
+    const spec = (try load(arena, "mytool", text)).?;
+    // Only "a b ok" made it.
+    try testing.expectEqual(@as(usize, 1), spec.subs.len);
+    try testing.expectEqual(@as(usize, 1), spec.subs[0].subs.len);
+    try testing.expectEqualStrings("ok", spec.subs[0].subs[0].subs[0].name);
+    try testing.expectEqual(@as(usize, 0), spec.subs[0].subs[0].subs[0].subs.len);
 }
 
 test "what we learned goes to a file and comes back as a spec" {

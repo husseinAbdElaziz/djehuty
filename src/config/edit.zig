@@ -79,6 +79,7 @@ const Found = struct {
 };
 
 /// Walks down the file, one part of the key at a time.
+/// When a key is there twice it takes the last one, like the parser.
 fn locate(lines: []const ?Line, parts: []const []const u8) Found {
     var lo: usize = 0;
     var hi: usize = lines.len;
@@ -90,7 +91,7 @@ fn locate(lines: []const ?Line, parts: []const []const u8) Found {
         for (lines[lo..hi], lo..) |maybe, i| {
             const line = maybe orelse continue;
             last = i;
-            if (hit == null and line.indent == indent and std.mem.eql(u8, line.key, part)) hit = i;
+            if (line.indent == indent and std.mem.eql(u8, line.key, part)) hit = i;
         }
         at = hit orelse return .{
             .matched = depth,
@@ -237,6 +238,40 @@ test "setValue replaces, inserts and appends" {
     try testing.expectEqual(@as(u32, 200), cfg.debounce_ms);
     try testing.expectEqualStrings("claude-haiku-5-5", cfg.active().?.model);
     try testing.expectEqualStrings("medium", cfg.active().?.effort);
+}
+
+test "setValue changes the line that the parser reads" {
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const Case = struct { text: []const u8, key: []const u8, value: []const u8, want: []const u8 };
+    for ([_]Case{
+        .{ .text = "provider: apple\nprovider: none\n", .key = "provider", .value = "openai", .want = "provider: apple\nprovider: openai\n" },
+        .{
+            .text = "privacy:\n  redact: true\nprivacy:\n  redact: true\n",
+            .key = "privacy.redact",
+            .value = "false",
+            .want = "privacy:\n  redact: true\nprivacy:\n  redact: false\n",
+        },
+        // Only the first section has the key, so it's added to the last.
+        .{
+            .text = "privacy:\n  redact: true\nprivacy:\n  project_notes: true\n",
+            .key = "privacy.redact",
+            .value = "false",
+            .want = "privacy:\n  redact: true\nprivacy:\n  project_notes: true\n  redact: false\n",
+        },
+    }) |case| {
+        const got = try setValue(gpa, case.text, case.key, case.value);
+        defer gpa.free(got);
+        try testing.expectEqualStrings(case.want, got);
+        try testing.expectEqualStrings(case.value, (try getValue(arena, got, case.key)).?);
+    }
+
+    var diag: config.Diag = .{};
+    const text = try setValue(arena, "provider: none\nprivacy:\n  redact: true\nprivacy:\n  redact: true\n", "privacy.redact", "false");
+    try testing.expect(!(try config.parse(arena, text, &diag)).redact);
 }
 
 test "setValue on an empty file" {

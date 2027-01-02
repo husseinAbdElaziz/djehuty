@@ -6,6 +6,9 @@ const platform = @import("../platform.zig");
 const history = @import("../history.zig");
 const History = history.History;
 const Query = history.Query;
+const escaped = @import("../shell_words.zig").escaped;
+const table = @import("table.zig");
+const weights = @import("weights.zig");
 const helpers = @import("test_helpers.zig");
 const guess = helpers.guess;
 const run = helpers.run;
@@ -30,11 +33,7 @@ const Top = struct {
     len: usize = 0,
 
     fn add(self: *Top, g: Group) void {
-        if (self.len == self.items.len and g.w <= self.items[self.len - 1].w) return;
-        var i = @min(self.len, self.items.len - 1);
-        while (i > 0 and self.items[i - 1].w < g.w) : (i -= 1) self.items[i] = self.items[i - 1];
-        self.items[i] = g;
-        if (self.len < self.items.len) self.len += 1;
+        self.len = table.keepHeaviest(Group, &self.items, self.len, g);
     }
 };
 
@@ -47,6 +46,9 @@ pub fn predict(self: *History, prefix: []const u8, q: Query) ?[]const u8 {
     if (r.lo == r.hi) return null;
     self.prime(q);
     const ids = self.order.items;
+    const texts = self.texts();
+    _ = weights.rank(self, r);
+    const ranks = self.ranks.items;
 
     var pos = prefix.len;
     var owner: u32 = 0;
@@ -58,21 +60,17 @@ pub fn predict(self: *History, prefix: []const u8, q: Query) ?[]const u8 {
         var top: Top = .{};
         var i = r.lo;
         while (i < r.hi) {
-            const e = &self.entries.items[ids[i]];
-            var g: Group = .{ .lo = i, .end = pieceEnd(e.cmd, pos), .w = self.weight(e) };
-            i += 1;
+            const cmd = texts.of(ids[i]);
+            var g: Group = .{ .lo = i, .end = pieceEnd(cmd, pos), .w = ranks[i].w };
             if (g.end == pos) {
+                i += 1;
                 ends_here += g.w;
                 total += g.w;
                 continue;
             }
-            const piece = e.cmd[pos..g.end];
-            while (i < r.hi) : (i += 1) {
-                const other = &self.entries.items[ids[i]];
-                if (!hasPiece(other.cmd, pos, piece)) break;
-                g.w += self.weight(other);
-            }
-            g.hi = i;
+            g.hi = weights.groupEnd(i, r.hi, SamePiece{ .texts = texts, .ids = ids, .pos = pos, .piece = cmd[pos..g.end] });
+            for (ranks[i + 1 .. g.hi]) |other| g.w += other.w;
+            i = g.hi;
             total += g.w;
             top.add(g);
         }
@@ -82,7 +80,7 @@ pub fn predict(self: *History, prefix: []const u8, q: Query) ?[]const u8 {
             // More commands end here than continue, so stop.
             if (!first and ends_here >= g.w) break;
             if (q.check) |check| {
-                if (!check.ok(self.entries.items[ids[g.lo]].cmd[0..g.end])) {
+                if (!check.ok(texts.of(ids[g.lo])[0..g.end])) {
                     total -= g.w;
                     continue;
                 }
@@ -100,16 +98,16 @@ pub fn predict(self: *History, prefix: []const u8, q: Query) ?[]const u8 {
         first = false;
     }
     if (first) return null;
-    return self.entries.items[owner].cmd[prefix.len..pos];
+    return texts.of(owner)[prefix.len..pos];
 }
 
 /// What usually comes after the last command, for an empty line.
 /// Only a sure guess: it came next 3 times or more, and at least half of the time.
 pub fn next(self: *History, q: Query) ?[]const u8 {
     const prev = q.prev orelse return null;
-    const after = self.follows.getPtr(prev) orelse return null;
-    var best_follow: ?history.Follow = null;
-    for (after.list.items) |f| {
+    var after = self.follows.after(prev);
+    var best_follow: ?table.Link = null;
+    while (after.next()) |f| {
         const b = best_follow orelse {
             best_follow = f;
             continue;
@@ -117,8 +115,8 @@ pub fn next(self: *History, q: Query) ?[]const u8 {
         if (f.count > b.count or (f.count == b.count and f.last_seq > b.last_seq)) best_follow = f;
     }
     const b = best_follow orelse return null;
-    if (b.count < 3 or @as(u64, b.count) * 2 < after.total) return null;
-    const cmd = self.entries.items[b.next].cmd;
+    if (b.count < 3 or @as(u64, b.count) * 2 < self.follows.heads.items[prev].total) return null;
+    const cmd = self.texts().of(b.cmd);
     if (std.mem.indexOfScalar(u8, cmd, '\n') != null) return null;
     if (q.check) |check| {
         if (!check.okAll(cmd)) return null;
@@ -128,20 +126,34 @@ pub fn next(self: *History, q: Query) ?[]const u8 {
 
 /// Where the next piece of `cmd` ends. A piece is a word with the spaces before it.
 /// It also ends after "/", "=" and a quote, so "src/" and "--name=" are pieces.
+/// An escaped space is part of the word: "My\ Documents" is one piece.
 /// Returns `pos` when the command or its line ends there.
 fn pieceEnd(cmd: []const u8, pos: usize) usize {
     var i = pos;
     while (i < cmd.len and (cmd[i] == ' ' or cmd[i] == '\t')) i += 1;
-    if (i == cmd.len or cmd[i] == '\n') return pos;
+    if (i == cmd.len or cmd[i] < ' ') return pos;
     while (i < cmd.len) : (i += 1) {
         switch (cmd[i]) {
-            ' ', '\t', '\n' => return i,
+            // Also a control character, so the same pieces stay next to each other.
+            0...' ' => |c| if (c != ' ' or !escaped(cmd, i)) return i,
             '/', '=', '"', '\'' => return i + 1,
             else => |c| if (platform.is_windows and c == '\\') return i + 1,
         }
     }
     return i;
 }
+
+/// For the commands that continue with the same piece.
+const SamePiece = struct {
+    texts: table.Texts,
+    ids: []const u32,
+    pos: usize,
+    piece: []const u8,
+
+    pub fn same(self: SamePiece, i: usize) bool {
+        return hasPiece(self.texts.of(self.ids[i]), self.pos, self.piece);
+    }
+};
 
 fn hasPiece(cmd: []const u8, pos: usize, piece: []const u8) bool {
     const end = pos + piece.len;
@@ -233,14 +245,25 @@ test "a guess that can not work here is skipped" {
     _ = try run(&h, "cd src", "");
     _ = try run(&h, "cd docs", "");
     var unused: u8 = 0;
-    const check: history.Check = .{ .ctx = &unused, .func = noDocs };
+    const check: history.Check = .{ .ctx = &unused, .func = helpers.noDocs };
     try testing.expectEqualStrings("docs", guess(&h, "cd ", .{}));
     try testing.expectEqualStrings("src", guess(&h, "cd ", .{ .check = check }));
     try testing.expect(h.predict("cd d", .{ .check = check }) == null);
 }
 
-fn noDocs(_: *anyopaque, line: []const u8) bool {
-    return std.mem.indexOf(u8, line, "docs") == null;
+test "a name with an escaped space is one piece" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    const esc = [_]u8{platform.escape};
+    _ = try run(&h, "cd My" ++ esc ++ " Documents", "");
+    // Half of the name is no folder, so a check would refuse it.
+    var unused: u8 = 0;
+    const check: history.Check = .{ .ctx = &unused, .func = noHalfName };
+    try testing.expectEqualStrings("y" ++ esc ++ " Documents", guess(&h, "cd M", .{ .check = check }));
+}
+
+fn noHalfName(_: *anyopaque, line: []const u8) bool {
+    return line[line.len - 1] != platform.escape;
 }
 
 test "next: a sure guess for an empty line" {
@@ -261,4 +284,9 @@ test "next: a sure guess for an empty line" {
     for (0..2) |_| _ = try runAll(&h, &.{ "git add .", "git status" });
     for (0..2) |_| _ = try runAll(&h, &.{ "git add .", "git diff" });
     try testing.expect(h.next(.{ .prev = again }) == null);
+}
+
+test "a control character ends a piece, so the same pieces stay together" {
+    try testing.expect(hasPiece("cat x\ry", 3, " x"));
+    try testing.expectEqual(@as(usize, 3), pieceEnd("cat\r\nx", 3));
 }

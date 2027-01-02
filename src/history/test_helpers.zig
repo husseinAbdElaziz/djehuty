@@ -1,3 +1,4 @@
+const std = @import("std");
 const history = @import("../history.zig");
 const History = history.History;
 
@@ -15,4 +16,9 @@ pub fn runAll(h: *History, cmds: []const []const u8) !?u32 {
     var prev: ?u32 = null;
     for (cmds) |cmd| prev = try h.record(.{ .cmd = cmd, .prev = prev });
     return prev;
+}
+
+/// A check that refuses every line with "docs" in it.
+pub fn noDocs(_: *anyopaque, line: []const u8) bool {
+    return std.mem.indexOf(u8, line, "docs") == null;
 }

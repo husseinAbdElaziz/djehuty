@@ -3,7 +3,7 @@
 const std = @import("std");
 const testing = std.testing;
 const Allocator = std.mem.Allocator;
-const words = @import("../words.zig");
+const words = @import("../../shell_words.zig");
 const max_subject = @import("subject.zig").max_subject;
 
 /// The cursor is in the open message of `git commit -m "..."`.
@@ -21,8 +21,7 @@ pub const Spot = struct {
 pub fn spotFor(buffer: []const u8, expanded: []const u8) ?Spot {
     const spot = find(expanded) orelse return null;
     // The message, with the quote or space before it.
-    const tail = expanded[expanded.len - spot.typed_len - 1 ..];
-    return if (std.mem.endsWith(u8, buffer, tail)) spot else null;
+    return if (words.sameEnd(buffer, expanded, spot.typed_len)) spot else null;
 }
 
 /// Null when the line isn't in a commit message.
@@ -73,12 +72,8 @@ fn scan(line: []const u8, after: usize) ?Found {
     var all = false;
     // True after "-m", so the next word is the message.
     var message_next = false;
-    var i: usize = 0;
-    while (true) {
-        while (i < line.len and words.isBlank(line[i])) i += 1;
-        if (i == line.len) break;
-        const word = words.nextWord(line, i);
-        i = word.end;
+    var it: words.WordIter = .{ .line = line };
+    while (it.next()) |word| {
         if (word.separator) {
             state = .start;
             all = false;
@@ -107,9 +102,14 @@ fn scan(line: []const u8, after: usize) ?Found {
                 } else if (std.mem.startsWith(u8, text, long)) {
                     at = word.start + long.len;
                 } else if (isShortFlags(text)) {
-                    // "-am" is "-a" and "-m".
-                    if (std.mem.indexOfScalar(u8, text, 'a') != null) all = true;
-                    if (text[text.len - 1] == 'm') message_next = true;
+                    // "-am" is "-a" and "-m". After a flag that takes a value, the rest is
+                    // that value: "-unormal" has no "-a".
+                    for (text[1..], 2..) |c, n| {
+                        if (c == 'a') all = true;
+                        if (std.mem.indexOfScalar(u8, "mFCctuS", c) == null) continue;
+                        if (c == 'm' and n == text.len) message_next = true;
+                        break;
+                    }
                 }
                 if (at) |message_at| {
                     state = .done;
@@ -160,6 +160,9 @@ test "the message of a commit is found while it is open" {
     try expectSpot("git commit -m ", "", 0, false);
     // "-a" in any form also commits files that aren't staged.
     try expectSpot("git commit -am \"", "", '"', true);
+    try expectSpot("git commit -unormal -m \"", "", '"', false);
+    // "am" is the value of "-u" here, so there's no "-m".
+    try testing.expect(find("git commit -uam \"") == null);
     try expectSpot("git commit -a -m \"", "", '"', true);
     try expectSpot("git commit --all --no-verify -m \"up", "up", '"', true);
     // Only the last command of the line counts.

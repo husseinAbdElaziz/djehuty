@@ -1,6 +1,8 @@
 //! Passwords and tokens in a URL.
 
 const std = @import("std");
+const helpers = @import("test_helpers.zig");
+const expectRedacted = helpers.expectRedacted;
 const Allocator = std.mem.Allocator;
 const Output = @import("output.zig").Output;
 const mask = @import("output.zig").mask;
@@ -105,4 +107,23 @@ fn isNumber(text: []const u8) bool {
         if (!std.ascii.isDigit(c)) return false;
     }
     return text.len > 0;
+}
+
+test "url credentials" {
+    try expectRedacted(
+        "git clone https://bob:hunter2@github.com/a/b.git",
+        "git clone https://bob:[REDACTED]@github.com/a/b.git",
+    );
+    try expectRedacted("curl http://localhost:8080/x", "curl http://localhost:8080/x");
+}
+
+test "scan: passwords in URLs" {
+    try expectRedacted("psql postgres://admin:123/abc@db/app", "psql postgres://admin:[REDACTED]@db/app");
+    try expectRedacted("psql \"postgres://bob:pa'ss@db.example.com/app\"", "psql \"postgres://bob:[REDACTED]@db.example.com/app\"");
+    try expectRedacted("psql postgres://bob:pa<ss@host/db", "psql postgres://bob:[REDACTED]@host/db");
+    try expectRedacted(
+        "\"dsn\":\"postgres:\\/\\/bob:hunter2@db.internal\\/app\"",
+        "\"dsn\":\"postgres:\\/\\/bob:[REDACTED]@db.internal\\/app\"",
+    );
+    try expectRedacted("next=https%3A%2F%2Fbob%3Ahunter2%40host%2Fdb", "next=https%3A%2F%2Fbob%3A[REDACTED]%40host%2Fdb");
 }

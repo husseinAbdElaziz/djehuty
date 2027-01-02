@@ -11,10 +11,14 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
+const files = @import("../files.zig");
 const menu_git = @import("../menu/git.zig");
 const owner = @import("../owner.zig");
 const platform = @import("../platform.zig");
 const windows = @import("../windows.zig");
+
+/// A git config that is bigger than this isn't read, and git doesn't run.
+const max_config = 1 << 20;
 
 /// Goes before "git". In a partial clone git fetches missing objects by itself,
 /// with a program from the repo's config. The first setting blocks every way to fetch,
@@ -96,18 +100,12 @@ fn argv(arena: Allocator, io: Io, cwd: []const u8, rest: []const []const u8) All
 fn safeConfig(arena: Allocator, io: Io, repo: menu_git.Repo) Allocator.Error!bool {
     // A ".git" file can point anywhere, so these folders must be ours too.
     if (!owner.isMine(repo.git) or !owner.isMine(repo.common)) return false;
-    const files = [_][]const u8{
+    const configs = [_][]const u8{
         try std.fs.path.join(arena, &.{ repo.common, "config" }),
         try std.fs.path.join(arena, &.{ repo.git, "config.worktree" }),
     };
-    for (files) |path| {
-        const st = Io.Dir.cwd().statFile(io, path, .{}) catch |err| switch (err) {
-            error.FileNotFound => continue,
-            else => return false,
-        };
-        // Reading a named pipe would wait forever.
-        if (st.kind != .file) return false;
-        const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20)) catch |err| switch (err) {
+    for (configs) |path| {
+        const text = files.readPlain(arena, io, path, max_config) catch |err| switch (err) {
             error.FileNotFound => continue,
             // Too big or not readable, so we can't tell. Don't run git.
             else => return false,
@@ -118,10 +116,7 @@ fn safeConfig(arena: Allocator, io: Io, repo: menu_git.Repo) Allocator.Error!boo
     if (platform.is_windows) {
         // More places for git to read objects from, one path per line.
         const path = try std.fs.path.join(arena, &.{ repo.common, "objects", "info", "alternates" });
-        if (Io.Dir.cwd().statFile(io, path, .{})) |st| {
-            if (st.kind != .file) return false;
-            // Too big or not readable, so we can't tell. Don't run git.
-            const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20)) catch return false;
+        if (files.readPlain(arena, io, path, max_config)) |text| {
             if (namesShare(text)) return false;
         } else |err| if (err != error.FileNotFound) return false;
     }
@@ -130,7 +125,7 @@ fn safeConfig(arena: Allocator, io: Io, repo: menu_git.Repo) Allocator.Error!boo
 
 /// True when a line names a network share, like "excludesFile = //server/x".
 /// Windows logs in to that server by itself, so the server learns who you are.
-pub fn namesShare(text: []const u8) bool {
+fn namesShare(text: []const u8) bool {
     var lines = std.mem.tokenizeAny(u8, text, "\r\n");
     while (lines.next()) |line| {
         const value = if (std.mem.indexOfScalar(u8, line, '=')) |eq| line[eq + 1 ..] else line;
@@ -149,7 +144,7 @@ fn isSlash(c: u8) bool {
 
 /// True when the config has something we can't turn off: a filter (a program git runs
 /// on each changed file), or an include of another config.
-pub fn namesProgram(config: []const u8) bool {
+fn namesProgram(config: []const u8) bool {
     // Check every "[", because git also takes "[core][filter "x"]" on one line.
     var rest = config;
     while (std.mem.findScalar(u8, rest, '[')) |at| {
@@ -157,4 +152,26 @@ pub fn namesProgram(config: []const u8) bool {
         if (std.ascii.startsWithIgnoreCase(rest, "filter") or std.ascii.startsWithIgnoreCase(rest, "include")) return true;
     }
     return false;
+}
+
+test "settings that can start a program are found" {
+    try std.testing.expect(!namesProgram("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = x\n"));
+    try std.testing.expect(namesProgram("[core]\n\tbare = false\n[filter \"lfs\"]\n\tclean = git-lfs clean\n"));
+    try std.testing.expect(namesProgram("  [ Filter \"x\"]\n"));
+    try std.testing.expect(namesProgram("[includeIf \"gitdir:~/work/\"]\n\tpath = x\n"));
+
+    try std.testing.expect(!namesShare("[core]\n\texcludesFile = ~/.gitignore\n[remote \"origin\"]\n\turl = https://example.com/a.git\n"));
+    try std.testing.expect(namesShare("[core]\n\texcludesFile = //server/share/x\n"));
+    try std.testing.expect(namesShare("[core]\r\n\tattributesFile = \"\\\\server\\share\\x\"\r\n"));
+    // The alternates file has only paths.
+    try std.testing.expect(namesShare("//server/share/objects\n"));
+    try std.testing.expect(namesShare("/\\server\\share\\objects\n"));
+    try std.testing.expect(namesShare("[core]\n\texcludesFile = \\/server/share/x\n"));
+    try std.testing.expect(!namesShare("/home/me/other/.git/objects\n"));
+    try std.testing.expect(namesProgram("[include]\n\tpath = /tmp/evil\n"));
+    // git also accepts two sections on one line, and a "\r" or a BOM before the "[".
+    try std.testing.expect(namesProgram("[core][filter \"x\"]\n\tclean = evil\n"));
+    try std.testing.expect(namesProgram("\r[filter \"x\"]\n\tclean = evil\n"));
+    try std.testing.expect(namesProgram("\xEF\xBB\xBF[filter \"x\"]\n\tclean = evil\n"));
+    try std.testing.expect(!namesProgram("[remote \"origin\"]\n\turl = ssh://[::1]/filter\n"));
 }

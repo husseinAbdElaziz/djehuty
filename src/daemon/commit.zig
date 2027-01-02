@@ -16,6 +16,7 @@ pub const Spot = line.Spot;
 pub const spotFor = line.spotFor;
 pub const cutOldMessage = line.cutOldMessage;
 pub const Size = diff.Size;
+pub const Hide = diff.Hide;
 pub const Ready = ready.Ready;
 pub const keyOf = ready.keyOf;
 pub const hasType = subject.hasType;
@@ -28,19 +29,23 @@ const max_raw = 4 * 1024 * 1024;
 const give_up: Io.Duration = .fromSeconds(3);
 
 /// What git is about to commit around `cwd`, cut for the model.
-/// `hide` removes secrets. Null when there's nothing to commit or git failed.
-pub fn changes(arena: Allocator, gpa: Allocator, io: Io, cwd: []const u8, all: bool, size: Size, hide: bool) Io.Cancelable!?[]const u8 {
+/// Null when there's nothing to commit or git failed.
+pub fn changes(arena: Allocator, gpa: Allocator, io: Io, cwd: []const u8, all: bool, size: Size, hide: Hide) Io.Cancelable!?[]const u8 {
     // The repo's settings can't start a diff tool or a text filter here.
     // safe_git.zig turns off the other ones.
-    const raw = try safe_git.run(gpa, io, cwd, &.{
-        "diff",          if (all) "HEAD" else "--cached",
-        "--no-color",    "--no-ext-diff",
-        "--no-textconv", safe_git.no_submodules,
-        "-M",            "-U0",
-        "-p",
-    }, max_raw, give_up) orelse return null;
-    defer gpa.free(raw);
-    const text = diff.trim(arena, raw, size, hide) catch return null;
+    // Git's own names for the two sides, whatever the user's config says.
+    const common = [_][]const u8{ "--no-color", "--no-ext-diff", "--no-textconv", safe_git.no_submodules, "-M", "--src-prefix=a/", "--dst-prefix=b/" };
+    const what = if (all) "HEAD" else "--cached";
+    const text = text: {
+        if (try safe_git.run(gpa, io, cwd, &([_][]const u8{ "diff", what, "-U0", "-p" } ++ common), max_raw, give_up)) |raw| {
+            defer gpa.free(raw);
+            break :text diff.trim(arena, raw, size, hide) catch return null;
+        }
+        // Too much to read, so ask only for the names and the numbers.
+        const raw = try safe_git.run(gpa, io, cwd, &([_][]const u8{ "diff", what, "--numstat" } ++ common), max_raw, give_up) orelse return null;
+        defer gpa.free(raw);
+        break :text diff.trimStat(arena, raw, size) catch return null;
+    };
     return if (text.len == 0) null else text;
 }
 
@@ -93,6 +98,6 @@ test "odd input never breaks the scanner or the quotes" {
         }
 
         // And the same text as git output.
-        _ = try diff.trim(arena, typed.items, .small, true);
+        _ = try diff.trim(arena, typed.items, .small, .secrets);
     }
 }

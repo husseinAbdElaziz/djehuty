@@ -41,7 +41,7 @@ pub fn systemSuggest(shell: Shell) []const u8 {
     };
 }
 
-pub const system_commit =
+const system_commit =
     \\You write the subject line of a git commit message.
     \\Reply with the subject line only. One line. No quotes, no markdown, no period at the end.
     \\Say what the change does, not which lines changed. At most 60 letters.
@@ -49,22 +49,41 @@ pub const system_commit =
 
 /// Added to `system_commit` when the project uses "fix: text".
 /// We don't show the model old subjects, because a small model copies their words.
-pub const commit_with_type =
+const commit_with_type =
     \\This project writes subjects like "type: short phrase". The type is one of: feat (something new), fix (a bug fix), docs, test, refactor, chore. Lower case.
 ;
-pub const commit_with_verb =
+const commit_with_verb =
     \\Start with one verb and no colon: Add (something new), Fix (a bug), Remove, Rename or Update.
 ;
 /// Goes before the project's own rules for commit messages.
 /// They work here in the system prompt. Next to the changes, the Apple model ignored them.
-pub const commit_rules =
+const commit_rules =
     \\The author of this project also asks:
 ;
 /// Has to be the last line of the prompt. Further up, the Apple model gave "added"
 /// and wrong types.
-pub const commit_order =
+const commit_order =
     \\Write it as an order: "add", not "added" or "adds".
 ;
+
+/// The system prompt for a commit subject.
+/// `with_type`: the project writes "fix: text". `own_rules` are from the project notes, or empty.
+pub fn systemCommit(arena: Allocator, with_type: bool, own_rules: []const u8) Allocator.Error![]const u8 {
+    const rule = if (with_type) commit_with_type else commit_with_verb;
+    const own = if (own_rules.len > 0) try std.fmt.allocPrint(arena, "{s}\n{s}\n", .{ commit_rules, own_rules }) else "";
+    return std.mem.concat(arena, u8, &.{ system_commit, "\n", rule, "\n", own, commit_order });
+}
+
+test "the commit prompt ends with the order line, after the project's own rules" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const plain = try systemCommit(arena, false, "");
+    try std.testing.expect(std.mem.startsWith(u8, plain, system_commit ++ "\n" ++ commit_with_verb ++ "\n" ++ commit_order));
+    const own = try systemCommit(arena, true, "Use the ticket number.");
+    try std.testing.expect(std.mem.endsWith(u8, own, commit_with_type ++ "\n" ++ commit_rules ++ "\nUse the ticket number.\n" ++ commit_order));
+}
 
 pub fn systemAsk(shell: Shell) []const u8 {
     return switch (shell) {
@@ -94,16 +113,10 @@ const max_folder = 200;
 /// A folder name can have a line break, and then it could add its own lines to the prompt.
 /// So we remove control characters.
 fn addFolder(gpa: Allocator, out: *std.ArrayList(u8), cwd: []const u8) Allocator.Error!void {
-    var from = cwd.len -| max_folder;
-    // Don't start in the middle of a letter.
-    while (from < cwd.len and cwd[from] & 0xC0 == 0x80) from += 1;
     try out.appendSlice(gpa, "Folder: ");
     const at = out.items.len;
-    try out.appendSlice(gpa, cwd[from..]);
-    const clean = sanitize.inPlace(out.items[at..]);
-    std.mem.replaceScalar(u8, clean, '\t', ' ');
-    std.mem.replaceScalar(u8, clean, '\n', ' ');
-    out.items.len = at + clean.len;
+    try out.appendSlice(gpa, sanitize.cutStart(cwd, max_folder));
+    out.items.len = at + sanitize.oneLine(out.items[at..]).len;
     try out.append(gpa, '\n');
 }
 
@@ -170,9 +183,8 @@ pub fn userExplain(
     defer if (hide) gpa.free(clean);
     // The error is at the end of the output, so keep only that, from a full line on.
     const max_output = 6000;
-    var tail = clean;
-    if (tail.len > max_output) {
-        tail = tail[tail.len - max_output ..];
+    var tail = sanitize.cutStart(clean, max_output);
+    if (tail.len < clean.len) {
         if (std.mem.indexOfScalar(u8, tail, '\n')) |nl| {
             if (nl + 1 < tail.len) tail = tail[nl + 1 ..];
         }
@@ -188,10 +200,16 @@ pub fn userExplain(
 pub fn cleanCommand(text: []const u8) []const u8 {
     var t = std.mem.trim(u8, text, " \t\r\n");
     if (std.mem.startsWith(u8, t, "```")) {
-        // Drop the fence line and keep what's inside.
-        const first_nl = std.mem.indexOfScalar(u8, t, '\n') orelse return "";
-        t = t[first_nl + 1 ..];
-        if (std.mem.indexOf(u8, t, "```")) |end| t = t[0..end];
+        if (std.mem.indexOfScalar(u8, t, '\n')) |first_nl| {
+            // Drop the fence line and keep what's inside.
+            t = t[first_nl + 1 ..];
+            if (std.mem.indexOf(u8, t, "```")) |end| t = t[0..end];
+        } else if (t.len > 6 and std.mem.endsWith(u8, t, "```")) {
+            // All on one line.
+            t = t[3 .. t.len - 3];
+        } else {
+            return "";
+        }
         t = std.mem.trim(u8, t, " \t\r\n");
     }
     // The first line with text.
@@ -218,6 +236,8 @@ pub fn suffixFor(buffer: []const u8, completion_raw: []const u8) ?[]const u8 {
         const trimmed = std.mem.trimEnd(u8, buffer, " ");
         if (trimmed.len == buffer.len or !std.mem.startsWith(u8, completion, trimmed)) return null;
         const rest = completion[trimmed.len..];
+        // "cdk deploy" doesn't continue "cd ".
+        if (rest[0] != ' ') return null;
         const cut = std.mem.trimStart(u8, rest, " ");
         return if (cut.len > 0) cut else null;
     }
@@ -233,6 +253,8 @@ test "cleanCommand" {
     try std.testing.expectEqualStrings("ls -la", cleanCommand("$ ls -la\nThis lists files."));
     try std.testing.expectEqualStrings("", cleanCommand("  \n"));
     try std.testing.expectEqualStrings("", cleanCommand("```"));
+    try std.testing.expectEqualStrings("ls -la", cleanCommand("```ls -la```"));
+    try std.testing.expectEqualStrings("", cleanCommand("```bash"));
     try std.testing.expectEqualStrings("echo `date`", cleanCommand("echo `date`"));
 }
 
@@ -243,6 +265,8 @@ test "suffixFor" {
     try std.testing.expect(suffixFor("git commit", "git commit") == null);
     try std.testing.expect(suffixFor("git commit", "npm install") == null);
     try std.testing.expect(suffixFor("git commit", "git commit   ") == null);
+    // The model wrote another command that starts the same way.
+    try std.testing.expect(suffixFor("cd ", "cdk deploy") == null);
 }
 
 test "userSuggest keeps recent commands on one line each" {

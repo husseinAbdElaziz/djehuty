@@ -5,8 +5,13 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const specs = @import("../specs.zig");
 const fscache = @import("../fscache.zig");
+const files = @import("../files.zig");
+const platform = @import("../platform.zig");
+const shell_words = @import("../shell_words.zig");
 
 pub const max_items = 40;
+/// A longer row is no name that someone types.
+const max_text = 512;
 pub const max_dir_entries = fscache.max_dir_entries;
 pub const DirItem = fscache.DirItem;
 
@@ -64,6 +69,21 @@ pub const Sources = struct {
         return readSmall(arena, self.io, path);
     }
 
+    /// The full path for a word as the user typed it: "~/x", "/x", or "x" in the current folder.
+    /// Null when we can't tell.
+    pub fn realPath(self: Sources, arena: Allocator, typed: []const u8) Allocator.Error!?[]const u8 {
+        const plain = platform.plainSlashes(try shell_words.unescape(arena, typed));
+        // Asked on the typed word, because "\~/x" is a folder with the name "~".
+        const in_home = typed.len >= 2 and typed[0] == '~' and platform.isSlash(typed[1]);
+        const path = if (in_home)
+            try std.fs.path.join(arena, &.{ self.home, plain[2..] })
+        else if (platform.isFullPath(plain))
+            plain
+        else
+            try std.fs.path.join(arena, &.{ self.cwd, plain });
+        return if (platform.isFullPath(path)) path else null;
+    }
+
     /// Null when the folder can't be read.
     pub fn list(self: Sources, arena: Allocator, path: []const u8) ?[]const DirItem {
         if (self.cache) |cache| {
@@ -85,12 +105,12 @@ pub const List = struct {
 
     /// Like `extends`, and remembers when the user typed the full name.
     pub fn fits(self: *List, name: []const u8, partial: []const u8) bool {
-        if (std.mem.eql(u8, name, partial)) self.whole = true;
+        if (name.len > 0 and std.mem.eql(u8, name, partial)) self.whole = true;
         return extends(name, partial);
     }
 
     pub fn add(self: *List, item: Item) Allocator.Error!void {
-        if (self.full()) return;
+        if (self.full() or item.text.len > max_text) return;
         for (self.items.items) |it| {
             if (std.mem.eql(u8, it.text, item.text)) return;
         }
@@ -103,17 +123,9 @@ pub fn extends(name: []const u8, partial: []const u8) bool {
     return name.len > partial.len and std.mem.startsWith(u8, name, partial);
 }
 
-pub fn inList(list: []const []const u8, word: []const u8) bool {
-    for (list) |w| {
-        if (std.mem.eql(u8, w, word)) return true;
-    }
-    return false;
-}
+pub const inList = shell_words.inList;
 
 /// Null when it can't be read.
-pub fn readSmall(arena: Allocator, io: Io, path: []const u8) ?[]u8 {
-    // Reading a named pipe would wait forever.
-    const st = Io.Dir.cwd().statFile(io, path, .{}) catch return null;
-    if (st.kind != .file) return null;
-    return Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(4 << 20)) catch null;
+fn readSmall(arena: Allocator, io: Io, path: []const u8) ?[]u8 {
+    return files.readPlain(arena, io, path, 4 << 20) catch null;
 }

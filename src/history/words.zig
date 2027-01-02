@@ -3,10 +3,12 @@
 const std = @import("std");
 const testing = std.testing;
 const history = @import("../history.zig");
-const Entry = history.Entry;
 const History = history.History;
 const Query = history.Query;
+const escaped = @import("../shell_words.zig").escaped;
+const table = @import("table.zig");
 const urls_mod = @import("urls.zig");
+const weights = @import("weights.zig");
 const helpers = @import("test_helpers.zig");
 const run = helpers.run;
 
@@ -33,54 +35,46 @@ pub const WordIter = struct {
     at: usize,
     /// Length of the line that was asked about.
     line_len: usize,
-    top: [max_lines]*const Entry = undefined,
-    top_w: [max_lines]f32 = undefined,
+    top: [max_lines]Line = undefined,
     n_top: usize = 0,
+
+    /// The number of a command and its weight.
+    const Line = struct { id: u32, w: f32 };
 
     /// More than the menu shows, because some of them can't work in this folder.
     pub const max_lines = 8;
 
     pub fn next(self: *WordIter) ?Word {
         const ids = self.h.order.items;
+        const texts = self.h.texts();
         while (self.i < self.hi) {
-            const e = &self.h.entries.items[ids[self.i]];
-            const text = wordAt(e.cmd, self.at);
-            var w = self.h.weight(e);
-            var uses = e.count;
-            self.note(e, w);
-            self.i += 1;
+            const lo = self.i;
+            const text = wordAt(texts.of(ids[lo]), self.at);
             // The list is sorted, so commands with the same word are next to each other.
-            while (self.i < self.hi) : (self.i += 1) {
-                const other = &self.h.entries.items[ids[self.i]];
-                if (!std.mem.eql(u8, wordAt(other.cmd, self.at), text)) break;
-                const other_w = self.h.weight(other);
-                self.note(other, other_w);
-                w += other_w;
-                uses +|= other.count;
+            self.i = weights.groupEnd(lo, self.hi, SameWord{ .texts = texts, .ids = ids, .at = self.at, .word = text });
+            var w: f32 = 0;
+            var uses: u32 = 0;
+            for (self.h.ranks.items[lo..self.i], ids[lo..self.i]) |one, id| {
+                self.note(id, one.w);
+                w += one.w;
+                uses +|= one.uses;
             }
             if (text.len > 0) return .{ .text = text, .w = w, .uses = uses };
         }
         return null;
     }
 
-    fn note(self: *WordIter, e: *const Entry, w: f32) void {
-        if (e.cmd.len <= self.line_len) return;
-        if (self.n_top == max_lines and w <= self.top_w[max_lines - 1]) return;
-        // Insert in order, the list is tiny.
-        var at: usize = @min(self.n_top, max_lines - 1);
-        while (at > 0 and self.top_w[at - 1] < w) : (at -= 1) {
-            self.top_w[at] = self.top_w[at - 1];
-            self.top[at] = self.top[at - 1];
-        }
-        self.top_w[at] = w;
-        self.top[at] = e;
-        if (self.n_top < max_lines) self.n_top += 1;
+    fn note(self: *WordIter, id: u32, w: f32) void {
+        // This first, so we don't have to look at most commands.
+        if (self.n_top == max_lines and w <= self.top[max_lines - 1].w) return;
+        if (self.h.entries.items[id].len <= self.line_len) return;
+        self.n_top = table.keepHeaviest(Line, &self.top, self.n_top, .{ .id = id, .w = w });
     }
 
     /// The heaviest commands longer than the line, heaviest first.
     /// Only complete after `next` returned null.
     pub fn lines(self: *const WordIter, out: *[max_lines][]const u8) [][]const u8 {
-        for (self.top[0..self.n_top], out[0..self.n_top]) |e, *line| line.* = e.cmd;
+        for (self.top[0..self.n_top], out[0..self.n_top]) |top, *line| line.* = self.h.texts().of(top.id);
         return out[0..self.n_top];
     }
 };
@@ -90,6 +84,7 @@ pub const WordIter = struct {
 pub fn words(self: *History, line: []const u8, word_at: usize, q: Query) WordIter {
     const r = self.range(line);
     self.prime(q);
+    _ = weights.rank(self, r);
     return .{ .h = self, .i = r.lo, .hi = r.hi, .at = @min(word_at, line.len), .line_len = line.len };
 }
 
@@ -98,35 +93,65 @@ pub fn words(self: *History, line: []const u8, word_at: usize, q: Query) WordIte
 pub fn urlParts(self: *History, typed: []const u8, q: Query, out: []UrlPart) usize {
     std.debug.assert(self.sorted);
     const refs = self.urls.list.items;
-    const r = self.urls.range(self.entries.items, typed);
+    const texts = self.texts();
+    const r = self.urls.range(texts, typed);
     self.prime(q);
+    const ws = weights.rankUrls(self, r);
     var n: usize = 0;
     var i = r.lo;
     while (i < r.hi) {
-        const url = urls_mod.text(self.entries.items, refs[i]);
+        const url = urls_mod.text(texts, refs[i]);
         const part = url[0..urls_mod.partEnd(url, typed.len)];
         var w: f32 = 0;
         // The list is sorted, so URLs with the same part are next to each other.
-        while (i < r.hi) : (i += 1) {
-            const other = urls_mod.text(self.entries.items, refs[i]);
-            if (!std.mem.eql(u8, other[0..urls_mod.partEnd(other, typed.len)], part)) break;
-            w += self.weight(&self.entries.items[refs[i].id]);
-        }
+        const hi = weights.groupEnd(i, r.hi, SamePart{ .texts = texts, .refs = refs, .typed = typed.len, .part = part });
+        for (ws[i - r.lo .. hi - r.lo]) |one| w += one;
+        i = hi;
         // Nothing new to add.
         if (part.len == typed.len) continue;
-        if (n == out.len and w <= out[n - 1].w) continue;
-        var at: usize = @min(n, out.len - 1);
-        while (at > 0 and out[at - 1].w < w) : (at -= 1) out[at] = out[at - 1];
-        out[at] = .{ .text = part, .w = w };
-        if (n < out.len) n += 1;
+        n = table.keepHeaviest(UrlPart, out, n, .{ .text = part, .w = w });
     }
     return n;
 }
 
+/// For the URLs with the same next part.
+const SamePart = struct {
+    texts: table.Texts,
+    refs: []const urls_mod.Ref,
+    typed: usize,
+    part: []const u8,
+
+    pub fn same(self: SamePart, i: usize) bool {
+        const url = urls_mod.text(self.texts, self.refs[i]);
+        return std.mem.eql(u8, url[0..urls_mod.partEnd(url, self.typed)], self.part);
+    }
+};
+
+/// For the commands with the same next word.
+const SameWord = struct {
+    texts: table.Texts,
+    ids: []const u32,
+    at: usize,
+    word: []const u8,
+
+    pub fn same(self: SameWord, i: usize) bool {
+        const cmd = self.texts.of(self.ids[i]);
+        const end = self.at + self.word.len;
+        if (self.at > cmd.len or !std.mem.startsWith(u8, cmd[self.at..], self.word)) return false;
+        return end == cmd.len or endsAt(cmd, end);
+    }
+};
+
+/// True when a word ends at `i`. A control character ends it too, so the same words
+/// stay next to each other. An escaped space doesn't: "my\ file" is one word.
+fn endsAt(cmd: []const u8, i: usize) bool {
+    return cmd[i] <= ' ' and !(cmd[i] == ' ' and escaped(cmd, i));
+}
+
 fn wordAt(cmd: []const u8, at: usize) []const u8 {
-    if (at >= cmd.len) return "";
-    const rest = cmd[at..];
-    return rest[0 .. std.mem.indexOfAny(u8, rest, " \t\n") orelse rest.len];
+    var end = at;
+    while (end < cmd.len and !endsAt(cmd, end)) end += 1;
+    return if (at < cmd.len) cmd[at..end] else "";
 }
 
 test "words, and the heaviest lines on the way" {
@@ -195,5 +220,30 @@ test "URL parts: the host, then one folder at a time" {
     try testing.expectEqual(@as(usize, 0), h.urlParts("https://nope", .{}, &out));
     // Only the best ones fit.
     try testing.expectEqual(@as(usize, 1), h.urlParts("http", .{}, out[0..1]));
+    try testing.expectEqual(@as(usize, 0), h.urlParts("http", .{}, out[0..0]));
     try testing.expectEqualStrings("https://api.example.com/", out[0].text);
+}
+
+test "a control character ends a word, so the same words stay together" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    for ([_][]const u8{ "ls a", "ls a\rb", "ls a c", "ls a d" }) |cmd| _ = try run(&h, cmd, "");
+    var it = h.words("ls ", 3, .{});
+    const word = it.next().?;
+    try testing.expectEqualStrings("a", word.text);
+    try testing.expectEqual(@as(u32, 4), word.uses);
+    try testing.expect(it.next() == null);
+}
+
+test "a name with an escaped space is one word" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    const esc = [_]u8{@import("../platform.zig").escape};
+    for ([_][]const u8{ "cat my" ++ esc ++ " file", "cat my" ++ esc ++ " file -n", "cat my" ++ esc ++ " other" }) |cmd| _ = try run(&h, cmd, "");
+    var it = h.words("cat ", 4, .{});
+    const file = it.next().?;
+    try testing.expectEqualStrings("my" ++ esc ++ " file", file.text);
+    try testing.expectEqual(@as(u32, 2), file.uses);
+    try testing.expectEqualStrings("my" ++ esc ++ " other", it.next().?.text);
+    try testing.expect(it.next() == null);
 }

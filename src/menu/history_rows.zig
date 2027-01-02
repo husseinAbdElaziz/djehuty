@@ -12,7 +12,7 @@ const history = @import("../history.zig");
 const History = history.History;
 const Menu = @import("../menu.zig").Menu;
 const platform = @import("../platform.zig");
-const shell_words = @import("shell_words.zig");
+const shell_words = @import("../shell_words.zig");
 const Fixture = @import("fixture.zig").Fixture;
 const expectTexts = @import("fixture.zig").expectTexts;
 
@@ -100,11 +100,10 @@ pub fn addUrls(arena: Allocator, m: *Menu, hist: *History, q: history.Query) All
     m.items = out.items;
 }
 
-/// The part of `path` after `dir` and its slash. Null when `path` isn't inside `dir`.
-fn below(path: []const u8, dir: []const u8) ?[]const u8 {
-    if (dir.len < 2 or path.len <= dir.len + 1) return null;
-    if (!std.mem.startsWith(u8, path, dir) or path[dir.len] != '/') return null;
-    return path[dir.len + 1 ..];
+/// The part of `path` inside the home folder. Null when it isn't in there.
+fn below(path: []const u8, home: []const u8) ?[]const u8 {
+    // With "/" as home every path would be "~/...".
+    return if (home.len > 1) platform.below(path, home) else null;
 }
 
 /// Sorts the rows by how much you use them here, and adds rows from the history.
@@ -116,9 +115,13 @@ pub fn applyHistory(arena: Allocator, m: *Menu, hist: *History, buffer: []const 
 
     // Finds a row by its text. "src/" and "src" count as the same.
     var by_text: std.StringHashMapUnmanaged(u32) = .empty;
+    // Thousands of words are longer than each row, and for them we don't have to look.
+    var longest: usize = 0;
     try by_text.ensureTotalCapacity(arena, @intCast(m.items.len));
     for (m.items, 0..) |item, i| {
-        const slot = by_text.getOrPutAssumeCapacity(std.mem.trimEnd(u8, item.text, slashes));
+        const text = std.mem.trimEnd(u8, item.text, slashes);
+        longest = @max(longest, text.len);
+        const slot = by_text.getOrPutAssumeCapacity(text);
         if (!slot.found_existing) slot.value_ptr.* = @intCast(i);
     }
     var rows: std.ArrayList(Item) = .empty;
@@ -131,18 +134,14 @@ pub fn applyHistory(arena: Allocator, m: *Menu, hist: *History, buffer: []const 
     var n_learned: usize = 0;
     var it = hist.words(buffer, head.len, q);
     while (it.next()) |word| {
-        if (rowFor(&by_text, word.text)) |i| {
+        if (rowFor(&by_text, longest, word.text)) |i| {
             weights[i] += word.w;
             continue;
         }
         // A word you typed only once can be a typo.
         if (!m.open or word.uses < 2) continue;
         if (word.text.len <= m.token_len or word.text.len > 60 or !shell_words.isSafe(word.text)) continue;
-        if (n_learned == max_learned and word.w <= learned[n_learned - 1].w) continue;
-        var at: usize = @min(n_learned, max_learned - 1);
-        while (at > 0 and learned[at - 1].w < word.w) : (at -= 1) learned[at] = learned[at - 1];
-        learned[at] = word;
-        if (n_learned < max_learned) n_learned += 1;
+        n_learned = history.keepHeaviest(history.Word, &learned, n_learned, word);
     }
     for (learned[0..n_learned]) |word| {
         weights[rows.items.len] = word.w;
@@ -193,10 +192,12 @@ pub fn applyHistory(arena: Allocator, m: *Menu, hist: *History, buffer: []const 
 
 /// Finds the row that a word from the history counts for.
 /// "src/menu.zig" also counts for the folder "src/".
-fn rowFor(by_text: *const std.StringHashMapUnmanaged(u32), word: []const u8) ?u32 {
-    if (by_text.get(std.mem.trimEnd(u8, word, slashes))) |i| return i;
+fn rowFor(by_text: *const std.StringHashMapUnmanaged(u32), longest: usize, word: []const u8) ?u32 {
+    const text = std.mem.trimEnd(u8, word, slashes);
+    if (text.len <= longest) if (by_text.get(text)) |i| return i;
     var from: usize = 0;
     while (platform.findSlash(word, from)) |slash| : (from = slash + 1) {
+        if (slash > longest) break;
         if (by_text.get(word[0..slash])) |i| return i;
     }
     return null;

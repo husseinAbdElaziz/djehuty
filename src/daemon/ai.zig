@@ -254,7 +254,7 @@ fn subjectFor(
 
     const hide = llm.hidesSecrets(d.cfg, provider);
     const size: commit.Size = if (provider.isLocal()) .small else .large;
-    const changes = (commit.changes(arena, d.gpa, io, cwd, all, size, hide) catch return null) orelse return null;
+    const changes = (commit.changes(arena, d.gpa, io, cwd, all, size, .of(provider.seesSecrets(), d.cfg.redact)) catch return null) orelse return null;
     const key = commit.keyOf(changes);
     if (slot.subject.len > 0) {
         if (slot.key != key) {
@@ -266,22 +266,14 @@ fn subjectFor(
     }
 
     const with_type = commit.projectUsesTypes(d.gpa, io, cwd) catch return null;
-    const rule = if (with_type) prompt.commit_with_type else prompt.commit_with_verb;
     const own = if (d.cfg.project_notes) notes.commitRules(arena, io, cwd, hide) catch return null else "";
-    const own_rules = if (own.len > 0) std.fmt.allocPrint(arena, "{s}\n{s}\n", .{ prompt.commit_rules, own }) catch return null else "";
-    const system = std.mem.concat(arena, u8, &.{
-        prompt.system_commit,
-        "\n",
-        rule,
-        "\n",
-        own_rules,
-        prompt.commit_order,
-    }) catch return null;
+    const system = prompt.systemCommit(arena, with_type, own) catch return null;
     const user = prompt.userCommit(arena, changes, typed) catch return null;
     const answer = ask(d, provider, arena, system, user) orelse return null;
     // Only cache a full subject that we can show.
     if (typed.len == 0 and (commit.suffix(arena, "", '"', answer) catch null) != null) {
-        d.ready.keep(io, d.gpa, slot, key, answer);
+        // The clean subject, so the next line the user types is compared with its real start.
+        d.ready.keep(io, d.gpa, slot, key, commit.subjectOf(answer));
     }
     return answer;
 }
@@ -297,6 +289,7 @@ fn ask(d: *Daemon, provider: *const config.Provider, arena: Allocator, system: [
         .max_tokens = 60,
         .fast = true,
         .start_timeout_ms = 8_000,
+        .idle_timeout_ms = 60_000,
     }, collector.sink(), &diag) catch return null;
     return arena.dupe(u8, collector.list.items) catch null;
 }

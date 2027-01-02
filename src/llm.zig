@@ -8,15 +8,22 @@ const EnvMap = std.process.Environ.Map;
 
 const config = @import("config.zig");
 const redact = @import("redact.zig");
-const keychain = @import("keychain.zig");
 const platform = @import("platform.zig");
 const sanitize = @import("sanitize.zig");
-const Shell = @import("shell.zig").Shell;
+const TestDir = @import("test_dir.zig").TestDir;
 const apple = @import("llm/apple.zig");
 const http = @import("llm/http.zig");
 const anthropic = @import("llm/anthropic.zig");
 const openai = @import("llm/openai.zig");
 const cli = @import("llm/cli.zig");
+const key = @import("llm/key.zig");
+
+pub const keySourceEnv = key.keySourceEnv;
+pub const keyLooksValid = key.keyLooksValid;
+pub const plainHttpHint = key.plainHttpHint;
+pub const keyHint = key.keyHint;
+pub const resolveKey = key.resolveKey;
+pub const passSignalsOn = cli.passSignalsOn;
 
 /// Shown when a command needs AI and it's off.
 pub const no_model = "no AI model is set up. Pick one with: djehuty init";
@@ -40,6 +47,13 @@ pub const Request = struct {
     fast: bool = false,
     /// Give up when the model has sent nothing after this long.
     start_timeout_ms: i64 = 60_000,
+    /// Give up when an answer that started goes silent for this long.
+    /// Long, because a model can think for a while without sending anything.
+    idle_timeout_ms: i64 = 300_000,
+
+    pub fn modelOf(self: Request, p: *const config.Provider) []const u8 {
+        return if (self.fast) p.suggestModel() else p.model;
+    }
 };
 
 /// Receives the answer piece by piece.
@@ -77,18 +91,18 @@ pub const Collector = struct {
 pub const Diag = struct {
     buf: [700]u8 = undefined,
     len: usize = 0,
-    /// Set as soon as the model or the server answers anything.
-    alive: std.atomic.Value(bool) = .init(false),
+    /// Goes up each time the model or the server sends something.
+    beats: std.atomic.Value(u32) = .init(0),
+
+    pub fn beat(self: *Diag) void {
+        _ = self.beats.fetchAdd(1, .monotonic);
+    }
 
     pub fn set(self: *Diag, comptime fmt: []const u8, args: anytype) void {
         var w: Io.Writer = .fixed(&self.buf);
         w.print(fmt, args) catch {};
         // This ends up on the terminal, so remove escape codes.
-        const clean = sanitize.inPlace(self.buf[0..w.buffered().len]);
-        for (clean) |*c| {
-            if (c.* == '\n' or c.* == '\t') c.* = ' ';
-        }
-        self.len = clean.len;
+        self.len = sanitize.oneLine(self.buf[0..w.buffered().len]).len;
     }
 
     pub fn message(self: *const Diag) []const u8 {
@@ -97,73 +111,8 @@ pub const Diag = struct {
 };
 
 /// WriteFailed: the output was closed, like in `djehuty ask ... | head`.
+/// A network error never has this name, see `http.realError`.
 pub const Error = error{ ProviderFailed, Canceled, OutOfMemory, WriteFailed };
-
-pub fn keySourceEnv(env: *const EnvMap, p: *const config.Provider) bool {
-    if (p.api_key_env.len == 0 or !p.maySendKey()) return false;
-    const v = env.get(p.api_key_env) orelse return false;
-    return v.len > 0;
-}
-
-/// The key goes into an HTTP header, so no spaces or line breaks.
-pub fn keyLooksValid(key: []const u8) bool {
-    if (key.len == 0) return false;
-    for (key) |c| {
-        if (c < 0x21 or c == 0x7f) return false;
-    }
-    return true;
-}
-
-/// Shown when we don't send the key, because the provider uses plain http.
-pub fn plainHttpHint(arena: Allocator, provider: []const u8) Allocator.Error![]const u8 {
-    return std.fmt.allocPrint(
-        arena,
-        "a stored key isn't sent over plain http. To send one: djehuty config set providers.{s}.api_key_env MY_API_KEY",
-        .{provider},
-    );
-}
-
-/// Shown when there's no key for a provider. `shell` is for the name of the start file.
-pub fn keyHint(arena: Allocator, shell: Shell, provider: []const u8, env_name: []const u8) Allocator.Error![]const u8 {
-    if (platform.is_mac) return std.fmt.allocPrint(arena, "Run: djehuty key set {s}", .{provider});
-    if (platform.is_windows) return std.fmt.allocPrint(
-        arena,
-        "Add this line to $PROFILE and open a new terminal: $env:{s} = '<your key>'",
-        .{if (env_name.len > 0) env_name else "MY_API_KEY"},
-    );
-    if (env_name.len > 0) {
-        return std.fmt.allocPrint(arena, "Set it in your shell: export {s}=<your key>   (put the line in {s} to keep it)", .{ env_name, shell.envFile() });
-    }
-    // There's no variable name in the config yet, so ask for that first.
-    return std.fmt.allocPrint(
-        arena,
-        "Run: djehuty config set providers.{s}.api_key_env MY_API_KEY   then: export MY_API_KEY=<your key>",
-        .{provider},
-    );
-}
-
-/// Environment first, then the Keychain. Caller frees.
-/// A broken key (with a line break in it) counts as no key.
-pub fn resolveKey(gpa: Allocator, env: *const EnvMap, p: *const config.Provider) Allocator.Error!?[]u8 {
-    if (!p.maySendKey()) return null;
-    if (p.api_key_env.len > 0) {
-        if (env.get(p.api_key_env)) |v| {
-            const t = std.mem.trim(u8, v, " \t\r\n");
-            if (t.len > 0) return if (keyLooksValid(t)) try gpa.dupe(u8, t) else null;
-        }
-    }
-    const from_keychain = keychain.get(gpa, p.name) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.KeychainFailed => return null,
-    };
-    if (from_keychain) |k| {
-        defer gpa.free(k);
-        const t = std.mem.trim(u8, k, " \t\r\n");
-        if (!keyLooksValid(t)) return null;
-        return try gpa.dupe(u8, t);
-    }
-    return null;
-}
 
 pub const Engine = struct {
     gpa: Allocator,
@@ -216,16 +165,22 @@ pub const Engine = struct {
         // Without a timer, go on without a time limit.
         select.concurrent(.timeout, Io.sleep, .{ self.io, .fromMilliseconds(req_in.start_timeout_ms), .awake }) catch {};
 
+        var seen: u32 = 0;
         while (true) {
             const first = select.await() catch return error.Canceled;
             switch (first) {
                 .done => |res| return res,
                 .timeout => {
-                    // It started to answer in time. Let it finish.
-                    if (diag.alive.load(.acquire)) continue;
+                    const beats = diag.beats.load(.monotonic);
+                    if (beats != seen) {
+                        // It's answering, so let it go on. Look again later, it can go silent half way.
+                        seen = beats;
+                        select.concurrent(.timeout, Io.sleep, .{ self.io, .fromMilliseconds(req_in.idle_timeout_ms), .awake }) catch {};
+                        continue;
+                    }
                     // Stop the request first, or it can write its own reason over ours.
                     select.cancelDiscard();
-                    diag.set("{s}: {s}", .{ p.name, explain(error.Timeout, p) });
+                    diag.set("{s}: {s}", .{ p.name, if (seen == 0) explain(error.Timeout, p) else "the answer stopped half way. Try again." });
                     return error.ProviderFailed;
                 },
             }
@@ -279,7 +234,7 @@ const LiveSink = struct {
 
     fn write(ctx: *anyopaque, text: []const u8) anyerror!void {
         const self: *LiveSink = @ptrCast(@alignCast(ctx));
-        self.diag.alive.store(true, .release);
+        self.diag.beat();
         return self.inner.write(text);
     }
 };
@@ -289,21 +244,29 @@ pub fn hidesSecrets(cfg: *const config.Config, p: *const config.Provider) bool {
 }
 
 /// The request as we send it. Hides secrets, but not for the Apple model.
-pub fn prepare(
+fn prepare(
     arena: Allocator,
     cfg: *const config.Config,
     p: *const config.Provider,
     req_in: Request,
 ) Allocator.Error!Request {
-    if (!hidesSecrets(cfg, p)) return req_in;
+    const hide = hidesSecrets(cfg, p);
     var req = req_in;
-    req.system = try redact.redact(arena, req_in.system);
+    req.system = try sendable(arena, req_in.system, hide);
     const msgs = try arena.alloc(Message, req_in.messages.len);
     for (req_in.messages, msgs) |m, *out| {
-        out.* = .{ .role = m.role, .content = try redact.redact(arena, m.content) };
+        out.* = .{ .role = m.role, .content = try sendable(arena, m.content, hide) };
     }
     req.messages = msgs;
     return req;
+}
+
+/// One text of the request. A byte that isn't UTF-8 would turn the JSON text
+/// into a list of numbers, and the server refuses that.
+fn sendable(arena: Allocator, text: []const u8, hide: bool) Allocator.Error![]const u8 {
+    const t = if (hide) try redact.redact(arena, text) else text;
+    if (std.unicode.utf8ValidateSlice(t)) return t;
+    return sanitize.inPlace(try arena.dupe(u8, t));
 }
 
 fn explain(err: anyerror, p: *const config.Provider) []const u8 {
@@ -314,10 +277,17 @@ fn explain(err: anyerror, p: *const config.Provider) []const u8 {
             "connection refused",
         error.UnknownHostName, error.NameServerFailure, error.TemporaryNameServerFailure => "can't find the server. Check your network.",
         error.NetworkUnreachable, error.HostUnreachable => "the network isn't reachable",
-        error.ConnectionResetByPeer, error.EndOfStream, error.HttpConnectionClosing => "the server closed the connection",
+        error.ConnectionResetByPeer,
+        error.EndOfStream,
+        error.HttpConnectionClosing,
+        error.HttpChunkTruncated,
+        error.TlsConnectionTruncated,
+        error.SocketUnconnected,
+        => "the server closed the connection",
         error.Timeout, error.ConnectionTimedOut => "the server didn't answer in time",
         error.TlsInitializationFailed, error.CertificateBundleLoadFailure => "secure connection (TLS) failed",
         error.AnswerTooLong => "the answer was too long",
+        error.KeychainFailed => "can't read the API key from the Keychain. Unlock it and try again.",
         error.BrokenPipe => "output was closed",
         else => @errorName(err),
     };
@@ -352,31 +322,56 @@ test "secrets are hidden, but not for the Apple model" {
 
     cfg.redact = false;
     try std.testing.expectEqualStrings(req.messages[0].content, (try prepare(arena, &cfg, &cloud, req)).messages[0].content);
+
+    // Output of a program can have any bytes, like a file name in Latin-1.
+    const odd: Request = .{ .system = "s\xff", .messages = &.{.{ .role = .user, .content = "caf\xe9 DB_PASSWORD=hunter2" }} };
+    for ([_]bool{ true, false }) |hide| {
+        cfg.redact = hide;
+        const clean = try prepare(arena, &cfg, &cloud, odd);
+        try std.testing.expectEqualStrings("s", clean.system);
+        try std.testing.expectEqualStrings(if (hide) "caf DB_PASSWORD=[REDACTED]" else "caf DB_PASSWORD=hunter2", clean.messages[0].content);
+    }
 }
 
-test "a stored key is not sent over plain http" {
+test "a model that goes silent half way is stopped" {
+    if (platform.is_windows) return error.SkipZigTest;
     const gpa = std.testing.allocator;
-    var env: std.process.Environ.Map = .init(gpa);
+    const io = std.testing.io;
+    var env: EnvMap = .init(gpa);
     defer env.deinit();
-    try env.put("OPENAI_API_KEY", "sk-real-key");
+    const cfg: config.Config = .{};
+    var engine: Engine = .init(gpa, io, &env, &cfg);
+    defer engine.deinit();
+    var dir = try TestDir.init();
+    defer dir.deinit();
+    const pid_file = try dir.path("pid");
+    // Two programs, so stopping only the shell would leave one running.
+    const command = try std.fmt.allocPrint(dir.arena.allocator(), "echo hi; sleep 30 & echo $! > '{s}'; wait", .{pid_file});
+    const p: config.Provider = .{ .name = "slow", .kind = .cli, .command = command };
+    var answer: Collector = .{ .gpa = gpa };
+    defer answer.deinit();
+    var diag: Diag = .{};
 
-    // The built-in openai entry, with only its base_url changed to a local port.
-    var p: config.Provider = .{ .name = "djehuty-test-no-such-provider", .kind = .openai, .base_url = "http://localhost:1234/v1", .api_key_env = "OPENAI_API_KEY" };
-    try std.testing.expect(try resolveKey(gpa, &env, &p) == null);
-    try std.testing.expect(!keySourceEnv(&env, &p));
+    const t0 = Io.Clock.awake.now(io);
+    const req: Request = .{ .messages = &.{.{ .role = .user, .content = "x" }}, .start_timeout_ms = 300, .idle_timeout_ms = 300 };
+    try std.testing.expectError(error.ProviderFailed, engine.generate(&p, req, answer.sink(), &diag));
+    try std.testing.expect(t0.untilNow(io, .awake).toSeconds() < 10);
+    try std.testing.expectEqualStrings("hi\n", answer.list.items);
+    try std.testing.expectEqualStrings("slow: the answer stopped half way. Try again.", diag.message());
 
-    // The config names the variable, so the user asked for it.
-    p.key_env_in_file = true;
-    const key = (try resolveKey(gpa, &env, &p)).?;
-    defer gpa.free(key);
-    try std.testing.expectEqualStrings("sk-real-key", key);
-
-    // https is always fine.
-    p.key_env_in_file = false;
-    p.base_url = "https://api.openai.com/v1";
-    const sent = (try resolveKey(gpa, &env, &p)).?;
-    defer gpa.free(sent);
-    try std.testing.expectEqualStrings("sk-real-key", sent);
+    // The program that the shell started is gone too.
+    const text = try Io.Dir.cwd().readFileAlloc(io, pid_file, dir.arena.allocator(), .limited(32));
+    const pid = try std.fmt.parseInt(std.posix.pid_t, std.mem.trim(u8, text, " \n"), 10);
+    var gone = false;
+    for (0..60) |_| {
+        // Signal 0 only asks if the process is there.
+        std.posix.kill(pid, @fromBackingInt(@intCast(0))) catch {
+            gone = true;
+            break;
+        };
+        try io.sleep(.fromMilliseconds(50), .awake);
+    }
+    try std.testing.expect(gone);
 }
 
 test "collector has a limit" {
@@ -386,14 +381,6 @@ test "collector has a limit" {
     try s.write("12345");
     try std.testing.expectError(error.AnswerTooLong, s.write("6789"));
     try std.testing.expectEqualStrings("12345", c.list.items);
-}
-
-test "a key with a line break is not a key" {
-    try std.testing.expect(keyLooksValid("sk-ant-abc123"));
-    try std.testing.expect(!keyLooksValid("abc\nX-Injected: yes"));
-    try std.testing.expect(!keyLooksValid("abc\r\nX: y"));
-    try std.testing.expect(!keyLooksValid("two words"));
-    try std.testing.expect(!keyLooksValid(""));
 }
 
 test "diag removes escape codes" {

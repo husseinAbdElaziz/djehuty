@@ -14,9 +14,9 @@ const Allocator = std.mem.Allocator;
 const history = @import("../history.zig");
 const menu = @import("../menu.zig");
 const specs = @import("../specs.zig");
-const shell_words = @import("../menu/shell_words.zig");
 const platform = @import("../platform.zig");
 const inList = @import("../menu/base.zig").inList;
+const tools = @import("../menu/tools.zig");
 const TestDir = @import("../test_dir.zig").TestDir;
 
 pub const Checker = struct {
@@ -64,10 +64,10 @@ pub const Checker = struct {
         // The shell expands these, so we can't check them.
         if (std.mem.indexOfAny(u8, word, "$*?[]{}`\"'=<>()") != null) return true;
 
-        const wants_folder = inList(&.{ "cd", "pushd", "rmdir" }, c.root);
+        const wants_folder = tools.needsFolder(c.root);
         if (self.cd_anywhere and wants_folder and !std.mem.eql(u8, c.root, "rmdir")) return true;
         const has_names = menu.checksNames(c);
-        if (!wants_folder and !has_names and !inList(&readers, c.root)) return true;
+        if (!wants_folder and !has_names and !tools.readsFile(c.root)) return true;
         if (self.budget == 0) return true;
         self.budget -= 1;
         if (has_names) return self.knownHere(line, c) catch true;
@@ -88,16 +88,7 @@ pub const Checker = struct {
             if (afterLongFlag(line[0 .. line.len - word.len])) return true;
         }
 
-        const cwd = self.src.cwd;
-        const plain = platform.plainSlashes(shell_words.unescape(self.arena, word) catch return true);
-        const path = if (std.mem.startsWith(u8, plain, "~/"))
-            std.fs.path.join(self.arena, &.{ self.src.home, plain[2..] }) catch return true
-        else if (if (platform.is_windows) platform.isFullPath(plain) else plain[0] == '/')
-            plain
-        else if (platform.isFullPath(cwd))
-            std.fs.path.join(self.arena, &.{ cwd, plain }) catch return true
-        else
-            return true;
+        const path = (self.src.realPath(self.arena, word) catch return true) orelse return true;
         const st = Io.Dir.cwd().statFile(self.src.io, path, .{}) catch return false;
         return !wants_folder or st.kind == .directory;
     }
@@ -170,14 +161,6 @@ fn looksLikeCommit(word: []const u8) bool {
     return true;
 }
 
-/// Tools that only read files, so the file has to exist.
-/// "open" isn't here because it also takes apps and links, and "unzip" can create a folder.
-const readers = [_][]const u8{
-    "ls",     "ll", "la",   "eza", "lsd",  "tree", "cat",  "bat",  "less", "more", "head", "tail", "wc",
-    "file",   "du", "stat", "vim", "nvim", "vi",   "nano", "code", "subl", "zed",  "rm",   "diff", "chmod",
-    "source",
-};
-
 /// The test folder is the current folder and also the home folder.
 fn checkerIn(f: *TestDir) Checker {
     return .{ .arena = f.arena.allocator(), .src = .{ .io = testing.io, .cwd = f.root, .home = f.root } };
@@ -212,6 +195,22 @@ test "cd wants a folder that is here" {
     c.cd_anywhere = true;
     try testing.expect(works(&c, "cd gone"));
     try testing.expect(!works(&c, "rmdir gone"));
+}
+
+test "Windows paths are checked too" {
+    if (!platform.is_windows) return error.SkipZigTest;
+    var f = try TestDir.init();
+    defer f.deinit();
+    try f.write("src/deep/x.txt", "x");
+    try f.write("src/main.zig", "x");
+    var c = checkerIn(&f);
+
+    try testing.expect(works(&c, "cd src\\deep"));
+    try testing.expect(!works(&c, "cd src\\gone"));
+    try testing.expect(works(&c, "cat src\\main.zig"));
+    try testing.expect(!works(&c, "cat src\\gone.zig"));
+    // We don't look at other computers, so let it pass.
+    try testing.expect(works(&c, "cat \\\\server\\share\\x.txt"));
 }
 
 test "a tool that reads files wants them to be there" {

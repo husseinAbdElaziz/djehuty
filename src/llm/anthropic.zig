@@ -4,7 +4,6 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const config = @import("../config.zig");
 const llm = @import("../llm.zig");
-const platform = @import("../platform.zig");
 const sse = @import("../sse.zig");
 const http = @import("http.zig");
 
@@ -19,7 +18,7 @@ const max_tokens_main = 16000;
 const max_tokens_fast = 8000;
 
 /// Models where the server can hand a declined request to another model.
-pub fn supportsFallback(model: []const u8) bool {
+fn supportsFallback(model: []const u8) bool {
     const families = [_][]const u8{ "claude-fable-5", "claude-opus-5", "claude-sonnet-5-5", "claude-sonnet-5-6" };
     for (families) |f| {
         if (std.mem.startsWith(u8, model, f)) return true;
@@ -89,7 +88,7 @@ pub const State = struct {
 /// Returns true when the stream is done.
 pub fn onEvent(state: *State, event: sse.Event) anyerror!bool {
     const s = &state.stream;
-    const parsed = http.parseEvent(Event, s.gpa, event.data) orelse return false;
+    const parsed = try http.parseEvent(Event, s.gpa, event.data) orelse return false;
     defer parsed.deinit();
     const ev = parsed.value;
 
@@ -128,19 +127,11 @@ pub fn generate(
             diag.set("{s}: {s}", .{ p.name, try llm.plainHttpHint(arena, p.name) });
             return error.ProviderFailed;
         }
-        if (platform.is_mac) {
-            diag.set("{s}: no API key. Run: djehuty key set {s}   (or set {s})", .{
-                p.name,
-                p.name,
-                if (p.api_key_env.len > 0) p.api_key_env else "ANTHROPIC_API_KEY",
-            });
-        } else {
-            diag.set("{s}: no API key. {s}", .{ p.name, try llm.keyHint(arena, .of(engine.env), p.name, p.api_key_env) });
-        }
+        diag.set("{s}: no API key. {s}", .{ p.name, try llm.keyHint(arena, .of(engine.env), p.name, p.api_key_env) });
         return error.ProviderFailed;
     };
 
-    const model = if (req.fast) p.suggestModel() else p.model;
+    const model = req.modelOf(p);
     // Only Anthropic's own endpoint is sure to know this beta.
     const with_fallback = supportsFallback(model) and eql(u8, p.base_url, config.anthropic_url);
     const body = try buildBody(arena, p, model, req, with_fallback);

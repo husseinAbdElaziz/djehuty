@@ -10,7 +10,7 @@ const List = base.List;
 const Sources = base.Sources;
 const extends = base.extends;
 const inList = base.inList;
-const words = @import("shell_words.zig");
+const words = @import("../shell_words.zig");
 const owner = @import("../owner.zig");
 const platform = @import("../platform.zig");
 const Fixture = @import("fixture.zig").Fixture;
@@ -21,8 +21,18 @@ const Refs = refs_mod.Refs;
 const test_specs = @import("fixture.zig").test_specs;
 
 /// Sub-commands that work on changed files.
+const changed_subs = [_][]const u8{ "add", "restore", "diff" };
+
 pub fn showsChanged(sub: []const u8) bool {
-    return inList(&.{ "add", "restore", "diff" }, sub);
+    return inList(&changed_subs, sub);
+}
+
+/// True while `typed` can still become one of them: "", "a", "ad".
+pub fn mayShowChanged(typed: []const u8) bool {
+    for (changed_subs) |sub| {
+        if (std.mem.startsWith(u8, sub, typed)) return true;
+    }
+    return false;
 }
 
 /// The first folder upwards from `cwd` with a ".git" in it, or empty.
@@ -273,6 +283,8 @@ fn addRemoteBranches(list: *List, all: Refs, partial: []const u8, remotes: Remot
         if (std.mem.eql(u8, full[slash + 1 ..], "HEAD")) continue;
         if (!isSafeRef(name) or mine.contains(name)) continue;
         try found.append(arena, name);
+        // The same branch can be in refs/ and in packed-refs, or on two remotes.
+        try mine.put(arena, name, {});
     }
     // A repo can have thousands of them, so only sort the ones we show.
     refs_mod.sort(found.items);
@@ -464,6 +476,8 @@ test "git add lists changed files" {
     try testing.expect(menu.needsGitStatus(&test_specs, "git add "));
     try testing.expect(!menu.needsGitStatus(&test_specs, "git push "));
     try testing.expect(!menu.needsGitStatus(&test_specs, "cat "));
+    try testing.expect(mayShowChanged("") and mayShowChanged("re") and mayShowChanged("diff"));
+    try testing.expect(!mayShowChanged("pu") and !mayShowChanged("adds"));
 }
 
 test "a .git file can't point to another computer" {

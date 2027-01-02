@@ -9,7 +9,7 @@ const List = base.List;
 const Sources = base.Sources;
 const extends = base.extends;
 const specs = @import("../specs.zig");
-const words = @import("shell_words.zig");
+const words = @import("../shell_words.zig");
 const platform = @import("../platform.zig");
 const Fixture = @import("fixture.zig").Fixture;
 const expectTexts = @import("fixture.zig").expectTexts;
@@ -23,7 +23,7 @@ else
 /// The name you type for a program: "Code.cmd" is "code". Null when it isn't a program.
 fn windowsName(arena: Allocator, file: []const u8) Allocator.Error!?[]const u8 {
     const ext = std.fs.path.extension(file);
-    for ([_][]const u8{ ".exe", ".cmd", ".bat", ".com", ".ps1" }) |known| {
+    for (platform.program_endings) |known| {
         if (std.ascii.eqlIgnoreCase(ext, known)) return try std.ascii.allocLowerString(arena, file[0 .. file.len - ext.len]);
     }
     return null;
@@ -46,7 +46,8 @@ pub fn addCommands(list: *List, src: Sources, partial: []const u8) Allocator.Err
     for (src.commands[lo..]) |name| {
         if (list.full()) break;
         if (!std.mem.startsWith(u8, name, partial)) break;
-        if (name.len > partial.len) try list.add(.{ .kind = .command, .text = name });
+        // A copy, because the daemon reads PATH again and frees the old names.
+        if (name.len > partial.len) try list.add(.{ .kind = .command, .text = try list.arena.dupe(u8, name) });
     }
 }
 
@@ -139,6 +140,16 @@ test "command names: known tools first, then PATH" {
     try testing.expectEqualStrings("Version control", m.items[0].desc);
     try testing.expectEqual(@as(usize, 1), m.token_len);
     try expectTexts(try f.menu("git"), &.{});
+}
+
+test "a row keeps its name when PATH is read again" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var list: List = .{ .arena = arena_state.allocator() };
+    var name = "gawk".*;
+    try addCommands(&list, .{ .io = testing.io, .cwd = "", .home = "", .commands = &.{&name}, .spec_list = &.{} }, "ga");
+    @memset(&name, 'x');
+    try testing.expectEqualStrings("gawk", list.items.items[0].text);
 }
 
 test "sub-commands and flags" {

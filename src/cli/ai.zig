@@ -33,7 +33,7 @@ const StreamSink = struct {
     }
 
     fn finish(self: *StreamSink) !void {
-        try self.filter.finish(self.out);
+        self.filter.finish();
         if (self.last != '\n') try self.out.writeByte('\n');
         try self.out.flush();
     }
@@ -65,6 +65,8 @@ const Session = struct {
         const cfg = try config_file.load(ctx);
         const provider = cfg.active() orelse return ctx.fail("provider '{s}' isn't defined", .{cfg.provider});
         if (provider.kind == .none) return ctx.fail("{s}", .{llm.no_model});
+        // Ctrl-C must stop a program that is the model too.
+        if (provider.kind == .cli) llm.passSignalsOn();
         return .{ .ctx = ctx, .provider = provider, .engine = llm.Engine.init(ctx.gpa, ctx.io, ctx.env, cfg) };
     }
 
@@ -80,18 +82,22 @@ const Session = struct {
         return prompt.withNotes(self.ctx.arena, found, text);
     }
 
-    /// Shows provider errors to the user.
-    fn run(self: *Session, req: llm.Request, sink: llm.Sink) !void {
+    /// Shows provider errors to the user. `shown` is the answer on the screen, if any.
+    fn run(self: *Session, req: llm.Request, sink: llm.Sink, shown: ?*StreamSink) !void {
         var diag: llm.Diag = .{};
         self.engine.generate(self.provider, req, sink, &diag) catch |err| switch (err) {
-            error.ProviderFailed => return self.ctx.fail("{s}", .{diag.message()}),
+            error.ProviderFailed => {
+                // End the line first, so the error isn't behind half an answer.
+                if (shown) |s| s.finish() catch {};
+                return self.ctx.fail("{s}", .{diag.message()});
+            },
             else => return err,
         };
     }
 
     fn stream(self: *Session, req: llm.Request) !void {
         var sink: StreamSink = .{ .out = self.ctx.out };
-        try self.run(req, sink.sink());
+        try self.run(req, sink.sink(), &sink);
         try sink.finish();
     }
 };
@@ -136,14 +142,13 @@ pub fn cmd(ctx: *const Ctx) !void {
         .messages = &.{.{ .role = .user, .content = try session.withNotes(try prompt.userCmd(ctx.arena, request, if (session.provider.isLocal()) ctx.currentDir() else "")) }},
         .max_tokens = 200,
         .whole = true,
-    }, collector.sink());
+    }, collector.sink(), null);
 
     const command = prompt.cleanCommand(collector.list.items);
     if (command.len == 0) return ctx.fail("the model gave no command. Try other words.", .{});
     if (std.mem.startsWith(u8, command, "# ")) return ctx.fail("{s}", .{command[2..]});
     // This goes on the command line, so no control characters.
-    const safe = sanitize.inPlace(try ctx.arena.dupe(u8, command));
-    std.mem.replaceScalar(u8, safe, '\t', ' ');
+    const safe = sanitize.oneLine(try ctx.arena.dupe(u8, command));
     try ctx.print("{s}\n", .{safe});
 }
 
@@ -244,6 +249,13 @@ pub fn chat(ctx: *const Ctx) !void {
             else => return err,
         };
         try tee.stream.finish();
+        if (isBlank(answer.items)) {
+            // A server refuses a chat with an empty answer in it, so forget this turn.
+            _ = messages.pop();
+            try ctx.err.writeAll("djehuty: the model gave no answer\n");
+            try ctx.err.flush();
+            continue;
+        }
         try messages.append(ctx.arena, .{ .role = .assistant, .content = answer.items });
     }
 }

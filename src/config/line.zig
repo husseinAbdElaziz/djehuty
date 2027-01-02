@@ -107,7 +107,7 @@ pub fn parseScalar(arena: Allocator, raw: []const u8) error{ BadValue, OutOfMemo
     if (std.mem.indexOfScalar(u8, "[]{}&*!|>%@`", raw[0]) != null) return error.BadValue;
     // "a: b" inside a plain value isn't valid YAML.
     if (std.mem.indexOf(u8, raw, ": ") != null or raw[raw.len - 1] == ':') return error.BadValue;
-    return .{ .text = raw };
+    return .{ .text = try arena.dupe(u8, raw) };
 }
 
 fn validName(s: []const u8) bool {

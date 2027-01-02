@@ -9,8 +9,8 @@ const Allocator = std.mem.Allocator;
 
 const menu = @import("../menu.zig");
 const commit = @import("commit.zig");
-const isBlank = @import("words.zig").isBlank;
-const nextWord = @import("words.zig").nextWord;
+const shell_words = @import("../shell_words.zig");
+const isBlank = shell_words.isBlank;
 
 const max_words = 5;
 const max_name = 50;
@@ -25,8 +25,7 @@ pub const Spot = struct {
 pub fn spotFor(buffer: []const u8, expanded: []const u8) ?Spot {
     const spot = find(expanded) orelse return null;
     // The name, with the space before it.
-    const tail = expanded[expanded.len - spot.typed_len - 1 ..];
-    return if (std.mem.endsWith(u8, buffer, tail)) spot else null;
+    return if (shell_words.sameEnd(buffer, expanded, spot.typed_len)) spot else null;
 }
 
 /// Null when the line doesn't end in the name of a new branch.
@@ -54,12 +53,8 @@ const State = enum { start, git, checkout, @"switch", name, other };
 fn scan(line: []const u8) ?Found {
     var state: State = .start;
     var found: ?Found = null;
-    var i: usize = 0;
-    while (true) {
-        while (i < line.len and isBlank(line[i])) i += 1;
-        if (i == line.len) break;
-        const word = nextWord(line, i);
-        i = word.end;
+    var words: shell_words.WordIter = .{ .line = line };
+    while (words.next()) |word| {
         if (word.separator) {
             state = .start;
             continue;
